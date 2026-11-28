@@ -32,6 +32,7 @@ mod automation_definition_routes;
 mod automation_root_routes;
 mod automation_run_routes;
 mod automation_template_routes;
+pub mod background_workers;
 mod backup_archive_routes;
 pub mod backup_capacity_routes;
 pub mod backup_catalog_routes;

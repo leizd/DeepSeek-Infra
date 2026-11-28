@@ -153,7 +153,7 @@ async fn dispatch_run_policy(
     finish_json(joined)
 }
 
-fn require_run_write_authority() -> Result<(), AppError> {
+pub(crate) fn require_run_write_authority() -> Result<(), AppError> {
     route_support::require_native_store(BACKUP_CATALOG_DOMAIN, BACKUP_CATALOG_WRITE_NOT_OWNED)?;
     route_support::require_native_store(BACKUP_RUN_PLAN_DOMAIN, BACKUP_RUN_PLAN_WRITE_NOT_OWNED)?;
     route_support::require_native_store(BACKUP_SPOOL_DOMAIN, BACKUP_SPOOL_WRITE_NOT_OWNED)?;
@@ -162,13 +162,15 @@ fn require_run_write_authority() -> Result<(), AppError> {
     route_support::require_native_store(BACKUP_RETENTION_DOMAIN, BACKUP_RETENTION_WRITE_NOT_OWNED)
 }
 
-struct ClaimedManualRun {
-    run_id: String,
-    policy_id: String,
-    schedule_slot: String,
-    instance_id: String,
-    fencing_token: i64,
-    created_at: String,
+pub(crate) struct ClaimedManualRun {
+    pub(crate) run_id: String,
+    pub(crate) policy_id: String,
+    pub(crate) schedule_slot: String,
+    pub(crate) instance_id: String,
+    pub(crate) fencing_token: i64,
+    pub(crate) attempt: i64,
+    pub(crate) reason: String,
+    pub(crate) created_at: String,
 }
 
 struct RunPhaseUpdate<'a> {
@@ -251,7 +253,7 @@ fn instance_id_from_environment() -> String {
     format!("local-{}", std::process::id())
 }
 
-fn unix_secs_plus(offset_secs: i64) -> i64 {
+pub(crate) fn unix_secs_plus(offset_secs: i64) -> i64 {
     let base = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -259,13 +261,13 @@ fn unix_secs_plus(offset_secs: i64) -> i64 {
     base.saturating_add(offset_secs)
 }
 
-fn utc_iso_from_unix_secs(secs: i64) -> String {
+pub(crate) fn utc_iso_from_unix_secs(secs: i64) -> String {
     chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0)
         .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
         .unwrap_or_else(now_utc_iso)
 }
 
-fn open_scheduler_db(root: &Path) -> Result<Connection, AppError> {
+pub(crate) fn open_scheduler_db(root: &Path) -> Result<Connection, AppError> {
     let sched_dir = root.join(".backup-scheduler");
     fs::create_dir_all(&sched_dir).map_err(|_| route_support::unhandled_error())?;
     let db_path = sched_dir.join("scheduler.db");
@@ -279,24 +281,7 @@ fn open_scheduler_db(root: &Path) -> Result<Connection, AppError> {
     Ok(conn)
 }
 
-fn claim_manual_run(
-    root: &Path,
-    policy: &Value,
-    policy_id: &str,
-) -> Result<ClaimedManualRun, AppError> {
-    let conn = open_scheduler_db(root)?;
-    let instance_id = instance_id_from_environment();
-    let now_secs = unix_secs_plus(0);
-    let created_at = utc_iso_from_unix_secs(now_secs);
-    let lease_until = utc_iso_from_unix_secs(now_secs + DEFAULT_LEASE_SECONDS);
-    let timezone = policy
-        .get("schedule")
-        .and_then(|s| s.get("timezone"))
-        .filter(|v| python_truthy(v))
-        .map(value_str)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "UTC".to_string());
-
+fn next_fencing_token(conn: &Connection) -> Result<i64, AppError> {
     conn.execute(
         "INSERT INTO backup_counters(name, value) VALUES ('fencing', 0) ON CONFLICT(name) DO NOTHING",
         [],
@@ -307,14 +292,15 @@ fn claim_manual_run(
         [],
     )
     .map_err(|_| route_support::unhandled_error())?;
-    let fencing_token: i64 = conn
-        .query_row(
-            "SELECT value FROM backup_counters WHERE name = 'fencing'",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(|_| route_support::unhandled_error())?;
+    conn.query_row(
+        "SELECT value FROM backup_counters WHERE name = 'fencing'",
+        [],
+        |row| row.get(0),
+    )
+    .map_err(|_| route_support::unhandled_error())
+}
 
+fn new_run_id() -> Result<(String, String), AppError> {
     let slot_hex = SystemEntropy.new_id()?;
     let mut combined = slot_hex;
     while combined.len() < 32 {
@@ -322,48 +308,107 @@ fn claim_manual_run(
     }
     let hex32: String = combined.chars().take(32).collect();
     let run_id = format!("run_{}", hex32.chars().take(16).collect::<String>());
-    let schedule_slot = format!("manual/{hex32}");
+    Ok((run_id, hex32))
+}
 
-    conn.execute(
-        "INSERT OR IGNORE INTO backup_schedule_slots
-         (policy_id, slot_key, scheduled_for, local_date_time, timezone, status, run_id, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, 'claimed', ?6, ?7)",
-        params![
-            policy_id,
-            schedule_slot,
-            created_at,
-            created_at,
-            timezone,
-            run_id,
-            created_at,
-        ],
-    )
-    .map_err(|_| route_support::unhandled_error())?;
-
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn claim_scheduled_slot_run(
+    root: &Path,
+    policy_id: &str,
+    schedule_slot: &str,
+    scheduled_for: &str,
+    local_date_time: &str,
+    timezone: &str,
+    instance_id: &str,
+    attempt: i64,
+    reason: &str,
+    insert_slot: bool,
+) -> Result<Option<ClaimedManualRun>, AppError> {
+    let conn = open_scheduler_db(root)?;
+    let now_secs = unix_secs_plus(0);
+    let created_at = utc_iso_from_unix_secs(now_secs);
+    let lease_until = utc_iso_from_unix_secs(now_secs + DEFAULT_LEASE_SECONDS);
+    let (run_id, _) = new_run_id()?;
+    if insert_slot {
+        let changed = conn
+            .execute(
+                "INSERT OR IGNORE INTO backup_schedule_slots
+                 (policy_id, slot_key, scheduled_for, local_date_time, timezone, status, run_id, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'claimed', ?6, ?7)",
+                params![
+                    policy_id,
+                    schedule_slot,
+                    scheduled_for,
+                    local_date_time,
+                    timezone,
+                    run_id,
+                    created_at,
+                ],
+            )
+            .map_err(|_| route_support::unhandled_error())?;
+        if changed == 0 {
+            return Ok(None);
+        }
+    }
+    let fencing_token = next_fencing_token(&conn)?;
     conn.execute(
         "INSERT INTO backup_runs
          (run_id, policy_id, schedule_slot, phase, attempt, owner_instance_id, fencing_token, lease_until, reason, error, backup_id, filename, created_at, updated_at)
-         VALUES (?1, ?2, ?3, 'leased', 1, ?4, ?5, ?6, 'manual', NULL, NULL, NULL, ?7, ?7)",
+         VALUES (?1, ?2, ?3, 'leased', ?4, ?5, ?6, ?7, ?8, NULL, NULL, NULL, ?9, ?9)",
         params![
             run_id,
             policy_id,
             schedule_slot,
+            attempt,
             instance_id,
             fencing_token,
             lease_until,
+            reason,
             created_at,
         ],
     )
     .map_err(|_| route_support::unhandled_error())?;
-
-    Ok(ClaimedManualRun {
+    Ok(Some(ClaimedManualRun {
         run_id,
         policy_id: policy_id.to_string(),
-        schedule_slot,
-        instance_id,
+        schedule_slot: schedule_slot.to_string(),
+        instance_id: instance_id.to_string(),
         fencing_token,
+        attempt,
+        reason: reason.to_string(),
         created_at,
-    })
+    }))
+}
+
+fn claim_manual_run(
+    root: &Path,
+    policy: &Value,
+    policy_id: &str,
+) -> Result<ClaimedManualRun, AppError> {
+    let instance_id = instance_id_from_environment();
+    let created_at = utc_iso_from_unix_secs(unix_secs_plus(0));
+    let timezone = policy
+        .get("schedule")
+        .and_then(|s| s.get("timezone"))
+        .filter(|v| python_truthy(v))
+        .map(value_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "UTC".to_string());
+    let (_, hex32) = new_run_id()?;
+    let schedule_slot = format!("manual/{hex32}");
+    claim_scheduled_slot_run(
+        root,
+        policy_id,
+        &schedule_slot,
+        &created_at,
+        &created_at,
+        &timezone,
+        &instance_id,
+        1,
+        "manual",
+        true,
+    )?
+    .ok_or_else(route_support::unhandled_error)
 }
 
 fn update_run_phase(root: &Path, run_id: &str, update: RunPhaseUpdate<'_>) {
@@ -424,7 +469,7 @@ fn extract_policy_recipients(policy: &Value) -> Result<Vec<String>, AppError> {
     Ok(out)
 }
 
-fn extract_retry_budget(policy: &Value) -> (i64, i64) {
+pub(crate) fn extract_retry_budget(policy: &Value) -> (i64, i64) {
     let retry = policy.get("retry").and_then(Value::as_object);
     let max_attempts = retry
         .and_then(|r| r.get("maxAttempts"))
@@ -439,7 +484,7 @@ fn extract_retry_budget(policy: &Value) -> (i64, i64) {
     (max_attempts, initial_backoff)
 }
 
-fn mark_blocked_outcome(
+pub(crate) fn mark_blocked_outcome(
     root: &Path,
     claim: &ClaimedManualRun,
     policy: &Value,
@@ -448,7 +493,7 @@ fn mark_blocked_outcome(
     error_message: &str,
 ) -> Value {
     let (max_attempts, backoff_secs) = extract_retry_budget(policy);
-    let terminal = max_attempts <= 1;
+    let terminal = claim.attempt >= max_attempts;
     let phase = if terminal {
         "blocked-terminal"
     } else {
@@ -476,7 +521,7 @@ fn mark_blocked_outcome(
         "policyId": claim.policy_id,
         "scheduleSlot": claim.schedule_slot,
         "phase": phase,
-        "attempt": 1,
+        "attempt": claim.attempt,
         "fencingToken": claim.fencing_token,
         "targetId": target_id,
         "reason": reason,
@@ -1308,7 +1353,7 @@ fn run_with_target_lease(
         &claim.run_id,
         RunPhaseUpdate {
             phase: "complete",
-            reason: Some("manual"),
+            reason: Some(&claim.reason),
             error: None,
             lease_until: None,
             backup_id: Some(backup_id),
@@ -1320,7 +1365,7 @@ fn run_with_target_lease(
         "runId": claim.run_id,
         "policyId": claim.policy_id,
         "scheduleSlot": claim.schedule_slot,
-        "attempt": 1,
+        "attempt": claim.attempt,
         "fencingToken": claim.fencing_token,
         "phase": "complete",
         "backupId": backup_id,
@@ -1342,27 +1387,22 @@ fn run_with_target_lease(
     }))
 }
 
-pub(crate) fn execute_manual_policy_run(root: &Path, policy_id: &str) -> Result<Value, AppError> {
+pub(crate) fn execute_claimed_policy_run(
+    root: &Path,
+    policy: &Value,
+    claim: &ClaimedManualRun,
+) -> Result<Value, AppError> {
     require_run_write_authority()?;
-    if !is_valid_safe_id(policy_id) {
-        return Err(AppError {
-            message: "Backup policy not found".to_string(),
-            code: codes::NOT_FOUND,
-            status: 404,
-        });
-    }
-    let policy = load_backup_policy(policy_id)?;
     mutation_gate::assert_mutation_allowed(None, root).map_err(gate_to_app_error)?;
-    let recipients = extract_policy_recipients(&policy)?;
+    let recipients = extract_policy_recipients(policy)?;
     let scope_map = policy
         .get("scope")
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
     let context = parse_context(&scope_map)?;
-    let claim = claim_manual_run(root, &policy, policy_id)?;
 
-    let (target_id, target_store) = match resolve_policy_target(root, &policy)? {
+    let (target_id, target_store) = match resolve_policy_target(root, policy)? {
         ResolvedPolicyTarget::Ready {
             target_id,
             target_store,
@@ -1373,18 +1413,18 @@ pub(crate) fn execute_manual_policy_run(root: &Path, policy_id: &str) -> Result<
             message,
         } => {
             return Ok(mark_blocked_outcome(
-                root, &claim, &policy, &target_id, &reason, &message,
+                root, claim, policy, &target_id, &reason, &message,
             ));
         }
     };
 
-    let sealed_frontend = match check_frontend_mirror_head(root, &policy) {
+    let sealed_frontend = match check_frontend_mirror_head(root, policy) {
         Ok(val) => val,
         Err(msg) => {
             return Ok(mark_blocked_outcome(
                 root,
-                &claim,
-                &policy,
+                claim,
+                policy,
                 &target_id,
                 "frontend-mirror-missing",
                 &msg,
@@ -1423,8 +1463,8 @@ pub(crate) fn execute_manual_policy_run(root: &Path, policy_id: &str) -> Result<
     let res = run_with_target_lease(
         &LeaseRunArgs {
             root,
-            policy: &policy,
-            claim: &claim,
+            policy,
+            claim,
             context: &context,
             recipients: &recipients,
             target_id: &target_id,
@@ -1436,12 +1476,13 @@ pub(crate) fn execute_manual_policy_run(root: &Path, policy_id: &str) -> Result<
     );
     lease.release();
     if let Err(ref err) = res {
+        let fail_reason = format!("{}-run-failed", claim.reason);
         update_run_phase(
             root,
             &claim.run_id,
             RunPhaseUpdate {
                 phase: "failed",
-                reason: Some("manual-run-failed"),
+                reason: Some(&fail_reason),
                 error: Some(&err.message),
                 lease_until: None,
                 backup_id: Some(&backup_id),
@@ -1450,4 +1491,18 @@ pub(crate) fn execute_manual_policy_run(root: &Path, policy_id: &str) -> Result<
         );
     }
     res
+}
+
+pub(crate) fn execute_manual_policy_run(root: &Path, policy_id: &str) -> Result<Value, AppError> {
+    require_run_write_authority()?;
+    if !is_valid_safe_id(policy_id) {
+        return Err(AppError {
+            message: "Backup policy not found".to_string(),
+            code: codes::NOT_FOUND,
+            status: 404,
+        });
+    }
+    let policy = load_backup_policy(policy_id)?;
+    let claim = claim_manual_run(root, &policy, policy_id)?;
+    execute_claimed_policy_run(root, &policy, &claim)
 }

@@ -1203,7 +1203,7 @@ fn cron_matches(cron: &str, now_ms: i64) -> bool {
         .all(|(field, value, minimum, maximum)| cron_field_matches(field, value, minimum, maximum))
 }
 
-fn cron_field_matches(field: &str, value: i64, minimum: i64, maximum: i64) -> bool {
+pub(crate) fn cron_field_matches(field: &str, value: i64, minimum: i64, maximum: i64) -> bool {
     let raw = field.trim();
     if raw == "*" {
         return true;

@@ -1457,7 +1457,53 @@ fn recovery_lease_health(root: &Path) -> Value {
             }
         }
     }
-    let (status, reason) = if protected_count > 0 {
+    let snap: Option<Value> = {
+        let path = root.join(".backup-dr").join("lease-keeper-health.json");
+        fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .filter(Value::is_object)
+    };
+    let snap_obj = snap.as_ref().and_then(Value::as_object);
+    let consecutive_failures = snap_obj
+        .and_then(|m| m.get("consecutiveFailures"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let keeper_running = snap_obj
+        .and_then(|m| m.get("keeperRunning"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let snap_protected = snap_obj
+        .and_then(|m| m.get("protectedJobs"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let total_renewed = snap_obj
+        .and_then(|m| m.get("totalRenewed"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let renewed_leases = snap_obj
+        .and_then(|m| m.get("renewedLeases"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let last_tick_at = snap_obj
+        .and_then(|m| m.get("lastTickAt"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let last_success_at = snap_obj
+        .and_then(|m| m.get("lastSuccessfulTickAt"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let last_failure = snap_obj
+        .and_then(|m| m.get("lastFailure"))
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    let (status, reason) = if consecutive_failures >= 3 {
+        (
+            "degraded",
+            Value::String("keeper-consecutive-failures".to_string()),
+        )
+    } else if !keeper_running && protected_count > 0 {
         ("degraded", Value::String("keeper-not-running".to_string()))
     } else {
         ("ok", Value::Null)
@@ -1467,14 +1513,14 @@ fn recovery_lease_health(root: &Path) -> Value {
         "reason": reason,
         "activeLeases": protected_count,
         "totalSessions": total_sessions,
-        "renewedCount": 0,
-        "lastTickAt": Value::Null,
-        "lastSuccessfulTickAt": Value::Null,
-        "consecutiveFailures": 0,
-        "protectedJobs": protected_count,
-        "renewedLeases": 0,
-        "lastFailure": Value::Null,
-        "keeperRunning": false,
+        "renewedCount": total_renewed,
+        "lastTickAt": last_tick_at,
+        "lastSuccessfulTickAt": last_success_at,
+        "consecutiveFailures": consecutive_failures,
+        "protectedJobs": protected_count.max(snap_protected),
+        "renewedLeases": renewed_leases,
+        "lastFailure": last_failure,
+        "keeperRunning": keeper_running,
     })
 }
 

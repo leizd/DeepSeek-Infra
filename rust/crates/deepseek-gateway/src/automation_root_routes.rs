@@ -297,6 +297,17 @@ fn action_run_due(payload: &Value) -> Result<Value, AppError> {
         .filter(|value| value.is_object())
         .cloned();
     let confirmed = payload_bool_default(payload, "confirmed", false);
+    run_due_tick(now, event.as_ref(), confirmed)
+}
+
+pub(crate) fn run_due_tick(
+    now: Option<i64>,
+    event: Option<&Value>,
+    confirmed: bool,
+) -> Result<Value, AppError> {
+    if !crate::python_is_de_authorised() {
+        return Err(write_not_owned());
+    }
     let candidates = load_automations_filtered("", false)?;
     let mut runs = Vec::new();
     for automation in candidates {
@@ -311,11 +322,11 @@ fn action_run_due(payload: &Value) -> Result<Value, AppError> {
         if trigger_type == "manual" {
             continue;
         }
-        let (matched, _) = trigger_matches(&automation, &trigger, event.as_ref(), now)?;
+        let (matched, _) = trigger_matches(&automation, &trigger, event, now)?;
         if !matched {
             continue;
         }
-        let run = run_once(&automation, &trigger, event.as_ref(), now, confirmed, false)?;
+        let run = run_once(&automation, &trigger, event, now, confirmed, false)?;
         runs.push(run);
     }
     let success = runs

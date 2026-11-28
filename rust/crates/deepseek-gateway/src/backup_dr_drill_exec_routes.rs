@@ -700,12 +700,20 @@ fn select_drill_candidate_copy(
         .map(|(_, _, tid, bid)| (tid, bid))
 }
 
-fn execute_scheduled_drill(root: &Path, policy_id: &str) -> Result<Value, AppError> {
+pub(crate) fn execute_scheduled_drill(root: &Path, policy_id: &str) -> Result<Value, AppError> {
     let policies = list_policies_readonly(root)?;
     let policy = policies
         .into_iter()
         .find(|p| truthy_str(p.get("policyId")) == policy_id)
         .ok_or_else(|| AppError::not_found(format!("Backup policy {policy_id} not found")))?;
+    execute_scheduled_drill_for_policy(root, &policy)
+}
+
+pub(crate) fn execute_scheduled_drill_for_policy(
+    root: &Path,
+    policy: &Value,
+) -> Result<Value, AppError> {
+    let policy_id = truthy_str(policy.get("policyId"));
 
     let drill_conf = policy.get("recoveryDrill").and_then(Value::as_object);
     if !drill_conf

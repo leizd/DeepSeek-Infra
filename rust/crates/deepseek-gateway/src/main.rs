@@ -1,4 +1,4 @@
-use deepseek_gateway::create_production_app;
+use deepseek_gateway::{background_workers, create_production_app};
 use std::{error::Error, path::PathBuf};
 use tokio::net::TcpListener;
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
@@ -21,6 +21,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = TcpListener::bind(&addr).await?;
     tracing::info!("deepseek-gateway-rs listening on {}", addr);
 
-    axum::serve(listener, app).await?;
+    let workers = background_workers::spawn_background_workers();
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    if let Some(handle) = workers {
+        handle.shutdown();
+    }
     Ok(())
 }
