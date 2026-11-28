@@ -27,6 +27,7 @@ use crate::backup_catalog_routes::{
 };
 use crate::backup_catalog_write_routes::verify_registered_target_ready_readonly;
 use crate::backup_retention_routes::load_backup_policy;
+use crate::backup_target_store::open_target_store;
 use crate::route_support;
 
 const BODY_LIMIT: i64 = 16_000;
@@ -380,16 +381,23 @@ fn verify_target_promotable(target_id: &str) -> Result<(), AppError> {
             .and_then(Value::as_object)
             .and_then(|probe| probe.get("scheduledBackupReady"))
             .is_some_and(python_truthy);
-        if !last_ready {
-            return Err(AppError {
-                status: 503,
-                code: "NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED",
-                message: format!(
-                    "Target {target_id} S3 readiness probe is unavailable in the native runtime"
-                ),
-            });
+        if last_ready {
+            return Ok(());
         }
-        return Ok(());
+        let store = open_target_store(target_id, false)?;
+        let liveness = store.check_liveness();
+        if liveness.get("status").and_then(Value::as_str) == Some("available") {
+            return Ok(());
+        }
+        let detail = liveness
+            .get("error")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("target is unavailable");
+        return Err(invalid_request(
+            400,
+            format!("Target {target_id} is not healthy for primary promotion: {detail}"),
+        ));
     }
     let path_str = target.get("path").and_then(Value::as_str).unwrap_or("");
     let target_root = PathBuf::from(path_str);

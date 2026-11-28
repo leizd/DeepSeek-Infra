@@ -9,8 +9,6 @@
 //! and releasing old holds afterwards.
 
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::Path;
 
 use axum::Router;
@@ -25,12 +23,13 @@ use deepseek_policy::python_json::value_str;
 use serde_json::{Map, Value, json};
 
 use crate::backup_catalog_routes::utc_iso_from_unix;
-use crate::backup_dr_audit_routes::resolve_target_root;
+use crate::backup_dr_audit_routes::resolve_target_store;
 use crate::backup_dr_slo_routes::now_unix_secs;
 use crate::backup_restore_tx_routes::{
     read_remote_restore_session, remote_session_path, write_atomic_remote_session,
 };
 use crate::backup_restore_write_routes::{finish_json, require_write_authority};
+use crate::backup_target_store::TargetStore;
 use crate::route_support;
 
 const MAX_FAILOVER_BODY_BYTES: i64 = 16_000;
@@ -141,48 +140,21 @@ fn select_next_candidate(
     None
 }
 
-fn put_json_if_absent(target_root: &Path, key: &str, payload: &Value) -> Result<(), AppError> {
-    let rel = key.trim_start_matches('/').replace('\\', "/");
-    if rel.is_empty()
-        || rel
-            .split('/')
-            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
-        return Err(AppError::invalid_payload("Invalid hold key"));
+fn put_json_if_absent(store: &TargetStore, key: &str, payload: &Value) -> Result<(), AppError> {
+    if let Err(err) = store.put_json_if_absent(key, payload) {
+        if err.status == 409 || err.status == 412 {
+            return Err(AppError {
+                message: "conditional-put-failed: already exists".to_string(),
+                code: codes::INVALID_REQUEST,
+                status: 409,
+            });
+        }
+        return Err(err);
     }
-    let mut full = target_root.to_path_buf();
-    for seg in rel.split('/') {
-        full.push(seg);
-    }
-    if let Some(parent) = full.parent() {
-        fs::create_dir_all(parent).map_err(|_| route_support::unhandled_error())?;
-    }
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&full)
-        .map_err(|err| {
-            if err.kind() == std::io::ErrorKind::AlreadyExists {
-                AppError {
-                    message: "conditional-put-failed: already exists".to_string(),
-                    code: codes::INVALID_REQUEST,
-                    status: 409,
-                }
-            } else {
-                route_support::unhandled_error()
-            }
-        })?;
-    let body =
-        serde_json::to_string_pretty(payload).map_err(|_| route_support::unhandled_error())?;
-    file.write_all(body.as_bytes())
-        .and_then(|()| file.write_all(b"\n"))
-        .and_then(|()| file.flush())
-        .map_err(|_| route_support::unhandled_error())?;
-    let _ = file.sync_all();
     Ok(())
 }
 
-fn delete_hold_best_effort(target_root: &Path, key: &str) {
+fn delete_hold_best_effort(store: &TargetStore, key: &str) {
     let rel = key.trim_start_matches('/').replace('\\', "/");
     if rel.is_empty()
         || rel
@@ -191,13 +163,7 @@ fn delete_hold_best_effort(target_root: &Path, key: &str) {
     {
         return;
     }
-    let mut full = target_root.to_path_buf();
-    for seg in rel.split('/') {
-        full.push(seg);
-    }
-    if full.is_file() {
-        let _ = fs::remove_file(full);
-    }
+    let _ = store.delete_if_match(&rel, None);
 }
 
 pub(crate) fn attempt_target_failover(
@@ -278,7 +244,7 @@ pub(crate) fn attempt_target_failover(
         }
     }
 
-    let new_target_root = resolve_target_root(&new_target_id)?;
+    let new_target_store = resolve_target_store(&new_target_id)?;
     let next_failover_count = session
         .get("failoverCount")
         .and_then(Value::as_i64)
@@ -316,7 +282,7 @@ pub(crate) fn attempt_target_failover(
                 "expiresAt": expires_at,
             });
             let key = format!("holds/restore/{restore_id}-fo{next_failover_count}-{index}.json");
-            put_json_if_absent(&new_target_root, &key, &hold)?;
+            put_json_if_absent(&new_target_store, &key, &hold)?;
             new_hold_keys.push(key.clone());
             let mut hold_entry = hold.as_object().cloned().unwrap_or_default();
             hold_entry.insert("holdKey".into(), Value::String(key));
@@ -334,7 +300,7 @@ pub(crate) fn attempt_target_failover(
             "expiresAt": expires_at,
         });
         let key = format!("holds/restore/{restore_id}-fo{next_failover_count}.json");
-        put_json_if_absent(&new_target_root, &key, &hold)?;
+        put_json_if_absent(&new_target_store, &key, &hold)?;
         new_hold_keys.push(key.clone());
         let mut hold_entry = hold.as_object().cloned().unwrap_or_default();
         hold_entry.insert("holdKey".into(), Value::String(key));
@@ -414,9 +380,9 @@ pub(crate) fn attempt_target_failover(
     write_atomic_remote_session(&path, &mut session, false, false, false)?;
 
     if !current_target.is_empty() && !old_hold_keys.is_empty() {
-        if let Ok(old_root) = resolve_target_root(&current_target) {
+        if let Ok(old_store) = resolve_target_store(&current_target) {
             for key in &old_hold_keys {
-                delete_hold_best_effort(&old_root, key);
+                delete_hold_best_effort(&old_store, key);
             }
         }
     }

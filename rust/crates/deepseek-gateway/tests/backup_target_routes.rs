@@ -167,3 +167,84 @@ async fn backup_target_routes_proxy_explicitly_to_go() {
         ]
     );
 }
+
+#[tokio::test]
+async fn backup_target_s3_probe_records_target_evidence_under_python_disabled() {
+    let _lock = EnvLock::acquire();
+    let seen: RecordedRequests = Arc::new(Mutex::new(Vec::new()));
+    let state = Arc::clone(&seen);
+    let stub = Router::new()
+        .route(
+            "/api/*rest",
+            any(
+                |State(log): State<RecordedRequests>,
+                 method: Method,
+                 OriginalUri(uri): OriginalUri| async move {
+                    log.lock()
+                        .unwrap()
+                        .push((method.as_str().to_string(), uri.path().to_string()));
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "targetId": "target_s3_1",
+                            "ready": true,
+                            "status": "READY",
+                            "kind": "s3",
+                            "scheduledBackupReady": true,
+                            "probe": {
+                                "status": "READY",
+                                "scheduledBackupReady": true,
+                                "probedAt": "2026-11-28T10:00:00Z",
+                                "capabilities": {
+                                    "integrityMode": "strong-provider-checksum",
+                                }
+                            }
+                        })),
+                    )
+                },
+            ),
+        )
+        .with_state(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, stub).await;
+    });
+    let go_url = format!("http://{addr}");
+
+    let root = tempfile::tempdir().unwrap();
+    let static_root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(static_root.path().join("ui")).unwrap();
+    std::fs::write(static_root.path().join("ui/index.html"), "<main>ui</main>").unwrap();
+    let _env = EnvGuard::set(&[
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled".to_string()),
+        ("AUTH_TOKEN", TEST_TOKEN.to_string()),
+        ("AUTH_DISABLED", String::new()),
+        ("AUTH_ALLOWED_HOSTS", String::new()),
+        ("HOST", String::new()),
+        ("GO_CONTROL_ADDR", go_url),
+        ("DEEPSEEK_GO_CONTROL_URL", String::new()),
+    ]);
+    let app = create_production_app(static_root.path()).unwrap();
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/workspace/backup-targets/target_s3_1/probe")
+        .header("host", "127.0.0.1")
+        .header("authorization", format!("Bearer {TEST_TOKEN}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let raw = to_bytes(resp.into_body(), 4096).await.unwrap();
+    let val: Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(val["kind"], "s3");
+    assert_eq!(val["scheduledBackupReady"], true);
+
+    let db = root.path().join(".backup-dr").join("evidence.sqlite3");
+    assert!(db.is_file(), "DR target_evidence sqlite must be written");
+}

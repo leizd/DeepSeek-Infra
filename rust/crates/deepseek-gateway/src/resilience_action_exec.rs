@@ -18,10 +18,9 @@ use sha2::{Digest, Sha256};
 
 use crate::backup_capacity_routes::probe_target_capacity_with_probe;
 use crate::backup_catalog_routes::{list_registered_targets, registered_target, utc_iso_from_unix};
-use crate::backup_catalog_write_routes::acquire_target_writer;
-use crate::backup_commit::{GENESIS_COMMIT_HASH, commit_hash, latest_commit};
+use crate::backup_commit::{GENESIS_COMMIT_HASH, commit_hash};
 use crate::backup_dr_audit_routes::{
-    StageSampleRecord, open_dr_ledger_write, record_stage_sample, resolve_target_root,
+    StageSampleRecord, open_dr_ledger_write, record_stage_sample, resolve_target_store,
 };
 use crate::backup_dr_slo_routes::load_drill_items;
 use crate::backup_dr_status_routes::list_logical_recovery_copies;
@@ -77,23 +76,15 @@ pub(crate) struct ActionStateUpdate<'a> {
 
 struct SourceHoldGuard {
     journal_hold: PathBuf,
-    target_hold: PathBuf,
+    target_hold: Option<(crate::backup_target_store::TargetStore, String)>,
 }
 
 impl Drop for SourceHoldGuard {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.journal_hold);
-        let _ = fs::remove_file(&self.target_hold);
-    }
-}
-
-struct TargetWriterGuard {
-    lease: deepseek_policy::backup_writer_lease::TargetWriterLease,
-}
-
-impl Drop for TargetWriterGuard {
-    fn drop(&mut self) {
-        self.lease.release();
+        if let Some((ref store, ref rel_key)) = self.target_hold {
+            let _ = store.delete_if_match(rel_key, None);
+        }
     }
 }
 
@@ -1513,34 +1504,21 @@ fn simulate_action_db(root: &Path, action: &Value) -> Result<(), String> {
 }
 
 fn find_receipt_and_commit(
-    target_root: &Path,
+    target_store: &crate::backup_target_store::TargetStore,
     policy_id: &str,
     backup_id: &str,
     expected_osd: Option<&str>,
 ) -> (&'static str, Option<Value>, Option<Value>) {
-    let rp = target_root
-        .join("receipts")
-        .join(format!("{backup_id}.json"));
-    let mut cp = target_root
-        .join("commits")
-        .join(policy_id)
-        .join(format!("{backup_id}.json"));
+    let rp_key = format!("receipts/{backup_id}.json");
+    let cp_key = format!("commits/{policy_id}/{backup_id}.json");
 
-    let raw_receipt = if rp.is_file() {
-        match fs::read(&rp) {
-            Ok(b) => Some(b),
-            Err(_) => return ("corrupt", None, None),
-        }
-    } else {
-        None
+    let raw_receipt = match target_store.get_bytes(&rp_key, None, None) {
+        Ok(b) => b,
+        Err(_) => return ("corrupt", None, None),
     };
-    let mut raw_commit = if cp.is_file() {
-        match fs::read(&cp) {
-            Ok(b) => Some(b),
-            Err(_) => return ("corrupt", None, None),
-        }
-    } else {
-        None
+    let mut raw_commit = match target_store.get_bytes(&cp_key, None, None) {
+        Ok(b) => b,
+        Err(_) => return ("corrupt", None, None),
     };
 
     if raw_commit.is_none() {
@@ -1556,30 +1534,27 @@ fn find_receipt_and_commit(
                         format!("{slot_hex}.json"),
                         format!("{}.json", &slot_hex[..16.min(slot_hex.len())]),
                     ] {
-                        let cand = target_root.join("commits").join(policy_id).join(name);
-                        if cand.is_file() {
-                            cp = cand;
-                            raw_commit = fs::read(&cp).ok();
+                        let cand_key = format!("commits/{policy_id}/{name}");
+                        if let Ok(Some(bytes)) = target_store.get_bytes(&cand_key, None, None) {
+                            raw_commit = Some(bytes);
                             break;
                         }
                     }
                 }
             }
             if raw_commit.is_none() {
-                let c_dir = target_root.join("commits").join(policy_id);
-                if c_dir.is_dir() {
-                    if let Ok(entries) = fs::read_dir(&c_dir) {
-                        for ent in entries.flatten() {
-                            let path = ent.path();
-                            if path.extension().and_then(|s| s.to_str()) == Some("json") {
-                                if let Ok(c_bytes) = fs::read(&path) {
-                                    if let Ok(c_val) = serde_json::from_slice::<Value>(&c_bytes) {
-                                        if c_val.get("backupId").and_then(Value::as_str)
-                                            == Some(backup_id)
-                                        {
-                                            raw_commit = Some(c_bytes);
-                                            break;
-                                        }
+                let prefix = format!("commits/{policy_id}/");
+                if let Ok(metas) = target_store.list_all_objects(&prefix) {
+                    for meta in metas {
+                        if meta.key.ends_with(".json") {
+                            if let Ok(Some(c_bytes)) = target_store.get_bytes(&meta.key, None, None)
+                            {
+                                if let Ok(c_val) = serde_json::from_slice::<Value>(&c_bytes) {
+                                    if c_val.get("backupId").and_then(Value::as_str)
+                                        == Some(backup_id)
+                                    {
+                                        raw_commit = Some(c_bytes);
+                                        break;
                                     }
                                 }
                             }
@@ -1655,28 +1630,126 @@ fn find_receipt_and_commit(
     ("authenticated", Some(receipt), Some(commit))
 }
 
-fn resolve_component_rel_path(source_root: &Path, receipt: &Value, digest: &str) -> String {
+fn resolve_component_rel_path(
+    source_store: &crate::backup_target_store::TargetStore,
+    receipt: &Value,
+    digest: &str,
+) -> String {
     let comp_rel = format!("objects/{}/{}/{digest}.age", &digest[..2], &digest[2..4]);
     let control_rel = format!("control/{digest}.age");
-    let sha256_rel = format!("objects/sha256/{}/{digest}.age", &digest[..2]);
+    let sha256_rel = crate::backup_target_store::object_rel_key(digest);
     let fn_rel = receipt
         .get("filename")
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    if source_root.join(&comp_rel).is_file() {
+    if matches!(source_store.exists(&comp_rel), Ok(true)) {
         return comp_rel;
     }
-    if source_root.join(&control_rel).is_file() {
+    if matches!(source_store.exists(&control_rel), Ok(true)) {
         return control_rel;
     }
-    if source_root.join(&sha256_rel).is_file() {
+    if matches!(source_store.exists(&sha256_rel), Ok(true)) {
         return sha256_rel;
     }
-    if !fn_rel.is_empty() && source_root.join(&fn_rel).is_file() {
+    if !fn_rel.is_empty() && matches!(source_store.exists(&fn_rel), Ok(true)) {
         return fn_rel;
     }
     comp_rel
+}
+
+fn copy_verified_ciphertext_store(
+    src_store: &crate::backup_target_store::TargetStore,
+    dst_store: &crate::backup_target_store::TargetStore,
+    rel_key: &str,
+    expected_digest: &str,
+) -> Result<u64, AppError> {
+    if let (Some(src_root), Some(dst_root)) =
+        (src_store.filesystem_root(), dst_store.filesystem_root())
+    {
+        return copy_verified_ciphertext(
+            &src_root.join(rel_key),
+            &dst_root.join(rel_key),
+            expected_digest,
+        );
+    }
+    let Some(bytes) = src_store.get_bytes(rel_key, None, None)? else {
+        return Err(not_found_error(format!(
+            "Source ciphertext object missing: {rel_key}"
+        )));
+    };
+    let calc_digest = sha256_bytes(&bytes);
+    if calc_digest != expected_digest {
+        return Err(AppError {
+            status: 500,
+            code: codes::INTERNAL,
+            message: format!(
+                "source component corrupt: ciphertext transfer digest mismatch: calculated={calc_digest}, expected={expected_digest}"
+            ),
+        });
+    }
+    let total = bytes.len() as u64;
+    if let Some(dst_root) = dst_store.filesystem_root() {
+        let dst_file = dst_root.join(rel_key);
+        if let Some(parent) = dst_file.parent() {
+            fs::create_dir_all(parent).map_err(|_| unhandled_error())?;
+        }
+        let tmp_name = format!(
+            ".{}.{}.tmp",
+            dst_file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("object"),
+            &new_hex_id()[..8]
+        );
+        let tmp_path = dst_file.with_file_name(tmp_name);
+        let mut writer = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .map_err(|_| unhandled_error())?;
+        if let Err(err) = writer
+            .write_all(&bytes)
+            .and_then(|()| writer.flush())
+            .and_then(|()| writer.sync_all())
+        {
+            drop(writer);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(AppError {
+                status: 500,
+                code: codes::INTERNAL,
+                message: format!("Write failed: {err}"),
+            });
+        }
+        drop(writer);
+        fs::rename(&tmp_path, &dst_file).map_err(|_| {
+            let _ = fs::remove_file(&tmp_path);
+            unhandled_error()
+        })?;
+        return Ok(total);
+    }
+    if let Some(meta) = dst_store.stat(rel_key)? {
+        if let Some(existing_bytes) = dst_store.get_bytes(rel_key, None, None)? {
+            if sha256_bytes(&existing_bytes) == expected_digest {
+                return Ok(0);
+            }
+        }
+        dst_store.put_bytes_if_match(
+            rel_key,
+            bytes,
+            &meta.etag,
+            Some(expected_digest),
+            Some("application/octet-stream"),
+        )?;
+        return Ok(total);
+    }
+    dst_store.put_bytes_if_absent(
+        rel_key,
+        bytes,
+        Some(expected_digest),
+        Some("application/octet-stream"),
+    )?;
+    Ok(total)
 }
 
 fn sha256_file_streaming(path: &Path) -> Result<(String, u64), AppError> {
@@ -2038,8 +2111,8 @@ fn execute_replica_repair_native(
         write_repair_job_fs(root, &job)?;
     }
 
-    let source_root = resolve_target_root(&source_target_id)?;
-    let dest_root = resolve_target_root(&dest_target_id)?;
+    let source_store = resolve_target_store(&source_target_id)?;
+    let dest_store = crate::backup_target_store::open_target_store(&dest_target_id, true)?;
 
     set_phase(&mut job, "acquiring-source-hold");
     write_repair_job_fs(root, &job)?;
@@ -2064,15 +2137,12 @@ fn execute_replica_repair_native(
         .join(".backup-replication")
         .join("holds")
         .join(format!("{hold_id}.json"));
-    let t_hold = source_root
-        .join("holds")
-        .join("repair")
-        .join(format!("{hold_id}.json"));
+    let t_hold_key = format!("holds/repair/{hold_id}.json");
     write_atomic_json(&j_hold, &hold_payload)?;
-    write_atomic_json(&t_hold, &hold_payload)?;
+    let _ = source_store.put_json_if_absent(&t_hold_key, &hold_payload);
     let _hold_guard = SourceHoldGuard {
         journal_hold: j_hold,
-        target_hold: t_hold,
+        target_hold: Some((source_store.clone(), t_hold_key)),
     };
 
     job["holdId"] = Value::String(hold_id);
@@ -2080,7 +2150,7 @@ fn execute_replica_repair_native(
     write_repair_job_fs(root, &job)?;
 
     let (s_status, s_receipt_opt, _) = find_receipt_and_commit(
-        &source_root,
+        &source_store,
         &policy_id,
         &backup_id,
         job.get("objectSetDigest").and_then(Value::as_str),
@@ -2099,10 +2169,9 @@ fn execute_replica_repair_native(
         )));
     };
 
-    let mut lease = acquire_target_writer(&dest_root, &dest_target_id)?;
+    let mut lease = crate::backup_target_store::TargetWriterGuard::acquire_adhoc(&dest_store)?;
     let fencing = lease.fencing_token();
     lease.renew()?;
-    let _writer_guard = TargetWriterGuard { lease };
 
     let mut objects = source_receipt
         .get("objects")
@@ -2130,7 +2199,7 @@ fn execute_replica_repair_native(
         .filter(|v| python_truthy(v))
         .map(value_str);
     let (d_status, _, _) =
-        find_receipt_and_commit(&dest_root, &policy_id, &backup_id, expected_osd.as_deref());
+        find_receipt_and_commit(&dest_store, &policy_id, &backup_id, expected_osd.as_deref());
     let repair_mode = if d_status == "authenticated" {
         "heal-existing"
     } else if d_status == "missing" {
@@ -2192,25 +2261,30 @@ fn execute_replica_repair_native(
         {
             continue;
         }
-        let rel = resolve_component_rel_path(&source_root, &source_receipt, dig);
-        let src_path = source_root.join(&rel);
-        let dst_path = dest_root.join(&rel);
+        let rel = resolve_component_rel_path(&source_store, &source_receipt, dig);
         let mut need_copy = true;
-        if dst_path.is_file() {
-            if let Ok((existing_dig, _)) = sha256_file_streaming(&dst_path) {
-                if existing_dig == dig {
-                    need_copy = false;
-                } else {
-                    let q_path = dest_root.join(".quarantine").join(&rel);
-                    if let Some(parent) = q_path.parent() {
-                        let _ = fs::create_dir_all(parent);
+        if let Some(dest_root) = dest_store.filesystem_root() {
+            let dst_path = dest_root.join(&rel);
+            if dst_path.is_file() {
+                if let Ok((existing_dig, _)) = sha256_file_streaming(&dst_path) {
+                    if existing_dig == dig {
+                        need_copy = false;
+                    } else {
+                        let q_path = dest_root.join(".quarantine").join(&rel);
+                        if let Some(parent) = q_path.parent() {
+                            let _ = fs::create_dir_all(parent);
+                        }
+                        let _ = fs::rename(&dst_path, &q_path);
                     }
-                    let _ = fs::rename(&dst_path, &q_path);
                 }
+            }
+        } else if let Ok(Some(existing_bytes)) = dest_store.get_bytes(&rel, None, None) {
+            if sha256_bytes(&existing_bytes) == dig {
+                need_copy = false;
             }
         }
         let copied = if need_copy {
-            copy_verified_ciphertext(&src_path, &dst_path, dig)?
+            copy_verified_ciphertext_store(&source_store, &dest_store, &rel, dig)?
         } else {
             0
         };
@@ -2240,17 +2314,17 @@ fn execute_replica_repair_native(
         dest_receipt["targetId"] = Value::String(dest_target_id.clone());
         let dest_receipt_str =
             serde_json::to_string_pretty(&dest_receipt).map_err(|_| unhandled_error())? + "\n";
-        let dest_receipt_bytes = dest_receipt_str.as_bytes();
-        let dest_receipt_digest = sha256_bytes(dest_receipt_bytes);
-        let rp = dest_root.join("receipts").join(format!("{backup_id}.json"));
-        if let Some(parent) = rp.parent() {
-            fs::create_dir_all(parent).map_err(|_| unhandled_error())?;
-        }
-        if !rp.exists() {
-            fs::write(&rp, dest_receipt_bytes).map_err(|_| unhandled_error())?;
-        }
+        let dest_receipt_bytes = dest_receipt_str.as_bytes().to_vec();
+        let dest_receipt_digest = sha256_bytes(&dest_receipt_bytes);
+        let rp_key = crate::backup_target_store::receipt_rel_key(&backup_id);
+        let _ = dest_store.put_bytes_if_absent(
+            &rp_key,
+            dest_receipt_bytes,
+            Some(&dest_receipt_digest),
+            Some("application/json"),
+        )?;
 
-        let prev_marker = latest_commit(&dest_root);
+        let prev_marker = crate::backup_target_store::latest_commit_store(&dest_store);
         let next_gen = prev_marker
             .as_ref()
             .map(|m| m.generation() + 1)
@@ -2282,22 +2356,40 @@ fn execute_replica_repair_native(
         });
         let c_hash = commit_hash(&commit);
         commit["commitHash"] = Value::String(c_hash.clone());
-        let cp = dest_root
-            .join("commits")
-            .join(&policy_id)
-            .join(format!("{backup_id}.json"));
-        write_atomic_json(&cp, &commit)?;
-        let head = json!({"latestCommitHash": c_hash, "targetGeneration": next_gen});
-        write_atomic_json(&dest_root.join("control").join("head.json"), &head)?;
+        if let Some(dest_root) = dest_store.filesystem_root() {
+            let cp = dest_root
+                .join("commits")
+                .join(&policy_id)
+                .join(format!("{backup_id}.json"));
+            write_atomic_json(&cp, &commit)?;
+            let head = json!({"latestCommitHash": c_hash, "targetGeneration": next_gen});
+            write_atomic_json(&dest_root.join("control").join("head.json"), &head)?;
 
-        let cat_dir = dest_root.join("catalogs");
-        fs::create_dir_all(&cat_dir).map_err(|_| unhandled_error())?;
-        let mut cat_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(cat_dir.join(format!("{policy_id}.jsonl")))
-            .map_err(|_| unhandled_error())?;
-        writeln!(cat_file, "{}", dumps_compact(&dest_receipt)).map_err(|_| unhandled_error())?;
+            let cat_dir = dest_root.join("catalogs");
+            fs::create_dir_all(&cat_dir).map_err(|_| unhandled_error())?;
+            let mut cat_file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(cat_dir.join(format!("{policy_id}.jsonl")))
+                .map_err(|_| unhandled_error())?;
+            writeln!(cat_file, "{}", dumps_compact(&dest_receipt))
+                .map_err(|_| unhandled_error())?;
+        } else {
+            let commit_key = crate::backup_target_store::commit_marker_rel_key(&policy_id, &slot);
+            dest_store.put_json_if_absent(&commit_key, &commit)?;
+            crate::backup_target_store::record_remote_target_head_store(
+                &dest_store,
+                next_gen,
+                &c_hash,
+            )?;
+            crate::backup_target_store::append_catalog_entry_store(
+                &dest_store,
+                "receipt",
+                &dest_receipt,
+                &mut lease,
+                &commit_ts,
+            )?;
+        }
     }
 
     let elapsed_ms = started.elapsed().as_millis().max(1) as i64;
@@ -2460,8 +2552,8 @@ fn execute_rebalance_job_native(
             set_phase(&mut job, "verifying");
             write_rebalance_job_fs(root, &job)?;
 
-            let dest_root = resolve_target_root(&dest_target_id)?;
-            let (d_st, _, _) = find_receipt_and_commit(&dest_root, &policy_id, &backup_id, None);
+            let dest_store = resolve_target_store(&dest_target_id)?;
+            let (d_st, _, _) = find_receipt_and_commit(&dest_store, &policy_id, &backup_id, None);
             if d_st != "authenticated" {
                 set_phase(&mut job, "failed");
                 job["error"] = Value::String(format!(
@@ -2567,9 +2659,10 @@ fn verify_action_outcome_db(
             );
         }
         if !dst.is_empty() {
-            match resolve_target_root(&dst) {
-                Ok(dst_root) => {
-                    let (a_st, r_opt, c_opt) = find_receipt_and_commit(&dst_root, &pid, &bid, None);
+            match resolve_target_store(&dst) {
+                Ok(dst_store) => {
+                    let (a_st, r_opt, c_opt) =
+                        find_receipt_and_commit(&dst_store, &pid, &bid, None);
                     if a_st != "authenticated" || r_opt.is_none() || c_opt.is_none() {
                         return (
                             false,
@@ -2679,9 +2772,10 @@ fn verify_action_outcome_db(
         let pid = action_param_str(action, "policyId", &["policyId"]);
         let bid = action_param_str(action, "backupId", &["backupId"]);
         if !dst.is_empty() && !pid.is_empty() && !bid.is_empty() {
-            match resolve_target_root(&dst) {
-                Ok(dst_root) => {
-                    let (a_st, r_opt, c_opt) = find_receipt_and_commit(&dst_root, &pid, &bid, None);
+            match resolve_target_store(&dst) {
+                Ok(dst_store) => {
+                    let (a_st, r_opt, c_opt) =
+                        find_receipt_and_commit(&dst_store, &pid, &bid, None);
                     if a_st != "authenticated" || r_opt.is_none() || c_opt.is_none() {
                         return (
                             false,

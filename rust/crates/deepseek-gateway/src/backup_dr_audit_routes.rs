@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use axum::Json;
@@ -27,16 +27,15 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::backup_catalog_routes::{open_readonly_sqlite, registered_target, utc_iso_from_unix};
-use crate::backup_catalog_write_routes::verify_registered_target_ready_readonly;
+use crate::backup_catalog_routes::{open_readonly_sqlite, utc_iso_from_unix};
 use crate::backup_dr_slo_routes::now_unix_secs;
 use crate::backup_dr_status_routes::table_columns;
+use crate::backup_target_store::{TargetStore, open_target_store};
 use crate::route_support::{self, require_native_store, unhandled_error};
 
 const MAX_AUDIT_BODY_BYTES: i64 = 16_000;
 const BACKUP_DR_LEDGER_DOMAIN: &str = "backup_dr_ledger_store";
 const BACKUP_DR_LEDGER_WRITE_NOT_OWNED: &str = "NATIVE_BACKUP_DR_LEDGER_WRITE_NOT_OWNED";
-const TARGET_STORE_NOT_MIGRATED_CODE: &str = "NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED";
 const GENESIS_COMMIT_HASH: &str =
     "0000000000000000000000000000000000000000000000000000000000000000";
 
@@ -105,21 +104,6 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 fn object_key(digest: &str) -> String {
     let prefix: String = digest.chars().take(2).collect();
     format!("objects/sha256/{prefix}/{digest}.age")
-}
-
-fn path_from_posix_key(root: &Path, key: &str) -> Option<PathBuf> {
-    let clean = key.replace('\\', "/");
-    if clean.starts_with('/') {
-        return None;
-    }
-    let mut path = root.to_path_buf();
-    for segment in clean.split('/') {
-        if segment.is_empty() || segment == "." || segment == ".." {
-            return None;
-        }
-        path.push(segment);
-    }
-    Some(path)
 }
 
 fn compute_hash_without_field(obj: &Map<String, Value>, omit_key: &str) -> String {
@@ -401,6 +385,41 @@ pub(crate) fn record_stage_sample(sample: &StageSampleRecord<'_>) -> Result<(), 
             sample.duration_ms.max(0),
             sample.observed_at,
             sample.result,
+        ],
+    )
+    .map_err(|_| unhandled_error())?;
+    Ok(())
+}
+
+pub(crate) fn record_target_evidence(
+    target_id: &str,
+    observed_at: &str,
+    scheduled_ready: bool,
+    integrity_mode: Option<&str>,
+    status: &str,
+    reason: Option<&str>,
+    details: Option<&Value>,
+) -> Result<(), AppError> {
+    let conn = open_dr_ledger_write()?;
+    let details_json = details.and_then(|v| serde_json::to_string(v).ok());
+    conn.execute(
+        "INSERT INTO target_evidence (target_id, observed_at, scheduled_ready, integrity_mode, status, reason, details_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(target_id) DO UPDATE SET
+             observed_at = excluded.observed_at,
+             scheduled_ready = excluded.scheduled_ready,
+             integrity_mode = excluded.integrity_mode,
+             status = excluded.status,
+             reason = excluded.reason,
+             details_json = excluded.details_json",
+        rusqlite::params![
+            target_id,
+            observed_at,
+            if scheduled_ready { 1 } else { 0 },
+            integrity_mode,
+            status,
+            reason,
+            details_json,
         ],
     )
     .map_err(|_| unhandled_error())?;
@@ -779,7 +798,7 @@ struct PayloadCheckOutcome {
 
 fn validate_payload_lifecycle(
     target_id: &str,
-    root: &Path,
+    store: &TargetStore,
     receipt: &Map<String, Value>,
     receipt_bytes: Option<&[u8]>,
     commit: &Map<String, Value>,
@@ -791,10 +810,10 @@ fn validate_payload_lifecycle(
         .or_else(|| non_empty_opt_str(commit.get("policyId")))
         .unwrap_or_default();
     let marker_key = format!("retirements/{policy_id}/{backup_id}.json");
-    let marker_val = path_from_posix_key(root, &marker_key)
-        .filter(|p| p.is_file())
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    let marker_val = store
+        .read_json(&marker_key)
+        .ok()
+        .flatten()
         .filter(|v| v.is_object());
 
     let marker_present = marker_val.is_some();
@@ -811,7 +830,7 @@ fn validate_payload_lifecycle(
         anomalies.push(format!("invalid-retirement-marker:{backup_id}"));
     }
     for key in payload_keys(receipt) {
-        let present = path_from_posix_key(root, &key).is_some_and(|p| p.is_file());
+        let present = matches!(store.exists(&key), Ok(true));
         if !present && !governed_retirement {
             anomalies.push(format!("missing-payload:{backup_id}:{key}"));
         }
@@ -962,6 +981,7 @@ fn build_staged_candidate(
 
 fn scan_managed_local(
     root: &Path,
+    store: &TargetStore,
     anomalies: &mut Vec<String>,
     staged_candidates: &mut Vec<Value>,
 ) -> usize {
@@ -1037,7 +1057,7 @@ fn scan_managed_local(
         {
             validate_payload_lifecycle(
                 "managed-local",
-                root,
+                store,
                 r_map,
                 raw_receipt.as_deref(),
                 commit_map,
@@ -1061,76 +1081,23 @@ fn scan_managed_local(
     audited
 }
 
-fn collect_relative_files(root: &Path, dir: &Path, prefix: &str, out: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-    children.sort();
-    for path in children {
-        if path.is_dir() {
-            collect_relative_files(root, &path, prefix, out);
-        } else if path.is_file() {
-            if let Ok(rel) = path.strip_prefix(root) {
-                let posix = rel.to_string_lossy().replace('\\', "/");
-                if prefix.is_empty() || posix == prefix || posix.starts_with(&format!("{prefix}/"))
-                {
-                    out.push(posix);
-                }
-            }
-        }
-    }
-}
-
-fn list_filesystem_objects_page(
-    root: &Path,
-    prefix: &str,
-    cursor: Option<&str>,
-    limit: usize,
-) -> (Vec<String>, Option<String>) {
-    if !root.is_dir() {
-        return (Vec::new(), None);
-    }
-    let prefix_norm = prefix.replace('\\', "/").trim_end_matches('/').to_string();
-    let mut matches = Vec::new();
-    collect_relative_files(root, root, &prefix_norm, &mut matches);
-    matches.sort();
-
-    let mut start = 0usize;
-    if let Some(cur) = cursor.filter(|s| !s.is_empty()) {
-        if let Some(pos) = matches.iter().position(|k| k == cur) {
-            start = pos + 1;
-        }
-    }
-    let end = (start + limit).min(matches.len());
-    let page = matches[start..end].to_vec();
-    let next_cursor = if page.len() == limit && end < matches.len() {
-        page.last().cloned()
-    } else {
-        None
-    };
-    (page, next_cursor)
-}
-
-fn scan_filesystem_target_page(
+fn scan_target_page(
     target_id: &str,
-    root: &Path,
+    store: &TargetStore,
     cursor: Option<&str>,
     page_size: usize,
     anomalies: &mut Vec<String>,
     staged_candidates: &mut Vec<Value>,
-) -> (usize, Option<String>) {
-    let (keys, next_cursor) = list_filesystem_objects_page(root, "commits/", cursor, page_size);
+) -> Result<(usize, Option<String>), AppError> {
+    let page = store.list_objects("commits/", cursor, page_size)?;
     let mut audited = 0usize;
-    for key in keys {
+    for meta in page.objects {
+        let key = meta.key;
         audited += 1;
         if !key.ends_with(".json") {
             continue;
         }
-        let commit_val = path_from_posix_key(root, &key)
-            .and_then(|p| fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .filter(|v| v.is_object());
+        let commit_val = store.read_json(&key)?.filter(|v| v.is_object());
         let Some(commit_v) = commit_val else {
             anomalies.push(format!("invalid-commit-marker:{key}"));
             continue;
@@ -1142,9 +1109,7 @@ fn scan_filesystem_target_page(
             continue;
         }
         let r_key = format!("receipts/{backup_id}.json");
-        let raw_receipt = path_from_posix_key(root, &r_key)
-            .filter(|p| p.is_file())
-            .and_then(|p| fs::read(p).ok());
+        let raw_receipt = store.get_bytes(&r_key, None, None)?;
         let receipt_val = raw_receipt
             .as_deref()
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
@@ -1158,7 +1123,7 @@ fn scan_filesystem_target_page(
         );
         let payload_outcome = if let Some(r_map) = receipt_val.as_object().filter(|o| !o.is_empty())
         {
-            validate_payload_lifecycle(target_id, root, r_map, raw_receipt.as_deref(), commit_map)
+            validate_payload_lifecycle(target_id, store, r_map, raw_receipt.as_deref(), commit_map)
         } else {
             PayloadCheckOutcome {
                 anomalies: Vec::new(),
@@ -1175,39 +1140,17 @@ fn scan_filesystem_target_page(
             payload_outcome,
         ));
     }
-    (audited, next_cursor)
+    Ok((audited, page.cursor))
 }
 
-pub(crate) fn resolve_target_root(target_id: &str) -> Result<PathBuf, AppError> {
-    if target_id == "managed-local" {
-        return Ok(crate::data_routes::workspace_root().join(".backups"));
-    }
-    let target = registered_target(target_id)?;
-    let kind = target
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("filesystem");
-    let path_str = target.get("path").and_then(Value::as_str).unwrap_or("");
-    if kind != "filesystem" || path_str.is_empty() {
-        return Err(AppError {
-            message: "backup-catalog for a remote registered target is not served by the native runtime yet".to_string(),
-            code: TARGET_STORE_NOT_MIGRATED_CODE,
-            status: 503,
-        });
-    }
-    let root = PathBuf::from(path_str);
-    verify_registered_target_ready_readonly(target_id, &root, &target).map_err(|msg| AppError {
-        message: msg,
-        code: codes::INVALID_REQUEST,
-        status: 409,
-    })?;
-    Ok(root)
+pub(crate) fn resolve_target_store(target_id: &str) -> Result<TargetStore, AppError> {
+    open_target_store(target_id, false)
 }
 
 fn finalize_complete_audit(
     conn: &Connection,
     target_id: &str,
-    target_root: &Path,
+    store: &TargetStore,
     staged_candidates: &[Value],
     anomalies: &mut Vec<String>,
 ) -> Result<(usize, Option<i64>, Option<String>), AppError> {
@@ -1248,34 +1191,26 @@ fn finalize_complete_audit(
     }
 
     if target_id != "managed-local" && !generation_commits.is_empty() {
-        let head_path = target_root.join("control").join("head.json");
-        if head_path.is_file() {
-            if let Ok(head_text) = fs::read_to_string(&head_path) {
-                if let Ok(head_val) = serde_json::from_str::<Value>(&head_text) {
-                    if let Some(head_map) = head_val.as_object() {
-                        let (_, latest_c) = generation_commits.last().expect("non-empty");
-                        let latest_hash = truthy_str(latest_c.get("commitHash"));
-                        let latest_gen = latest_c
-                            .get("targetGeneration")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0);
-                        let head_hash = truthy_str(head_map.get("latestCommitHash"));
-                        let head_gen = head_map.get("targetGeneration").and_then(Value::as_i64);
-                        if !head_hash.is_empty()
-                            && !latest_hash.is_empty()
-                            && head_hash != latest_hash
-                        {
-                            chain_anomalies.push(format!(
-                                "head-commit-hash-mismatch:head={head_hash},audited={latest_hash}"
-                            ));
-                        }
-                        if let Some(hg) = head_gen {
-                            if hg != latest_gen {
-                                chain_anomalies.push(format!(
-                                    "head-generation-mismatch:head={hg},audited={latest_gen}"
-                                ));
-                            }
-                        }
+        if let Ok(Some(head_val)) = store.read_json("control/head.json") {
+            if let Some(head_map) = head_val.as_object() {
+                let (_, latest_c) = generation_commits.last().expect("non-empty");
+                let latest_hash = truthy_str(latest_c.get("commitHash"));
+                let latest_gen = latest_c
+                    .get("targetGeneration")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let head_hash = truthy_str(head_map.get("latestCommitHash"));
+                let head_gen = head_map.get("targetGeneration").and_then(Value::as_i64);
+                if !head_hash.is_empty() && !latest_hash.is_empty() && head_hash != latest_hash {
+                    chain_anomalies.push(format!(
+                        "head-commit-hash-mismatch:head={head_hash},audited={latest_hash}"
+                    ));
+                }
+                if let Some(hg) = head_gen {
+                    if hg != latest_gen {
+                        chain_anomalies.push(format!(
+                            "head-generation-mismatch:head={hg},audited={latest_gen}"
+                        ));
                     }
                 }
             }
@@ -1490,8 +1425,8 @@ fn execute_audit(opts: &AuditOptions) -> Result<Value, AppError> {
         (aid, opts.cursor.clone())
     };
 
-    let target_root = match resolve_target_root(&opts.target_id) {
-        Ok(root) => root,
+    let target_store = match resolve_target_store(&opts.target_id) {
+        Ok(store) => store,
         Err(err) => {
             let mut fail_anomalies = anomalies.clone();
             fail_anomalies.push(err.message.clone());
@@ -1532,17 +1467,24 @@ fn execute_audit(opts: &AuditOptions) -> Result<Value, AppError> {
     };
 
     let next_cursor = if opts.target_id == "managed-local" {
-        audited_count += scan_managed_local(&target_root, &mut anomalies, &mut staged_candidates);
+        if let Some(target_root) = target_store.filesystem_root() {
+            audited_count += scan_managed_local(
+                target_root,
+                &target_store,
+                &mut anomalies,
+                &mut staged_candidates,
+            );
+        }
         None
     } else {
-        let (page_audited, nxt) = scan_filesystem_target_page(
+        let (page_audited, nxt) = scan_target_page(
             &opts.target_id,
-            &target_root,
+            &target_store,
             start_cursor.as_deref(),
             opts.page_size,
             &mut anomalies,
             &mut staged_candidates,
-        );
+        )?;
         audited_count += page_audited;
         nxt
     };
@@ -1551,7 +1493,7 @@ fn execute_audit(opts: &AuditOptions) -> Result<Value, AppError> {
         let (found, tg, pch) = finalize_complete_audit(
             &conn,
             &opts.target_id,
-            &target_root,
+            &target_store,
             &staged_candidates,
             &mut anomalies,
         )?;

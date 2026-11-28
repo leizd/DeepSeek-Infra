@@ -571,13 +571,13 @@ async fn backup_catalog_of_an_unused_workspace_is_empty_and_read_only() {
     );
 }
 
-/// A *registered* target is the remaining S2 capability: the original resolves
-/// filesystem markers through `verify_target_ready` and reads the S3 catalog
-/// store, neither of which is declared as a Rust data domain yet. The native
-/// edge refuses by name instead of answering from the wrong store, and the
-/// refusal does not touch the control database.
+/// Calling `GET /api/workspace/backup-catalog?targetId=fs-1` on an uninitialized
+/// registered filesystem target fails closed with `409 INVALID_REQUEST`
+/// (missing target identity marker) without writing `.backup-control`. Once the
+/// identity marker is written, reading the registered target returns `200 OK`
+/// with an empty filesystem catalog, still without modifying `.backup-control`.
 #[tokio::test]
-async fn backup_catalog_refuses_a_registered_target_without_writing_the_control_store() {
+async fn backup_catalog_reads_registered_target_without_writing_the_control_store() {
     let _lock = EnvLock::acquire();
     let fixture = Fixture::new();
     let root = fixture.path().to_path_buf();
@@ -601,7 +601,8 @@ print(json.dumps(record))
 "#;
     let child = spawn_oracle(&root, script);
     let output = write_and_wait(child, "{}");
-    assert!(!output.is_empty(), "the control store was not seeded");
+    let record: Value =
+        serde_json::from_str(output.trim()).expect("the control store was not seeded");
 
     let control_dir = root.join(".backup-control");
     let control_file = control_dir.join("control.sqlite3");
@@ -613,12 +614,41 @@ print(json.dumps(record))
         "/api/workspace/backup-catalog?targetId=fs-1&policyId=pol-a",
     ] {
         let (status, body, _, _) = fixture.request("GET", uri, true).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
-        assert_eq!(
-            body_text(&body),
-            r#"{"error":"backup-catalog for a registered target is not served by the native runtime yet","code":"NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED"}"#,
-            "{uri}"
-        );
+        assert_eq!(status, StatusCode::CONFLICT, "{uri}");
+        let parsed: Value = serde_json::from_slice(&body).expect("json error");
+        assert_eq!(parsed["code"], "INVALID_REQUEST", "{uri}");
+    }
+
+    assert_eq!(
+        tree(&control_dir),
+        before,
+        "checking an uninitialized registered target changed the control store"
+    );
+
+    let target_marker = root
+        .join("external-target")
+        .join(".deepseek-infra-backup-target.json");
+    std::fs::write(
+        &target_marker,
+        serde_json::json!({
+            "targetId": "fs-1",
+            "targetNonce": record["targetNonce"],
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    for uri in [
+        "/api/workspace/backup-catalog?targetId=fs-1",
+        "/api/workspace/backup-catalog?targetId=fs-1&policyId=pol-a",
+    ] {
+        let (status, body, _, _) = fixture.request("GET", uri, true).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        let parsed: Value = serde_json::from_slice(&body).expect("json catalog");
+        assert_eq!(parsed["targetId"], "fs-1", "{uri}");
+        assert_eq!(parsed["targetKind"], "filesystem", "{uri}");
+        assert_eq!(parsed["chainValid"], true, "{uri}");
+        assert_eq!(parsed["backups"], serde_json::json!([]), "{uri}");
     }
 
     assert_eq!(

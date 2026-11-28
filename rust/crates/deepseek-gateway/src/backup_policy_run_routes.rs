@@ -30,7 +30,6 @@ use deepseek_policy::backup_unlock::{
     BACKUP_SCHEMA, PACKAGE_PURPOSE, encrypt_tree_zip_native,
     encrypt_tree_zip_native_with_plain_metrics, scrub_plaintext_file,
 };
-use deepseek_policy::backup_writer_lease::TargetWriterLease;
 use deepseek_policy::core_utils::python_truthy;
 use deepseek_policy::entropy::{Entropy, SystemEntropy};
 use deepseek_policy::mutation_gate;
@@ -41,17 +40,17 @@ use serde_json::{Map, Value, json};
 
 use crate::backup_archive_routes::{build_revision, copy_staged_file, gate_to_app_error};
 use crate::backup_capacity_routes::now_utc_iso;
-use crate::backup_catalog_routes::{object_path, registered_target};
-use crate::backup_catalog_write_routes::{
-    append_catalog_entry, verify_registered_target_ready_readonly,
-};
-use crate::backup_commit::{previous_commit_hash, target_generation};
 use crate::backup_dr_audit_routes::open_dr_ledger_write;
 use crate::backup_restore_write_routes::{
     BackupContext, LOCAL_CONTRIBUTORS, collect_contributor_files, finish_json, parse_context,
 };
 use crate::backup_retention_routes::{
     apply_retention_for_policy, is_valid_safe_id, load_backup_policy,
+};
+use crate::backup_target_store::{
+    TargetStore, TargetWriterGuard, append_catalog_entry_store, commit_marker_rel_key,
+    object_rel_key, open_target_store, previous_commit_hash_store, receipt_rel_key,
+    record_remote_target_head_store, target_generation_store,
 };
 use crate::route_support;
 
@@ -68,7 +67,6 @@ const BACKUP_SPOOL_WRITE_NOT_OWNED: &str = "NATIVE_BACKUP_SPOOL_WRITE_NOT_OWNED"
 const BACKUP_INDEX_WRITE_NOT_OWNED: &str = "NATIVE_BACKUP_INDEX_WRITE_NOT_OWNED";
 const BACKUP_DR_LEDGER_WRITE_NOT_OWNED: &str = "NATIVE_BACKUP_DR_LEDGER_WRITE_NOT_OWNED";
 const BACKUP_RETENTION_WRITE_NOT_OWNED: &str = "NATIVE_BACKUP_RETENTION_WRITE_NOT_OWNED";
-const TARGET_STORE_NOT_MIGRATED_CODE: &str = "NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED";
 
 const DEFAULT_LEASE_SECONDS: i64 = 300;
 const OBJECT_SET_V1: &str = "object-set-v1";
@@ -499,7 +497,7 @@ fn mark_blocked_outcome(
 enum ResolvedPolicyTarget {
     Ready {
         target_id: String,
-        target_root: PathBuf,
+        target_store: TargetStore,
     },
     Blocked {
         target_id: String,
@@ -508,7 +506,7 @@ enum ResolvedPolicyTarget {
     },
 }
 
-fn resolve_policy_target(root: &Path, policy: &Value) -> Result<ResolvedPolicyTarget, AppError> {
+fn resolve_policy_target(_root: &Path, policy: &Value) -> Result<ResolvedPolicyTarget, AppError> {
     let raw_target = policy
         .get("primaryTargetId")
         .filter(|v| python_truthy(v))
@@ -522,45 +520,17 @@ fn resolve_policy_target(root: &Path, policy: &Value) -> Result<ResolvedPolicyTa
             message: "Backup policy is not bound to a target".to_string(),
         });
     }
-    if raw_target == "managed-local" {
-        return Ok(ResolvedPolicyTarget::Ready {
+    match open_target_store(&raw_target, true) {
+        Ok(target_store) => Ok(ResolvedPolicyTarget::Ready {
             target_id: raw_target,
-            target_root: root.join(".backups"),
-        });
-    }
-
-    let meta = match registered_target(&raw_target) {
-        Ok(m) => m,
-        Err(err) if err.status == 404 => {
-            return Ok(ResolvedPolicyTarget::Blocked {
-                target_id: raw_target,
-                reason: "blocked-target-unavailable".to_string(),
-                message: err.message,
-            });
-        }
-        Err(err) => return Err(err),
-    };
-    let kind = meta.get("kind").and_then(Value::as_str).unwrap_or("");
-    let path_str = meta.get("path").and_then(Value::as_str).unwrap_or("");
-    if kind != "filesystem" || path_str.is_empty() {
-        return Err(AppError {
-            message: "backup policy execution for a remote registered target is not served by the native runtime yet"
-                .to_string(),
-            code: TARGET_STORE_NOT_MIGRATED_CODE,
-            status: 503,
-        });
-    }
-    let target_root = PathBuf::from(path_str);
-    match verify_registered_target_ready_readonly(&raw_target, &target_root, &meta) {
-        Ok(()) => Ok(ResolvedPolicyTarget::Ready {
-            target_id: raw_target,
-            target_root,
+            target_store,
         }),
-        Err(msg) => Ok(ResolvedPolicyTarget::Blocked {
+        Err(err) if matches!(err.status, 404 | 409 | 503) => Ok(ResolvedPolicyTarget::Blocked {
             target_id: raw_target,
             reason: "blocked-target-unavailable".to_string(),
-            message: msg,
+            message: err.message,
         }),
+        Err(err) => Err(err),
     }
 }
 
@@ -954,13 +924,27 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
     Ok(())
 }
 
-fn install_object_blob(target_root: &Path, blob: &EncryptedBlob) -> Result<(), AppError> {
-    let dst = object_path(target_root, &blob.digest);
-    if dst.is_file() {
+fn install_object_blob(target_store: &TargetStore, blob: &EncryptedBlob) -> Result<(), AppError> {
+    let rel = object_rel_key(&blob.digest);
+    if let Some(target_root) = target_store.filesystem_root() {
+        let dst = target_root.join(&rel);
+        if dst.is_file() {
+            return Ok(());
+        }
+        let bytes = fs::read(&blob.path).map_err(|_| route_support::unhandled_error())?;
+        return write_atomic_bytes(&dst, &bytes);
+    }
+    if target_store.exists(&rel)? {
         return Ok(());
     }
     let bytes = fs::read(&blob.path).map_err(|_| route_support::unhandled_error())?;
-    write_atomic_bytes(&dst, &bytes)
+    target_store.put_bytes_if_absent(
+        &rel,
+        bytes,
+        Some(&blob.digest),
+        Some("application/octet-stream"),
+    )?;
+    Ok(())
 }
 
 fn record_dr_ledger_recovery_point(entry: &DrRecoveryPointRecord<'_>) -> Result<(), AppError> {
@@ -1096,13 +1080,15 @@ struct LeaseRunArgs<'a> {
     context: &'a BackupContext,
     recipients: &'a [String],
     target_id: &'a str,
-    target_root: &'a Path,
+    target_store: &'a TargetStore,
     sealed_frontend: Option<&'a Value>,
-    lease: &'a TargetWriterLease,
     backup_id: &'a str,
 }
 
-fn run_with_target_lease(args: &LeaseRunArgs<'_>) -> Result<Value, AppError> {
+fn run_with_target_lease(
+    args: &LeaseRunArgs<'_>,
+    lease: &mut TargetWriterGuard,
+) -> Result<Value, AppError> {
     let LeaseRunArgs {
         root,
         policy,
@@ -1110,12 +1096,11 @@ fn run_with_target_lease(args: &LeaseRunArgs<'_>) -> Result<Value, AppError> {
         context,
         recipients,
         target_id,
-        target_root,
+        target_store,
         sealed_frontend,
-        lease,
         backup_id,
     } = *args;
-    let head_hash = previous_commit_hash(target_root);
+    let head_hash = previous_commit_hash_store(target_store);
     write_frozen_run_plan(
         root, policy, claim, target_id, &head_hash, backup_id, context,
     )?;
@@ -1157,9 +1142,9 @@ fn run_with_target_lease(args: &LeaseRunArgs<'_>) -> Result<Value, AppError> {
         let end_gen = mutation_gate::read_generation(root);
         if start_gen == end_gen {
             lease.assert_owned()?;
-            install_object_blob(target_root, &built.control)?;
+            install_object_blob(target_store, &built.control)?;
             for blob in &built.payloads {
-                install_object_blob(target_root, blob)?;
+                install_object_blob(target_store, blob)?;
             }
             built_opt = Some(built);
             break;
@@ -1221,14 +1206,21 @@ fn run_with_target_lease(args: &LeaseRunArgs<'_>) -> Result<Value, AppError> {
     let receipt_bytes =
         serde_json::to_vec_pretty(&receipt).map_err(|_| route_support::unhandled_error())?;
     let receipt_digest = sha256_bytes(&receipt_bytes);
-    let receipt_path = target_root
-        .join("receipts")
-        .join(format!("{backup_id}.json"));
+    let receipt_key = receipt_rel_key(backup_id);
     lease.assert_owned()?;
-    write_atomic_bytes(&receipt_path, &receipt_bytes)?;
+    if let Some(target_root) = target_store.filesystem_root() {
+        write_atomic_bytes(&target_root.join(&receipt_key), &receipt_bytes)?;
+    } else {
+        target_store.put_bytes_if_absent(
+            &receipt_key,
+            receipt_bytes,
+            Some(&receipt_digest),
+            Some("application/json"),
+        )?;
+    }
 
-    let prev_commit = previous_commit_hash(target_root);
-    let target_gen = target_generation(target_root).saturating_add(1);
+    let prev_commit = previous_commit_hash_store(target_store);
+    let target_gen = target_generation_store(target_store).saturating_add(1);
     let mut cmap: BTreeMap<String, Value> = BTreeMap::new();
     cmap.insert("schemaVersion".into(), json!(4));
     cmap.insert("storageProtocol".into(), json!(OBJECT_SET_V1));
@@ -1242,20 +1234,27 @@ fn run_with_target_lease(args: &LeaseRunArgs<'_>) -> Result<Value, AppError> {
     cmap.insert("targetGeneration".into(), json!(target_gen));
     let mut commit_obj: Map<String, Value> = cmap.into_iter().collect();
     // `backup_publish._commit_hash` is `sha256(_stable_json(body)).hexdigest()`.
-    // `hex_digest` only hex-encodes its input, so it produced a hex dump of the
-    // JSON instead of a digest; the validator recomputed a real sha256 and every
-    // marker was rejected as uncommitted.
     let commit_hash = sha256_bytes(dumps_compact(&Value::Object(commit_obj.clone())).as_bytes());
     commit_obj.insert("commitHash".into(), Value::String(commit_hash.clone()));
 
-    let commit_path = target_root
-        .join("commits")
-        .join(&claim.policy_id)
-        .join(format!("{backup_id}.json"));
     let commit_bytes = serde_json::to_vec_pretty(&Value::Object(commit_obj))
         .map_err(|_| route_support::unhandled_error())?;
     lease.assert_owned()?;
-    write_atomic_bytes(&commit_path, &commit_bytes)?;
+    if let Some(target_root) = target_store.filesystem_root() {
+        let commit_path = target_root
+            .join("commits")
+            .join(&claim.policy_id)
+            .join(format!("{backup_id}.json"));
+        write_atomic_bytes(&commit_path, &commit_bytes)?;
+    } else {
+        let commit_key = commit_marker_rel_key(&claim.policy_id, &claim.schedule_slot);
+        target_store.put_bytes_if_absent(
+            &commit_key,
+            commit_bytes,
+            None,
+            Some("application/json"),
+        )?;
+    }
 
     update_run_phase(
         root,
@@ -1269,7 +1268,8 @@ fn run_with_target_lease(args: &LeaseRunArgs<'_>) -> Result<Value, AppError> {
             filename: Some(&filename),
         },
     );
-    append_catalog_entry(target_root, "receipt", &receipt, lease, &created_at)?;
+    append_catalog_entry_store(target_store, "receipt", &receipt, lease, &created_at)?;
+    record_remote_target_head_store(target_store, target_gen, &commit_hash)?;
     record_dr_ledger_recovery_point(&DrRecoveryPointRecord {
         target_id,
         policy_id: &claim.policy_id,
@@ -1362,11 +1362,11 @@ pub(crate) fn execute_manual_policy_run(root: &Path, policy_id: &str) -> Result<
     let context = parse_context(&scope_map)?;
     let claim = claim_manual_run(root, &policy, policy_id)?;
 
-    let (target_id, target_root) = match resolve_policy_target(root, &policy)? {
+    let (target_id, target_store) = match resolve_policy_target(root, &policy)? {
         ResolvedPolicyTarget::Ready {
             target_id,
-            target_root,
-        } => (target_id, target_root),
+            target_store,
+        } => (target_id, target_store),
         ResolvedPolicyTarget::Blocked {
             target_id,
             reason,
@@ -1392,43 +1392,48 @@ pub(crate) fn execute_manual_policy_run(root: &Path, policy_id: &str) -> Result<
         }
     };
 
-    fs::create_dir_all(&target_root).map_err(|_| route_support::unhandled_error())?;
-    let mut lease = TargetWriterLease::new(
-        &target_root,
-        &target_id,
-        claim.run_id.clone(),
-        claim.instance_id.clone(),
-        claim.fencing_token,
-    );
-    if let Err(err) = lease.acquire() {
-        update_run_phase(
-            root,
-            &claim.run_id,
-            RunPhaseUpdate {
-                phase: "failed",
-                reason: Some("target-writer-lease-held"),
-                error: Some(&err.message),
-                lease_until: None,
-                backup_id: None,
-                filename: None,
-            },
-        );
-        return Err(err);
+    if let Some(target_root) = target_store.filesystem_root() {
+        fs::create_dir_all(target_root).map_err(|_| route_support::unhandled_error())?;
     }
+    let mut lease = match TargetWriterGuard::acquire_for_run(
+        &target_store,
+        &claim.run_id,
+        &claim.instance_id,
+        claim.fencing_token,
+    ) {
+        Ok(guard) => guard,
+        Err(err) => {
+            update_run_phase(
+                root,
+                &claim.run_id,
+                RunPhaseUpdate {
+                    phase: "failed",
+                    reason: Some("target-writer-lease-held"),
+                    error: Some(&err.message),
+                    lease_until: None,
+                    backup_id: None,
+                    filename: None,
+                },
+            );
+            return Err(err);
+        }
+    };
 
     let backup_id = build_backup_id()?;
-    let res = run_with_target_lease(&LeaseRunArgs {
-        root,
-        policy: &policy,
-        claim: &claim,
-        context: &context,
-        recipients: &recipients,
-        target_id: &target_id,
-        target_root: &target_root,
-        sealed_frontend: sealed_frontend.as_ref(),
-        lease: &lease,
-        backup_id: &backup_id,
-    });
+    let res = run_with_target_lease(
+        &LeaseRunArgs {
+            root,
+            policy: &policy,
+            claim: &claim,
+            context: &context,
+            recipients: &recipients,
+            target_id: &target_id,
+            target_store: &target_store,
+            sealed_frontend: sealed_frontend.as_ref(),
+            backup_id: &backup_id,
+        },
+        &mut lease,
+    );
     lease.release();
     if let Err(ref err) = res {
         update_run_phase(

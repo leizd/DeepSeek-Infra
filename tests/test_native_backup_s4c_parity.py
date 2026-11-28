@@ -55,6 +55,10 @@ def test_s4c_target_routes_registered_and_removed_from_python_only_inventory() -
     assert "backupTargetsList" in go_public_src
     assert "backupTargetsDispatch" in go_public_src
 
+    go_target_writes = (REPO_ROOT / "go/internal/api/backup_target_writes.go").read_text(encoding="utf-8")
+    assert "NATIVE_BACKUP_TARGET_S3_UNMIGRATED" not in go_target_writes
+    assert "blocked-s3-unmigrated" not in go_target_writes
+
     python_only_targets = {
         (item["method"], item["path"])
         for item in inventory.get("http_routes_only_on_python", [])

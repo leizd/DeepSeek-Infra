@@ -17,29 +17,31 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Json, Router};
 use deepseek_policy::app_error::{AppError, codes};
-use deepseek_policy::backup_mirror::{fsync_dir, now_iso, sha256_file};
+use deepseek_policy::backup_mirror::{fsync_dir, now_iso};
 use deepseek_policy::backup_retention::{
     self, PreviewInput, TRASH_JOURNAL_NAME, collect_restore_references, compute_preview,
     get_retention_policy, grace_expired, parse_utc_opt, restore_trash_entry, trash_journal_write,
     validate_preview_snapshot,
 };
 use deepseek_policy::backup_unlock::inspect_age_file_header;
-use deepseek_policy::backup_writer_lease::TargetWriterLease;
 use deepseek_policy::core_utils::python_truthy;
 use deepseek_policy::python_json::value_str;
 use deepseek_policy::tzif::load_iana_timezone;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::backup_catalog_routes::{
-    backup_file_candidates, catalog_state, committed_object_inventory, is_object_set, list_backups,
-    object_path, open_readonly_sqlite, read_entries, registered_target, verify_chain,
+    backup_file_candidates, catalog_state, committed_object_inventory, is_object_set, object_path,
+    open_readonly_sqlite, verify_chain,
 };
-use crate::backup_catalog_write_routes::{
-    acquire_target_writer, append_catalog_entry, verify_registered_target_ready_readonly,
-};
-use crate::backup_commit::{
-    CommitMarker, commit_marker_valid, read_commit_markers, target_generation,
+use crate::backup_catalog_write_routes::append_catalog_entry;
+use crate::backup_commit::{CommitMarker, commit_marker_valid};
+use crate::backup_target_store::{
+    TargetStore, TargetWriterGuard, append_catalog_entry_store, catalog_head_hash_store,
+    catalog_state_store, inspect_store_age_header, list_backups_store, object_digests_for_record,
+    object_rel_key, open_target_store, read_commit_markers_store, receipt_rel_key,
+    restore_hold_digests_store, target_generation_store,
 };
 use crate::route_support;
 
@@ -49,7 +51,6 @@ const BACKUP_CATALOG_DOMAIN: &str = "backup_catalog_store";
 const BACKUP_CATALOG_WRITE_NOT_OWNED: &str = "NATIVE_BACKUP_CATALOG_WRITE_NOT_OWNED";
 const BACKUP_DR_LEDGER_DOMAIN: &str = "backup_dr_ledger_store";
 const BACKUP_DR_LEDGER_WRITE_NOT_OWNED: &str = "NATIVE_BACKUP_DR_LEDGER_WRITE_NOT_OWNED";
-const TARGET_STORE_NOT_MIGRATED_CODE: &str = "NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED";
 const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 const ACTIVE_RUN_PHASES: [&str; 10] = [
@@ -203,43 +204,24 @@ pub(crate) fn load_backup_policy(policy_id: &str) -> Result<Value, AppError> {
 struct ResolvedRetentionContext {
     policy_id: String,
     retention: Value,
-    target_root: PathBuf,
+    target_store: TargetStore,
     target_id_display: String,
     policy_timezone: String,
     tz: deepseek_policy::tzif::IanaTimeZone,
 }
 
-fn resolve_target_root(policy: &Value) -> Result<(PathBuf, String), AppError> {
+fn resolve_target_store_for_policy(
+    policy: &Value,
+    write_intent: bool,
+) -> Result<(TargetStore, String), AppError> {
     let target_id = json_str_or(policy, "targetId", "managed-local");
-    let workspace = crate::data_routes::workspace_root();
-    if target_id == "managed-local" {
-        return Ok((workspace.join(".backups"), "managed-local".to_string()));
-    }
-    let target = registered_target(&target_id)?;
-    let kind = target.get("kind").and_then(Value::as_str).unwrap_or("");
-    let path_str = target.get("path").and_then(Value::as_str).unwrap_or("");
-    if kind != "filesystem" || path_str.is_empty() {
-        return Err(AppError {
-            message:
-                "backup retention for a remote registered target is not served by the native runtime yet"
-                    .to_string(),
-            code: TARGET_STORE_NOT_MIGRATED_CODE,
-            status: 503,
-        });
-    }
-    let root = PathBuf::from(path_str);
-    verify_registered_target_ready_readonly(&target_id, &root, &target).map_err(|msg| {
-        AppError {
-            message: msg,
-            code: codes::INVALID_REQUEST,
-            status: 409,
-        }
-    })?;
-    Ok((root, target_id))
+    let store = open_target_store(&target_id, write_intent)?;
+    Ok((store, target_id))
 }
 
 fn resolve_retention_context(
     body: &Map<String, Value>,
+    write_intent: bool,
 ) -> Result<ResolvedRetentionContext, AppError> {
     let policy_id = extract_policy_id(body)?;
     let policy = load_backup_policy(&policy_id)?;
@@ -250,27 +232,15 @@ fn resolve_retention_context(
         &crate::data_routes::workspace_root().join(".backup-retention"),
         &retention_policy_id,
     )?;
-    let (target_root, target_id_display) = resolve_target_root(&policy)?;
+    let (target_store, target_id_display) = resolve_target_store_for_policy(&policy, write_intent)?;
     Ok(ResolvedRetentionContext {
         policy_id,
         retention,
-        target_root,
+        target_store,
         target_id_display,
         policy_timezone,
         tz,
     })
-}
-
-fn catalog_head_hash(root: &Path) -> Result<String, AppError> {
-    let entries = read_entries(root)?;
-    match entries.last() {
-        Some(last) => Ok(last
-            .get("entryHash")
-            .filter(|v| python_truthy(v))
-            .map(value_str)
-            .unwrap_or_else(|| GENESIS_HASH.to_string())),
-        None => Ok(GENESIS_HASH.to_string()),
-    }
 }
 
 fn active_run_backup_ids() -> Result<HashSet<String>, AppError> {
@@ -324,9 +294,18 @@ fn is_symlink_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn valid_commit_markers_by_backup(root: &Path) -> HashMap<String, CommitMarker> {
+fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn valid_commit_markers_by_backup(store: &TargetStore) -> HashMap<String, CommitMarker> {
     let mut map: HashMap<String, CommitMarker> = HashMap::new();
-    for marker in read_commit_markers(root) {
+    for marker in read_commit_markers_store(store) {
         if !commit_marker_valid(&marker.document) {
             continue;
         }
@@ -361,23 +340,26 @@ fn record_requires_commit_marker(record: &Value) -> bool {
     matches!(record.get("objectDigest"), Some(v) if python_truthy(v))
 }
 
-fn receipt_file_status(root: &Path, backup_id: &str) -> Result<Option<(PathBuf, Value)>, ()> {
-    let receipt_path = root.join("receipts").join(format!("{backup_id}.json"));
-    if !receipt_path.is_file() {
+fn receipt_file_status_store(
+    store: &TargetStore,
+    backup_id: &str,
+) -> Result<Option<(Vec<u8>, Value)>, ()> {
+    let rel = receipt_rel_key(backup_id);
+    let bytes = store.get_bytes(&rel, None, None).map_err(|_| ())?;
+    let Some(bytes) = bytes else {
         return Ok(None);
-    }
-    let text = fs::read_to_string(&receipt_path).map_err(|_| ())?;
-    let parsed: Value = serde_json::from_str(&text).map_err(|_| ())?;
+    };
+    let parsed: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
     if !parsed.is_object() {
         return Err(());
     }
-    Ok(Some((receipt_path, parsed)))
+    Ok(Some((bytes, parsed)))
 }
 
 fn marker_matches_record(
     marker: &CommitMarker,
     record: &Value,
-    receipt_path: Option<&Path>,
+    receipt_bytes: Option<&[u8]>,
 ) -> bool {
     if let Some(m_digest) = marker
         .document
@@ -417,29 +399,68 @@ fn marker_matches_record(
         .filter(|v| python_truthy(v))
         .map(value_str)
     {
-        let Some(rpath) = receipt_path else {
+        let Some(rbytes) = receipt_bytes else {
             return false;
         };
-        let Ok(actual) = sha256_file(rpath) else {
-            return false;
-        };
-        if actual != m_receipt {
+        if sha256_bytes_hex(rbytes) != m_receipt {
             return false;
         }
     }
     true
 }
 
-fn payload_blobs_healthy(root: &Path, record: &Value) -> bool {
+fn legacy_candidate_keys(record: &Value) -> Vec<String> {
+    let mut keys = Vec::new();
+    let digest = record
+        .get("objectDigest")
+        .filter(|v| python_truthy(v))
+        .or_else(|| record.get("ciphertextSha256").filter(|v| python_truthy(v)))
+        .map(value_str)
+        .unwrap_or_default();
+    if digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        keys.push(object_rel_key(&digest));
+    }
+    if let Some(filename) = record
+        .get("filename")
+        .filter(|v| python_truthy(v))
+        .map(value_str)
+    {
+        if !filename.is_empty() && !filename.contains('/') && !filename.contains('\\') {
+            keys.push(format!("backups/{filename}"));
+            keys.push(filename);
+        }
+    }
+    keys
+}
+
+fn payload_blobs_healthy(store: &TargetStore, record: &Value) -> bool {
     if is_object_set(record) {
         let Ok(inventory) = committed_object_inventory(record) else {
             return false;
         };
         for item in inventory {
-            let path = object_path(root, &item.digest);
-            if !path.is_file() || is_symlink_path(&path) {
+            let rel = object_rel_key(&item.digest);
+            if !matches!(inspect_store_age_header(store, &rel), Ok(true)) {
                 return false;
             }
+        }
+        return true;
+    }
+
+    if let Some(root) = store.filesystem_root() {
+        let candidates = backup_file_candidates(root, record);
+        let existing: Vec<PathBuf> = candidates
+            .into_iter()
+            .filter(|path| path.is_file() && !is_symlink_path(path))
+            .collect();
+        if existing.is_empty() {
+            return false;
+        }
+        for path in existing {
             if !matches!(inspect_age_file_header(&path), Ok(true)) {
                 return false;
             }
@@ -447,23 +468,29 @@ fn payload_blobs_healthy(root: &Path, record: &Value) -> bool {
         return true;
     }
 
-    let candidates = backup_file_candidates(root, record);
-    let existing: Vec<PathBuf> = candidates
-        .into_iter()
-        .filter(|path| path.is_file() && !is_symlink_path(path))
-        .collect();
+    let candidate_keys = legacy_candidate_keys(record);
+    let mut existing = Vec::new();
+    for key in candidate_keys {
+        if matches!(store.exists(&key), Ok(true)) {
+            existing.push(key);
+        }
+    }
     if existing.is_empty() {
         return false;
     }
-    for path in existing {
-        if !matches!(inspect_age_file_header(&path), Ok(true)) {
+    for key in existing {
+        if !matches!(inspect_store_age_header(store, &key), Ok(true)) {
             return false;
         }
     }
     true
 }
 
-fn record_is_healthy(root: &Path, record: &Value, markers: &HashMap<String, CommitMarker>) -> bool {
+fn record_is_healthy(
+    store: &TargetStore,
+    record: &Value,
+    markers: &HashMap<String, CommitMarker>,
+) -> bool {
     if !python_truthy(record.get("creationVerified").unwrap_or(&Value::Null))
         || python_truthy(record.get("trashed").unwrap_or(&Value::Null))
         || python_truthy(record.get("deleted").unwrap_or(&Value::Null))
@@ -479,7 +506,7 @@ fn record_is_healthy(root: &Path, record: &Value, markers: &HashMap<String, Comm
         return false;
     }
 
-    let receipt_info = match receipt_file_status(root, &backup_id) {
+    let receipt_info = match receipt_file_status_store(store, &backup_id) {
         Ok(info) => info,
         Err(()) => return false,
     };
@@ -487,22 +514,22 @@ fn record_is_healthy(root: &Path, record: &Value, markers: &HashMap<String, Comm
         let Some(marker) = markers.get(&backup_id) else {
             return false;
         };
-        let Some((ref receipt_path, _)) = receipt_info else {
+        let Some((ref receipt_bytes, _)) = receipt_info else {
             return false;
         };
-        if !marker_matches_record(marker, record, Some(receipt_path)) {
+        if !marker_matches_record(marker, record, Some(receipt_bytes.as_slice())) {
             return false;
         }
     }
-    payload_blobs_healthy(root, record)
+    payload_blobs_healthy(store, record)
 }
 
 fn compute_target_preview(ctx: &ResolvedRetentionContext) -> Result<Value, AppError> {
-    let all_records = list_backups(&ctx.target_root, Some(&ctx.policy_id))?;
-    let markers = valid_commit_markers_by_backup(&ctx.target_root);
+    let all_records = list_backups_store(&ctx.target_store, Some(&ctx.policy_id))?;
+    let markers = valid_commit_markers_by_backup(&ctx.target_store);
     let healthy_ids: Vec<String> = all_records
         .iter()
-        .filter(|rec| record_is_healthy(&ctx.target_root, rec, &markers))
+        .filter(|rec| record_is_healthy(&ctx.target_store, rec, &markers))
         .filter_map(|rec| {
             rec.get("backupId")
                 .filter(|v| python_truthy(v))
@@ -512,11 +539,11 @@ fn compute_target_preview(ctx: &ResolvedRetentionContext) -> Result<Value, AppEr
     let active_ids = active_run_backup_ids()?;
     let restore_refs =
         collect_restore_references(&crate::data_routes::workspace_root().join(".restore-staging"));
-    let head_hash = catalog_head_hash(&ctx.target_root)?;
-    let tgen = target_generation(&ctx.target_root);
+    let head_hash = catalog_head_hash_store(&ctx.target_store)?;
+    let tgen = target_generation_store(&ctx.target_store);
     let now = backup_retention::chrono::Utc::now();
 
-    let target_display = ctx.target_root.to_string_lossy().into_owned();
+    let target_display = ctx.target_store.display_name();
     Ok(compute_preview(PreviewInput {
         retention: &ctx.retention,
         all_records: &all_records,
@@ -534,7 +561,7 @@ fn compute_target_preview(ctx: &ResolvedRetentionContext) -> Result<Value, AppEr
 
 fn handle_preview(headers: &HeaderMap, body_bytes: &[u8]) -> Result<Value, AppError> {
     let body = route_support::read_json_object(headers, body_bytes, 64_000)?;
-    let ctx = resolve_retention_context(&body)?;
+    let ctx = resolve_retention_context(&body, false)?;
     let mut preview = compute_target_preview(&ctx)?;
     if let Some(obj) = preview.as_object_mut() {
         obj.shift_remove("trashRecords");
@@ -552,14 +579,18 @@ fn catalog_corrupt_error(detail: impl Into<String>) -> AppError {
     }
 }
 
-fn assert_catalog_committed(root: &Path) -> Result<(), AppError> {
-    if !verify_chain(root)? {
-        return Err(catalog_corrupt_error(
-            "Backup catalog is corrupt; rebuild it from receipts",
-        ));
-    }
-    let state = catalog_state(root)?;
-    let markers = valid_commit_markers_by_backup(root);
+fn assert_catalog_committed(store: &TargetStore) -> Result<(), AppError> {
+    let state = if let Some(root) = store.filesystem_root() {
+        if !verify_chain(root)? {
+            return Err(catalog_corrupt_error(
+                "Backup catalog is corrupt; rebuild it from receipts",
+            ));
+        }
+        catalog_state(root)?
+    } else {
+        catalog_state_store(store)?
+    };
+    let markers = valid_commit_markers_by_backup(store);
     for (backup_id, record) in state {
         if python_truthy(record.get("deleted").unwrap_or(&Value::Null)) {
             continue;
@@ -567,19 +598,19 @@ fn assert_catalog_committed(root: &Path) -> Result<(), AppError> {
         if !record_requires_commit_marker(&record) {
             continue;
         }
-        let receipt_info = receipt_file_status(root, &backup_id)
+        let receipt_info = receipt_file_status_store(store, &backup_id)
             .map_err(|()| catalog_corrupt_error(format!("receipt {backup_id} is corrupt")))?;
         let Some(marker) = markers.get(&backup_id) else {
             return Err(catalog_corrupt_error(format!(
                 "uncommitted catalog entry: {backup_id}"
             )));
         };
-        let Some((ref receipt_path, _)) = receipt_info else {
+        let Some((ref receipt_bytes, _)) = receipt_info else {
             return Err(catalog_corrupt_error(format!(
                 "missing receipt for committed entry: {backup_id}"
             )));
         };
-        if !marker_matches_record(marker, &record, Some(receipt_path)) {
+        if !marker_matches_record(marker, &record, Some(receipt_bytes.as_slice())) {
             return Err(catalog_corrupt_error(format!(
                 "commit marker mismatch for {backup_id}"
             )));
@@ -590,16 +621,33 @@ fn assert_catalog_committed(root: &Path) -> Result<(), AppError> {
                     catalog_corrupt_error(format!("invalid object-set inventory for {backup_id}"))
                 })?;
                 for item in inventory {
-                    if !object_path(root, &item.digest).is_file() {
+                    let rel = object_rel_key(&item.digest);
+                    let exists = if let Some(root) = store.filesystem_root() {
+                        object_path(root, &item.digest).is_file()
+                    } else {
+                        store.exists(&rel)?
+                    };
+                    if !exists {
                         return Err(catalog_corrupt_error(format!(
                             "missing committed object for {backup_id}"
                         )));
                     }
                 }
             } else {
-                let any_blob = backup_file_candidates(root, &record)
-                    .into_iter()
-                    .any(|p| p.is_file());
+                let any_blob = if let Some(root) = store.filesystem_root() {
+                    backup_file_candidates(root, &record)
+                        .into_iter()
+                        .any(|p| p.is_file())
+                } else {
+                    let mut found = false;
+                    for key in legacy_candidate_keys(&record) {
+                        if store.exists(&key)? {
+                            found = true;
+                            break;
+                        }
+                    }
+                    found
+                };
                 if !any_blob {
                     return Err(catalog_corrupt_error(format!(
                         "missing ciphertext object for {backup_id}"
@@ -815,10 +863,16 @@ fn move_payload_file_into_trash(root: &Path, trash_dir: &Path, name: &str) -> Re
 }
 
 fn recover_trash_journals(
-    root: &Path,
-    writer: &TargetWriterLease,
+    store: &TargetStore,
+    writer: &mut TargetWriterGuard,
     at_iso: &str,
 ) -> Result<Vec<String>, AppError> {
+    let Some(root) = store.filesystem_root() else {
+        return Ok(Vec::new());
+    };
+    let Some(fs_lease) = writer.fs_lease().cloned() else {
+        return Ok(Vec::new());
+    };
     let trash_root = root.join(".trash");
     if !trash_root.is_dir() {
         return Ok(Vec::new());
@@ -922,7 +976,7 @@ fn recover_trash_journals(
                 "retentionRunId": run_id,
                 "trashedAt": rec_at,
             });
-            append_catalog_entry(root, "trash", &payload, writer, at_iso)?;
+            append_catalog_entry(root, "trash", &payload, &fs_lease, at_iso)?;
             state = catalog_state(root)?;
         }
         if let Some(obj) = journal.as_object_mut() {
@@ -939,10 +993,10 @@ fn recover_trash_journals(
 }
 
 fn execute_trash_move(
-    root: &Path,
+    store: &TargetStore,
     record: &Value,
     retention_run_id: &str,
-    writer: &TargetWriterLease,
+    writer: &mut TargetWriterGuard,
     at_iso: &str,
 ) -> Result<bool, AppError> {
     let backup_id = record
@@ -955,73 +1009,83 @@ fn execute_trash_move(
     }
     writer.assert_owned()?;
 
-    let trash_dir = root.join(".trash").join(&backup_id);
-    fs::create_dir_all(&trash_dir).map_err(|_| route_support::unhandled_error())?;
+    if let Some(root) = store.filesystem_root() {
+        let trash_dir = root.join(".trash").join(&backup_id);
+        fs::create_dir_all(&trash_dir).map_err(|_| route_support::unhandled_error())?;
 
-    let mut payload_sources = backup_file_candidates(root, record);
-    // Avoid double-moving the same path twice.
-    let mut seen_paths = HashSet::new();
-    payload_sources.retain(|path| seen_paths.insert(path.clone()));
+        let mut payload_sources = backup_file_candidates(root, record);
+        // Avoid double-moving the same path twice.
+        let mut seen_paths = HashSet::new();
+        payload_sources.retain(|path| seen_paths.insert(path.clone()));
 
-    let mut payload_names = Vec::new();
-    for path in &payload_sources {
-        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-            payload_names.push(name.to_string());
-        }
-    }
-    let receipt_path = root.join("receipts").join(format!("{backup_id}.json"));
-    let mut receipt_names = Vec::new();
-    if receipt_path.is_file() {
-        receipt_names.push(format!("{backup_id}.json"));
-    }
-
-    let mut journal = json!({
-        "schemaVersion": 1,
-        "backupId": backup_id,
-        "retentionRunId": retention_run_id,
-        "filename": record.get("filename").cloned().unwrap_or(Value::Null),
-        "objectDigest": record.get("objectDigest").cloned().unwrap_or(Value::Null),
-        "payloadNames": payload_names,
-        "receiptNames": receipt_names,
-        "phase": "intent",
-        "recordedAt": at_iso,
-    });
-    trash_journal_write(&trash_dir, &journal)?;
-
-    for path in &payload_sources {
-        if path.is_file() {
-            if let Some(name) = path.file_name() {
-                move_file_preserving(path, &trash_dir.join(name))?;
+        let mut payload_names = Vec::new();
+        for path in &payload_sources {
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                payload_names.push(name.to_string());
             }
         }
-    }
-    if receipt_path.is_file() {
-        move_file_preserving(&receipt_path, &trash_dir.join(format!("{backup_id}.json")))?;
-    }
+        let receipt_path = root.join("receipts").join(format!("{backup_id}.json"));
+        let mut receipt_names = Vec::new();
+        if receipt_path.is_file() {
+            receipt_names.push(format!("{backup_id}.json"));
+        }
 
-    if let Some(obj) = journal.as_object_mut() {
-        obj.insert(
-            "phase".to_string(),
-            Value::String("files-moved".to_string()),
-        );
+        let mut journal = json!({
+            "schemaVersion": 1,
+            "backupId": backup_id,
+            "retentionRunId": retention_run_id,
+            "filename": record.get("filename").cloned().unwrap_or(Value::Null),
+            "objectDigest": record.get("objectDigest").cloned().unwrap_or(Value::Null),
+            "payloadNames": payload_names,
+            "receiptNames": receipt_names,
+            "phase": "intent",
+            "recordedAt": at_iso,
+        });
+        trash_journal_write(&trash_dir, &journal)?;
+
+        for path in &payload_sources {
+            if path.is_file() {
+                if let Some(name) = path.file_name() {
+                    move_file_preserving(path, &trash_dir.join(name))?;
+                }
+            }
+        }
+        if receipt_path.is_file() {
+            move_file_preserving(&receipt_path, &trash_dir.join(format!("{backup_id}.json")))?;
+        }
+
+        if let Some(obj) = journal.as_object_mut() {
+            obj.insert(
+                "phase".to_string(),
+                Value::String("files-moved".to_string()),
+            );
+        }
+        trash_journal_write(&trash_dir, &journal)?;
+
+        let payload = json!({
+            "backupId": backup_id,
+            "retentionRunId": retention_run_id,
+            "trashedAt": at_iso,
+        });
+        append_catalog_entry_store(store, "trash", &payload, writer, at_iso)?;
+
+        if let Some(obj) = journal.as_object_mut() {
+            obj.insert(
+                "phase".to_string(),
+                Value::String("event-committed".to_string()),
+            );
+        }
+        trash_journal_write(&trash_dir, &journal)?;
+        fsync_dir(&trash_dir);
+        return Ok(true);
     }
-    trash_journal_write(&trash_dir, &journal)?;
 
     let payload = json!({
         "backupId": backup_id,
         "retentionRunId": retention_run_id,
         "trashedAt": at_iso,
     });
-    append_catalog_entry(root, "trash", &payload, writer, at_iso)?;
-
-    if let Some(obj) = journal.as_object_mut() {
-        obj.insert(
-            "phase".to_string(),
-            Value::String("event-committed".to_string()),
-        );
-    }
-    trash_journal_write(&trash_dir, &journal)?;
-    fsync_dir(&trash_dir);
+    append_catalog_entry_store(store, "trash", &payload, writer, at_iso)?;
     Ok(true)
 }
 
@@ -1033,7 +1097,7 @@ struct FinalizeOutcome {
 
 fn finalize_retention(
     ctx: &ResolvedRetentionContext,
-    writer: &TargetWriterLease,
+    writer: &mut TargetWriterGuard,
     now: backup_retention::chrono::DateTime<backup_retention::chrono::Utc>,
 ) -> Result<FinalizeOutcome, AppError> {
     let at_iso = now_iso(Some(now));
@@ -1045,10 +1109,29 @@ fn finalize_retention(
         .unwrap_or(24);
     let grace = backup_retention::chrono::Duration::hours(grace_hours);
 
-    let all_records = list_backups(&ctx.target_root, Some(&ctx.policy_id))?;
+    let all_records = list_backups_store(&ctx.target_store, Some(&ctx.policy_id))?;
     let active_ids = active_run_backup_ids()?;
     let restore_refs =
         collect_restore_references(&crate::data_routes::workspace_root().join(".restore-staging"));
+    let mut recoverable_digests = HashSet::<String>::new();
+    for rec in &all_records {
+        if python_truthy(rec.get("deleted").unwrap_or(&Value::Null)) {
+            continue;
+        }
+        let trashed = python_truthy(rec.get("trashed").unwrap_or(&Value::Null));
+        let within_grace = trashed
+            && parse_utc_opt(rec.get("trashedAt"))
+                .map(|ts| now - ts < grace)
+                .unwrap_or(true);
+        if !trashed || within_grace {
+            recoverable_digests.extend(object_digests_for_record(rec));
+        }
+    }
+    let hold_digests = if ctx.target_store.filesystem_root().is_none() {
+        restore_hold_digests_store(&ctx.target_store, now)
+    } else {
+        HashSet::new()
+    };
 
     // Check which backups must be protected (pinned, active-run, restore-referenced,
     // or ancestor of any non-deleted kept/recoverable snapshot).
@@ -1117,9 +1200,11 @@ fn finalize_retention(
         }
         if protected_ids.contains(&backup_id) {
             writer.assert_owned()?;
-            restore_trash_entry(&ctx.target_root, &backup_id)?;
-            append_catalog_entry(
-                &ctx.target_root,
+            if let Some(root) = ctx.target_store.filesystem_root() {
+                restore_trash_entry(root, &backup_id)?;
+            }
+            append_catalog_entry_store(
+                &ctx.target_store,
                 "restore-trash",
                 &json!({"backupId": backup_id, "restoredAt": at_iso}),
                 writer,
@@ -1141,13 +1226,35 @@ fn finalize_retention(
             kept.push(backup_id);
             continue;
         }
-        writer.assert_owned()?;
-        let trash_entry = ctx.target_root.join(".trash").join(&backup_id);
-        if trash_entry.is_dir() {
-            fs::remove_dir_all(&trash_entry).map_err(|_| route_support::unhandled_error())?;
+        let rec_digests = object_digests_for_record(rec);
+        if ctx.target_store.filesystem_root().is_none()
+            && rec_digests.iter().any(|d| hold_digests.contains(d))
+        {
+            kept.push(backup_id);
+            continue;
         }
-        append_catalog_entry(
-            &ctx.target_root,
+        writer.assert_owned()?;
+        if let Some(root) = ctx.target_store.filesystem_root() {
+            let trash_entry = root.join(".trash").join(&backup_id);
+            if trash_entry.is_dir() {
+                fs::remove_dir_all(&trash_entry).map_err(|_| route_support::unhandled_error())?;
+            }
+        } else {
+            let mut sorted_digests: Vec<String> = rec_digests
+                .into_iter()
+                .filter(|d| !recoverable_digests.contains(d))
+                .collect();
+            sorted_digests.sort();
+            for digest in sorted_digests {
+                let key = object_rel_key(&digest);
+                if let Ok(Some(meta)) = ctx.target_store.stat(&key) {
+                    let expected = (!meta.etag.is_empty()).then_some(meta.etag.as_str());
+                    let _ = ctx.target_store.delete_if_match(&key, expected);
+                }
+            }
+        }
+        append_catalog_entry_store(
+            &ctx.target_store,
             "delete",
             &json!({"backupId": backup_id, "deletedAt": at_iso}),
             writer,
@@ -1209,7 +1316,7 @@ fn apply_response_envelope(
 
 fn handle_apply(headers: &HeaderMap, body_bytes: &[u8]) -> Result<Value, AppError> {
     let body = route_support::read_json_object(headers, body_bytes, 64_000)?;
-    let ctx = resolve_retention_context(&body)?;
+    let mut ctx = resolve_retention_context(&body, false)?;
 
     route_support::require_native_store(BACKUP_RETENTION_DOMAIN, BACKUP_RETENTION_WRITE_NOT_OWNED)?;
     route_support::require_native_store(BACKUP_CATALOG_DOMAIN, BACKUP_CATALOG_WRITE_NOT_OWNED)?;
@@ -1236,7 +1343,7 @@ fn handle_apply(headers: &HeaderMap, body_bytes: &[u8]) -> Result<Value, AppErro
     };
 
     if dry_run {
-        assert_catalog_committed(&ctx.target_root)?;
+        assert_catalog_committed(&ctx.target_store)?;
         let fresh = compute_target_preview(&ctx)?;
         if let Some(ref preview) = supplied_preview {
             validate_preview_snapshot(
@@ -1265,16 +1372,19 @@ fn handle_apply(headers: &HeaderMap, body_bytes: &[u8]) -> Result<Value, AppErro
         ));
     }
 
-    fs::create_dir_all(&ctx.target_root).map_err(|_| route_support::unhandled_error())?;
-    let mut writer = acquire_target_writer(&ctx.target_root, &ctx.target_id_display)?;
-    let apply_result = apply_with_lease(&ctx, &writer, supplied_preview.as_ref());
+    ctx.target_store = open_target_store(&ctx.target_id_display, true)?;
+    if let Some(root) = ctx.target_store.filesystem_root() {
+        fs::create_dir_all(root).map_err(|_| route_support::unhandled_error())?;
+    }
+    let mut writer = TargetWriterGuard::acquire_adhoc(&ctx.target_store)?;
+    let apply_result = apply_with_lease(&ctx, &mut writer, supplied_preview.as_ref());
     writer.release();
     apply_result
 }
 
 pub(crate) fn apply_retention_for_policy(
     policy: &Value,
-    writer: &TargetWriterLease,
+    writer: &mut TargetWriterGuard,
 ) -> Result<Value, AppError> {
     let policy_id = json_str_or(policy, "policyId", "");
     if !is_valid_safe_id(&policy_id) {
@@ -1312,12 +1422,14 @@ pub(crate) fn apply_retention_for_policy(
             },
         }));
     }
-    let (target_root, target_id_display) = resolve_target_root(policy)?;
-    fs::create_dir_all(&target_root).map_err(|_| route_support::unhandled_error())?;
+    let (target_store, target_id_display) = resolve_target_store_for_policy(policy, false)?;
+    if let Some(root) = target_store.filesystem_root() {
+        fs::create_dir_all(root).map_err(|_| route_support::unhandled_error())?;
+    }
     let ctx = ResolvedRetentionContext {
         policy_id,
         retention,
-        target_root,
+        target_store,
         target_id_display,
         policy_timezone,
         tz,
@@ -1327,14 +1439,14 @@ pub(crate) fn apply_retention_for_policy(
 
 fn apply_with_lease(
     ctx: &ResolvedRetentionContext,
-    writer: &TargetWriterLease,
+    writer: &mut TargetWriterGuard,
     supplied_preview: Option<&Value>,
 ) -> Result<Value, AppError> {
-    assert_catalog_committed(&ctx.target_root)?;
+    assert_catalog_committed(&ctx.target_store)?;
 
     let now = backup_retention::chrono::Utc::now();
     let at_iso = now_iso(Some(now));
-    let recovered_trash = recover_trash_journals(&ctx.target_root, writer, &at_iso)?;
+    let recovered_trash = recover_trash_journals(&ctx.target_store, writer, &at_iso)?;
 
     let fresh = compute_target_preview(ctx)?;
     if let Some(preview) = supplied_preview {
@@ -1391,7 +1503,7 @@ fn apply_with_lease(
                 continue;
             }
         }
-        if execute_trash_move(&ctx.target_root, rec, &retention_run_id, writer, &at_iso)? {
+        if execute_trash_move(&ctx.target_store, rec, &retention_run_id, writer, &at_iso)? {
             trashed.push(backup_id);
         }
     }

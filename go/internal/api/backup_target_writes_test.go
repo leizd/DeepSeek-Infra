@@ -210,7 +210,10 @@ func TestBackupTargetCreateRefusalsAndValidation(t *testing.T) {
 		{"secret slice", `{"nested":[{"password":"abc"}]}`, http.StatusBadRequest, "credentials"},
 		{"webdav", `{"kind":"webdav"}`, http.StatusNotImplemented, "WebDAV"},
 		{"s3 missing bucket", `{"kind":"s3"}`, http.StatusBadRequest, "bucket"},
-		{"s3 valid unmigrated", `{"kind":"s3","bucket":"bkt"}`, http.StatusServiceUnavailable, "s3TargetAvailable=false"},
+		{"s3 missing credentials", `{"kind":"s3","bucket":"bkt","credentialProvider":{"type":"environment"}}`, http.StatusServiceUnavailable, "credential error"},
+		{"s3 bad endpoint", `{"kind":"s3","bucket":"bkt","endpointUrl":"http://remote.example.com:9000"}`, http.StatusBadRequest, "https"},
+		{"s3 bad quota", `{"kind":"s3","bucket":"bkt","quotaBytes":0}`, http.StatusBadRequest, "positive integer"},
+		{"s3 bad provider", `{"kind":"s3","bucket":"bkt","credentialProvider":{"type":"unknown"}}`, http.StatusBadRequest, "unsupported credential provider"},
 		{"bad kind", `{"kind":"ftp"}`, http.StatusBadRequest, "unsupported"},
 		{"relative path", `{"path":"rel/dir"}`, http.StatusBadRequest, "absolute"},
 		{"missing path", `{"path":` + mustJSON(filepath.Join(base, "nope")) + `}`, http.StatusBadRequest, "does not exist"},
@@ -468,7 +471,12 @@ func TestBackupTargetDeleteAdoptActivateAndProbe(t *testing.T) {
 		t.Fatalf("activate failed: %d %v", code, activated)
 	}
 
-	// S3 target record fail-closed on adopt & probe.
+	// S3 target record fail-closed on adopt & unavailable/no-credentials probe.
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+	t.Setenv("DEEPSEEK_WORKER_S3_ACCESS_KEY", "")
+	t.Setenv("DEEPSEEK_WORKER_S3_SECRET_KEY", "")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(base, "missing-aws-creds"))
 	s3Payload, _ := json.Marshal(map[string]any{"targetId": "target_s3_only", "kind": "s3", "bucket": "bkt", "topologyGeneration": 1})
 	if _, err := control.ApplyOperatorMutation(store.OperatorMutation{
 		OperationID: newOperationID(),
@@ -483,7 +491,7 @@ func TestBackupTargetDeleteAdoptActivateAndProbe(t *testing.T) {
 		t.Fatalf("adopt s3 expected 400, got %d", code)
 	}
 	code, s3Probe := sendTargetReq(t, client, http.MethodPost, server.URL+"/api/workspace/backup-targets/target_s3_only/probe", "")
-	if code != http.StatusOK || s3Probe["ready"] != false || s3Probe["status"] != "blocked-s3-unmigrated" {
+	if code != http.StatusOK || s3Probe["ready"] != false || s3Probe["status"] != "blocked-target-unavailable" {
 		t.Fatalf("probe s3: %d %v", code, s3Probe)
 	}
 

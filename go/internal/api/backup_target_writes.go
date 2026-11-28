@@ -262,34 +262,82 @@ func targetRecordState(doc map[string]any) string {
 	}
 }
 
-func buildFilesystemTargetRecord(payload map[string]any, resolved, targetID, nonce, incarnationID, createdAt string, gen int64, commitHash string) (map[string]any, error) {
+func parseOptionalPositiveQoS(value any, field string) (any, error) {
+	if value == nil {
+		return nil, nil
+	}
+	parsed, ok := jsonInt64(value)
+	if !ok || parsed <= 0 {
+		return nil, fmt.Errorf("Backup target %s must be a positive integer", field)
+	}
+	return parsed, nil
+}
+
+type targetCommonFields struct {
+	Label         string
+	Region        string
+	FailureDomain string
+	Provider      string
+	Jurisdiction  string
+	Priority      int64
+	CostClass     string
+	StorageCost   any
+	EgressCost    any
+	MaxRead       int64
+	MaxWrite      int64
+	MaxConcurrent int64
+}
+
+func parseTargetCommonFields(payload map[string]any, defRegion, defFailureDomain, defProvider, defJurisdiction string) (targetCommonFields, error) {
 	storageCost, err := parseTargetCost(payload["storageCostPerGiBMonth"], "storageCostPerGiBMonth")
 	if err != nil {
-		return nil, err
+		return targetCommonFields{}, err
 	}
 	egressCost, err := parseTargetCost(payload["egressCostPerGiB"], "egressCostPerGiB")
 	if err != nil {
-		return nil, err
+		return targetCommonFields{}, err
 	}
 	maxRead, err := parsePositiveQoS(payload["maxReadBytesPerSecond"], "maxReadBytesPerSecond", defaultQoSRate)
 	if err != nil {
-		return nil, err
+		return targetCommonFields{}, err
 	}
 	maxWrite, err := parsePositiveQoS(payload["maxWriteBytesPerSecond"], "maxWriteBytesPerSecond", defaultQoSRate)
 	if err != nil {
-		return nil, err
+		return targetCommonFields{}, err
 	}
 	maxConcurrent, err := parsePositiveQoS(payload["maxConcurrentTransfers"], "maxConcurrentTransfers", 4)
 	if err != nil {
-		return nil, err
+		return targetCommonFields{}, err
 	}
 	priority := int64(0)
 	if payload["priority"] != nil {
 		parsed, ok := jsonInt64(payload["priority"])
 		if !ok {
-			return nil, errors.New("Backup target priority must be an integer")
+			return targetCommonFields{}, errors.New("Backup target priority must be an integer")
 		}
 		priority = parsed
+	}
+	label, _ := payload["label"].(string)
+	return targetCommonFields{
+		Label:         label,
+		Region:        targetStringOr(payload["region"], defRegion),
+		FailureDomain: targetStringOr(payload["failureDomain"], defFailureDomain),
+		Provider:      targetStringOr(payload["provider"], defProvider),
+		Jurisdiction:  targetStringOr(payload["jurisdiction"], defJurisdiction),
+		Priority:      priority,
+		CostClass:     targetStringOr(payload["costClass"], "standard"),
+		StorageCost:   storageCost,
+		EgressCost:    egressCost,
+		MaxRead:       maxRead,
+		MaxWrite:      maxWrite,
+		MaxConcurrent: maxConcurrent,
+	}, nil
+}
+
+func buildFilesystemTargetRecord(payload map[string]any, resolved, targetID, nonce, incarnationID, createdAt string, gen int64, commitHash string) (map[string]any, error) {
+	common, err := parseTargetCommonFields(payload, "local", "local", "operator-filesystem", "local")
+	if err != nil {
+		return nil, err
 	}
 	now := nowISOMatchesPolicy()
 	if createdAt == "" {
@@ -298,7 +346,6 @@ func buildFilesystemTargetRecord(payload map[string]any, resolved, targetID, non
 	if commitHash == "" {
 		commitHash = targetGenesisHash
 	}
-	label, _ := payload["label"].(string)
 	return map[string]any{
 		"schemaVersion":          targetSchemaVersion,
 		"targetId":               targetID,
@@ -308,18 +355,18 @@ func buildFilesystemTargetRecord(payload map[string]any, resolved, targetID, non
 		"incarnationId":          incarnationID,
 		"lastSeenGeneration":     gen,
 		"lastSeenCommitHash":     commitHash,
-		"label":                  label,
-		"region":                 targetStringOr(payload["region"], "local"),
-		"failureDomain":          targetStringOr(payload["failureDomain"], "local"),
-		"provider":               targetStringOr(payload["provider"], "operator-filesystem"),
-		"jurisdiction":           targetStringOr(payload["jurisdiction"], "local"),
-		"priority":               priority,
-		"costClass":              targetStringOr(payload["costClass"], "standard"),
-		"storageCostPerGiBMonth": storageCost,
-		"egressCostPerGiB":       egressCost,
-		"maxReadBytesPerSecond":  maxRead,
-		"maxWriteBytesPerSecond": maxWrite,
-		"maxConcurrentTransfers": maxConcurrent,
+		"label":                  common.Label,
+		"region":                 common.Region,
+		"failureDomain":          common.FailureDomain,
+		"provider":               common.Provider,
+		"jurisdiction":           common.Jurisdiction,
+		"priority":               common.Priority,
+		"costClass":              common.CostClass,
+		"storageCostPerGiBMonth": common.StorageCost,
+		"egressCostPerGiB":       common.EgressCost,
+		"maxReadBytesPerSecond":  common.MaxRead,
+		"maxWriteBytesPerSecond": common.MaxWrite,
+		"maxConcurrentTransfers": common.MaxConcurrent,
 		"storageTier":            "hot",
 		"restoreLatencyClass":    "seconds",
 		"minResidenceSeconds":    0,
@@ -439,13 +486,7 @@ func backupTargetsCreate(writer http.ResponseWriter, request *http.Request, cont
 		return
 	}
 	if kind == "s3" || kind == "s3-compatible" {
-		bucket := targetStringOr(payload["bucket"], "")
-		if bucket == "" {
-			policyWriteError(writer, http.StatusBadRequest, policy.CodeInvalidPayload, "S3 bucket is required")
-			return
-		}
-		policyWriteError(writer, http.StatusServiceUnavailable, "NATIVE_BACKUP_TARGET_S3_UNMIGRATED",
-			"s3TargetAvailable=false: native S3 target initialization requires storage plane integration")
+		backupTargetsCreateS3(writer, control, payload)
 		return
 	}
 	if kind != "filesystem" {
@@ -701,8 +742,12 @@ func backupTargetsProbe(writer http.ResponseWriter, request *http.Request, targe
 			"scheduledBackupReady": false,
 		})
 	}
+	if kind == "s3" || kind == "s3-compatible" {
+		backupTargetsProbeS3(writer, control, rec, doc, targetID, blocked)
+		return
+	}
 	if kind != "filesystem" {
-		blocked("blocked-s3-unmigrated", "s3TargetAvailable=false: native S3 target probe requires storage plane")
+		blocked("blocked-target-unavailable", "unsupported target kind: "+kind)
 		return
 	}
 	rawPath, _ := doc["path"].(string)

@@ -328,7 +328,7 @@ async fn preview_is_read_only_and_handles_errors_and_guards() {
     assert!(!fix.path().join(".backup-scheduler").exists());
     assert!(!fix.path().join(".backup-retention").exists());
 
-    // Remote S3 target refuses with 503 NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED
+    // Unconfigured remote S3 target returns 503 Unavailable (without legacy UNMIGRATED code).
     let targets_dir = fix.path().join(".backup-targets");
     std::fs::create_dir_all(&targets_dir).unwrap();
     std::fs::write(
@@ -349,7 +349,8 @@ async fn preview_is_read_only_and_handles_errors_and_guards() {
         )
         .await;
     assert_eq!(s3_status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(
+    assert_eq!(s3_body["code"], "INVALID_REQUEST");
+    assert_ne!(
         s3_body["code"],
         "NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED"
     );

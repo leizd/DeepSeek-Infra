@@ -46,8 +46,8 @@ use crate::backup_archive_routes::{
     inspect_verified_tree, tree_digest,
 };
 use crate::backup_capacity_routes::{filesystem_disk_usage, now_utc_iso};
-use crate::backup_catalog_routes::{catalog_state, registered_target, utc_iso_from_unix};
-use crate::backup_dr_audit_routes::{commit_marker_valid, resolve_target_root, sha256_hex};
+use crate::backup_catalog_routes::utc_iso_from_unix;
+use crate::backup_dr_audit_routes::{commit_marker_valid, resolve_target_store, sha256_hex};
 use crate::backup_dr_slo_routes::now_unix_secs;
 use crate::backup_restore_read_routes::{
     get_restore, read_json_object, validate_backup_id, validate_restore_id,
@@ -59,6 +59,9 @@ use crate::backup_restore_tx_routes::{
 use crate::backup_restore_write_routes::{finish_json, require_write_authority, write_atomic_json};
 use crate::backup_secret_slots::{
     consume_secret, has_secret, put_secret_bytes, record_unlock_failure,
+};
+use crate::backup_target_store::{
+    TargetStore, catalog_state_store, object_rel_key, read_commit_markers_store, receipt_rel_key,
 };
 use crate::route_support;
 
@@ -307,86 +310,36 @@ fn truthy_str(value: Option<&Value>) -> String {
     }
 }
 
-fn object_path(target_root: &Path, digest: &str) -> Result<PathBuf, AppError> {
+fn validate_object_digest(digest: &str) -> Result<String, AppError> {
     if !is_plain_sha256(digest) {
         return Err(conflict_err("Backup object digest is invalid"));
     }
-    let prefix: String = digest.chars().take(2).collect();
-    Ok(target_root
-        .join("objects")
-        .join("sha256")
-        .join(prefix)
-        .join(format!("{digest}.age")))
+    Ok(object_rel_key(digest))
 }
 
-fn receipt_path(target_root: &Path, backup_id: &str) -> Result<PathBuf, AppError> {
+fn validate_receipt_rel_key(backup_id: &str) -> Result<String, AppError> {
     validate_backup_id(backup_id)?;
-    Ok(target_root
-        .join("receipts")
-        .join(format!("{backup_id}.json")))
+    Ok(receipt_rel_key(backup_id))
 }
 
-fn hold_path(target_root: &Path, hold_key: &str) -> PathBuf {
-    let mut path = target_root.to_path_buf();
-    for seg in hold_key.trim_start_matches('/').split('/') {
-        if !seg.is_empty() && seg != "." && seg != ".." {
-            path.push(seg);
+fn put_json_if_absent(store: &TargetStore, rel_key: &str, payload: &Value) -> Result<(), AppError> {
+    if let Err(err) = store.put_json_if_absent(rel_key, payload) {
+        if err.status == 409 || err.status == 412 {
+            return Ok(());
         }
+        return Err(err);
     }
-    path
+    Ok(())
 }
 
-fn put_json_if_absent(target_root: &Path, rel_key: &str, payload: &Value) -> Result<(), AppError> {
-    let dest = hold_path(target_root, rel_key);
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|_| route_support::unhandled_error())?;
-    }
-    let formatted =
-        serde_json::to_string_pretty(payload).map_err(|_| route_support::unhandled_error())?;
-    match OpenOptions::new().write(true).create_new(true).open(&dest) {
-        Ok(mut handle) => {
-            let _ = handle.write_all(formatted.as_bytes());
-            let _ = handle.write_all(b"\n");
-            let _ = handle.flush();
-            Ok(())
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(_) => Err(route_support::unhandled_error()),
-    }
-}
-
-fn target_markers(target_root: &Path) -> Vec<Map<String, Value>> {
-    let commits_dir = target_root.join("commits");
-    if !commits_dir.is_dir() {
-        return Vec::new();
-    }
-    let mut stack = vec![commits_dir];
-    let mut files = Vec::new();
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("json") {
-                files.push(p);
-            }
-        }
-    }
-    files.sort();
-    let mut out = Vec::new();
-    for p in files {
-        let Ok(raw) = fs::read_to_string(&p) else {
-            continue;
-        };
-        let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        out.push(obj);
-    }
-    out
+fn target_markers(store: &TargetStore) -> Vec<Map<String, Value>> {
+    read_commit_markers_store(store)
+        .into_iter()
+        .filter_map(|marker| match marker.document {
+            Value::Object(obj) => Some(obj),
+            _ => None,
+        })
+        .collect()
 }
 
 pub(crate) fn component_cache_dir(root: &Path) -> PathBuf {
@@ -521,7 +474,7 @@ pub(crate) fn restore_members(session: &Map<String, Value>) -> Result<Vec<Value>
 }
 
 fn whole_age_chain_member(
-    target_root: &Path,
+    target_store: &TargetStore,
     receipt: &Value,
     staging_root: &Path,
 ) -> Result<Value, AppError> {
@@ -531,13 +484,8 @@ fn whole_age_chain_member(
             .get("objectDigest")
             .or_else(|| receipt.get("ciphertextSha256")),
     );
-    if !is_plain_sha256(&digest) {
-        return Err(conflict_err(format!(
-            "Backup receipt {b_id} is missing object digest"
-        )));
-    }
-    let obj_file = object_path(target_root, &digest)?;
-    let meta = fs::metadata(&obj_file).map_err(|_| {
+    let obj_key = validate_object_digest(&digest)?;
+    let meta = target_store.stat(&obj_key)?.ok_or_else(|| {
         AppError::not_found(format!(
             "Backup ciphertext object is missing on target: {b_id}"
         ))
@@ -555,7 +503,7 @@ fn whole_age_chain_member(
         "baseBackupId": receipt.get("baseBackupId").cloned().unwrap_or(Value::Null),
         "objectDigest": digest,
         "filename": chosen_name.clone(),
-        "expectedBytes": meta.len(),
+        "expectedBytes": meta.size,
         "downloadedBytes": 0,
         "remoteETag": Value::Null,
         "remoteVersionId": Value::Null,
@@ -564,7 +512,7 @@ fn whole_age_chain_member(
 }
 
 fn object_set_member_descriptor(
-    target_root: &Path,
+    target_store: &TargetStore,
     receipt: &Map<String, Value>,
     staging_root: &Path,
     index: usize,
@@ -578,13 +526,13 @@ fn object_set_member_descriptor(
         .find(|(d, _)| d == &control_digest)
         .map(|(_, s)| *s)
         .ok_or_else(|| conflict_err(format!("Backup receipt {b_id} control object is foreign")))?;
-    let ctrl_file = object_path(target_root, &control_digest)?;
-    let Ok(ctrl_meta) = fs::metadata(&ctrl_file) else {
+    let ctrl_key = validate_object_digest(&control_digest)?;
+    let Some(ctrl_meta) = target_store.stat(&ctrl_key)? else {
         return Err(AppError::not_found(format!(
             "Committed object-set control is missing: {b_id}"
         )));
     };
-    if ctrl_meta.len() != control_size {
+    if ctrl_meta.size != control_size {
         return Err(AppError::not_found(format!(
             "Committed object-set control is missing: {b_id}"
         )));
@@ -596,7 +544,7 @@ fn object_set_member_descriptor(
     let control = json!({
         "backupId": b_id,
         "objectDigest": control_digest,
-        "expectedBytes": ctrl_meta.len(),
+        "expectedBytes": ctrl_meta.size,
         "downloadedBytes": 0,
         "remoteETag": Value::Null,
         "remoteVersionId": Value::Null,
@@ -691,16 +639,16 @@ pub(crate) fn create_restore_from_target(
         return Err(AppError::invalid_payload("targetId is required"));
     }
     validate_backup_id(backup_id)?;
-    let target_root = resolve_target_root(target_id)?;
-    let catalog = catalog_state(&target_root)?;
+    let target_store = resolve_target_store(target_id)?;
+    let catalog = catalog_state_store(&target_store)?;
     let receipt_map: Map<String, Value> = match catalog.get(backup_id).and_then(Value::as_object) {
         Some(obj) => obj.clone(),
         None => {
-            let rp = receipt_path(&target_root, backup_id)?;
-            if !rp.is_file() {
+            let rk = validate_receipt_rel_key(backup_id)?;
+            let Some(Value::Object(obj)) = target_store.read_json(&rk)? else {
                 return Err(AppError::not_found("Backup receipt not found on target"));
-            }
-            read_json_object(&rp)?
+            };
+            obj
         }
     };
 
@@ -708,7 +656,7 @@ pub(crate) fn create_restore_from_target(
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let markers = target_markers(&target_root);
+    let markers = target_markers(&target_store);
     let now_secs = now_unix_secs();
     let now_iso = utc_iso_from_unix(now_secs);
     let expires_at = utc_iso_from_unix(now_secs + HOLD_TTL_SECONDS);
@@ -723,9 +671,10 @@ pub(crate) fn create_restore_from_target(
         let mut verified_receipts = Vec::with_capacity(chain_raw.len());
         for raw_member in &chain_raw {
             let m_id = truthy_str(raw_member.get("backupId"));
-            let rp = receipt_path(&target_root, &m_id)?;
-            let raw_bytes = fs::read(&rp)
-                .map_err(|_| conflict_err(format!("Backup {m_id} has no immutable receipt")))?;
+            let rk = validate_receipt_rel_key(&m_id)?;
+            let raw_bytes = target_store
+                .get_bytes(&rk, None, None)?
+                .ok_or_else(|| conflict_err(format!("Backup {m_id} has no immutable receipt")))?;
             let committed: Map<String, Value> = serde_json::from_slice(&raw_bytes)
                 .map_err(|_| conflict_err(format!("Backup {m_id} has no immutable receipt")))?;
             if committed.get("storageProtocol").and_then(Value::as_str) != Some(OBJECT_SET_V1) {
@@ -761,7 +710,7 @@ pub(crate) fn create_restore_from_target(
         let mut members = Vec::with_capacity(verified_receipts.len());
         for (idx, r) in verified_receipts.iter().enumerate() {
             members.push(object_set_member_descriptor(
-                &target_root,
+                &target_store,
                 r,
                 &staging_root,
                 idx,
@@ -782,7 +731,7 @@ pub(crate) fn create_restore_from_target(
                 "expiresAt": expires_at,
             });
             let hk = format!("holds/restore/{restore_id}-{idx}.json");
-            put_json_if_absent(&target_root, &hk, &hold)?;
+            put_json_if_absent(&target_store, &hk, &hold)?;
             hold_keys.push(hk);
         }
         let effective_skind = if skind.is_empty() {
@@ -883,7 +832,7 @@ pub(crate) fn create_restore_from_target(
         }
         let mut members = Vec::with_capacity(chain_raw.len());
         for item in &chain_raw {
-            members.push(whole_age_chain_member(&target_root, item, &staging_root)?);
+            members.push(whole_age_chain_member(&target_store, item, &staging_root)?);
         }
         let mut hold_keys = Vec::with_capacity(members.len());
         for (idx, member) in members.iter().enumerate() {
@@ -898,7 +847,7 @@ pub(crate) fn create_restore_from_target(
                 "expiresAt": expires_at,
             });
             let hk = format!("holds/restore/{restore_id}-{idx}.json");
-            let _ = put_json_if_absent(&target_root, &hk, &hold);
+            let _ = put_json_if_absent(&target_store, &hk, &hold);
             hold_keys.push(hk);
         }
         let mut session = Map::new();
@@ -940,8 +889,8 @@ pub(crate) fn create_restore_from_target(
         }));
     }
 
-    let obj_file = object_path(&target_root, &digest)?;
-    let Ok(obj_meta) = fs::metadata(&obj_file) else {
+    let obj_key = validate_object_digest(&digest)?;
+    let Some(obj_meta) = target_store.stat(&obj_key)? else {
         return Err(AppError::not_found(
             "Backup ciphertext object is missing on target",
         ));
@@ -957,7 +906,7 @@ pub(crate) fn create_restore_from_target(
         "generation": 0,
         "expiresAt": expires_at,
     });
-    let _ = put_json_if_absent(&target_root, &hk, &hold);
+    let _ = put_json_if_absent(&target_store, &hk, &hold);
     let filename = {
         let f = truthy_str(receipt_map.get("filename"));
         if f.is_empty() {
@@ -975,7 +924,7 @@ pub(crate) fn create_restore_from_target(
     session.insert("backupId".into(), Value::String(backup_id.into()));
     session.insert("objectDigest".into(), Value::String(digest.clone()));
     session.insert("filename".into(), Value::String(filename));
-    session.insert("expectedBytes".into(), json!(obj_meta.len()));
+    session.insert("expectedBytes".into(), json!(obj_meta.size));
     session.insert("downloadedBytes".into(), json!(0));
     session.insert("remoteETag".into(), Value::Null);
     session.insert("remoteVersionId".into(), Value::Null);
@@ -1004,7 +953,7 @@ pub(crate) fn create_restore_from_target(
         "restoreId": restore_id,
         "phase": "fetching",
         "downloadedBytes": 0,
-        "expectedBytes": obj_meta.len(),
+        "expectedBytes": obj_meta.size,
         "targetId": target_id,
         "backupId": backup_id,
         "objectDigest": digest,
@@ -1014,7 +963,7 @@ pub(crate) fn create_restore_from_target(
     }))
 }
 
-fn renew_session_holds(target_root: &Path, session: &mut Map<String, Value>) {
+fn renew_session_holds(target_store: &TargetStore, session: &mut Map<String, Value>) {
     let now_secs = now_unix_secs();
     let expires_at = utc_iso_from_unix(now_secs + HOLD_TTL_SECONDS);
     let mut keys: Vec<String> = session
@@ -1033,10 +982,23 @@ fn renew_session_holds(target_root: &Path, session: &mut Map<String, Value>) {
         }
     }
     for key in keys {
-        let path = hold_path(target_root, &key);
-        if let Ok(mut hold) = read_json_object(&path) {
-            hold.insert("expiresAt".into(), Value::String(expires_at.clone()));
-            let _ = write_atomic_json(&path, &Value::Object(hold));
+        let rel = key.trim_start_matches('/').replace('\\', "/");
+        if rel.is_empty() || rel.contains("..") {
+            continue;
+        }
+        if let Ok(Some(meta)) = target_store.stat(&rel) {
+            if let Ok(Some(Value::Object(mut hold))) = target_store.read_json(&rel) {
+                hold.insert("expiresAt".into(), Value::String(expires_at.clone()));
+                if let Some(root) = target_store.filesystem_root() {
+                    let mut path = root.to_path_buf();
+                    for seg in rel.split('/') {
+                        path.push(seg);
+                    }
+                    let _ = write_atomic_json(&path, &Value::Object(hold));
+                } else {
+                    let _ = target_store.put_json_if_match(&rel, &Value::Object(hold), &meta.etag);
+                }
+            }
         }
     }
     session.insert(
@@ -1101,13 +1063,13 @@ fn record_telemetry_stage(
 }
 
 fn download_local_object_member(
-    target_root: &Path,
+    target_store: &TargetStore,
     member: &mut Map<String, Value>,
     max_bytes: Option<u64>,
     session: &mut Map<String, Value>,
 ) -> Result<bool, AppError> {
     let digest = truthy_str(member.get("objectDigest"));
-    let src_path = object_path(target_root, &digest)?;
+    let obj_key = validate_object_digest(&digest)?;
     let expected = member
         .get("expectedBytes")
         .and_then(Value::as_u64)
@@ -1147,14 +1109,6 @@ fn download_local_object_member(
 
     let mut transferred = 0_u64;
     if budget > 0 {
-        let mut src = File::open(&src_path).map_err(|_| {
-            AppError::not_found(format!(
-                "Backup object is missing on target: {}",
-                truthy_str(member.get("backupId"))
-            ))
-        })?;
-        src.seek(SeekFrom::Start(offset))
-            .map_err(|_| route_support::unhandled_error())?;
         let mut out = OpenOptions::new()
             .write(true)
             .create(true)
@@ -1162,21 +1116,45 @@ fn download_local_object_member(
             .truncate(offset == 0)
             .open(&dst_path)
             .map_err(|_| route_support::unhandled_error())?;
-        let mut left = budget;
-        let mut buf = vec![0_u8; 256 * 1024];
-        while left > 0 {
-            let want = (left as usize).min(buf.len());
-            let n = src
-                .read(&mut buf[..want])
+        if let Some(target_root) = target_store.filesystem_root() {
+            let src_path = target_root.join(&obj_key);
+            let mut src = File::open(&src_path).map_err(|_| {
+                AppError::not_found(format!(
+                    "Backup object is missing on target: {}",
+                    truthy_str(member.get("backupId"))
+                ))
+            })?;
+            src.seek(SeekFrom::Start(offset))
                 .map_err(|_| route_support::unhandled_error())?;
-            if n == 0 {
-                break;
+            let mut left = budget;
+            let mut buf = vec![0_u8; 256 * 1024];
+            while left > 0 {
+                let want = (left as usize).min(buf.len());
+                let n = src
+                    .read(&mut buf[..want])
+                    .map_err(|_| route_support::unhandled_error())?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n])
+                    .map_err(|_| route_support::unhandled_error())?;
+                hasher.update(&buf[..n]);
+                left -= n as u64;
+                transferred += n as u64;
             }
-            out.write_all(&buf[..n])
+        } else {
+            let chunk = target_store
+                .get_bytes(&obj_key, Some(offset), Some(budget))?
+                .ok_or_else(|| {
+                    AppError::not_found(format!(
+                        "Backup object is missing on target: {}",
+                        truthy_str(member.get("backupId"))
+                    ))
+                })?;
+            out.write_all(&chunk)
                 .map_err(|_| route_support::unhandled_error())?;
-            hasher.update(&buf[..n]);
-            left -= n as u64;
-            transferred += n as u64;
+            hasher.update(&chunk);
+            transferred = chunk.len() as u64;
         }
         out.flush().map_err(|_| route_support::unhandled_error())?;
         out.sync_all()
@@ -1261,7 +1239,7 @@ fn update_component_state(
 
 fn fetch_object_set_controls(
     root: &Path,
-    target_root: &Path,
+    target_store: &TargetStore,
     restore_id: &str,
     session: &mut Map<String, Value>,
     max_bytes: Option<u64>,
@@ -1279,14 +1257,14 @@ fn fetch_object_set_controls(
             .cloned()
             .ok_or_else(|| conflict_err("Object-set restore control descriptor is invalid"))?;
         let digest = truthy_str(ctrl.get("objectDigest"));
-        let obj_file = object_path(target_root, &digest)?;
-        if !obj_file.is_file() {
+        let obj_key = validate_object_digest(&digest)?;
+        if !target_store.exists(&obj_key)? {
             return Err(AppError::not_found(format!(
                 "Backup control object is missing on target: {}",
                 truthy_str(chain[index].get("backupId"))
             )));
         }
-        let done = download_local_object_member(target_root, &mut ctrl, max_bytes, session)?;
+        let done = download_local_object_member(target_store, &mut ctrl, max_bytes, session)?;
         let dl_bytes = ctrl
             .get("downloadedBytes")
             .and_then(Value::as_u64)
@@ -1342,7 +1320,7 @@ fn fetch_object_set_controls(
 
 fn fetch_object_set_components(
     root: &Path,
-    target_root: &Path,
+    target_store: &TargetStore,
     restore_id: &str,
     session: &mut Map<String, Value>,
     max_bytes: Option<u64>,
@@ -1369,9 +1347,9 @@ fn fetch_object_set_components(
                 .get("expectedBytes")
                 .and_then(Value::as_u64)
                 .unwrap_or(0);
-            let obj_file = object_path(target_root, &digest)?;
-            let src_meta = fs::metadata(&obj_file).ok();
-            if src_meta.is_none_or(|m| m.len() != exp_bytes) {
+            let obj_key = validate_object_digest(&digest)?;
+            let src_meta = target_store.stat(&obj_key)?;
+            if src_meta.is_none_or(|m| m.size != exp_bytes) {
                 return Err(AppError::not_found(
                     "Required object-set component is missing",
                 ));
@@ -1410,7 +1388,7 @@ fn fetch_object_set_components(
                     );
                 }
                 let mut c_map = comp.as_object().cloned().unwrap_or_default();
-                let done = download_local_object_member(target_root, &mut c_map, None, session)?;
+                let done = download_local_object_member(target_store, &mut c_map, None, session)?;
                 let final_cache = component_cache_path(&cache_root, &digest);
                 if let Some(parent) = final_cache.parent() {
                     fs::create_dir_all(parent).map_err(|_| route_support::unhandled_error())?;
@@ -1438,7 +1416,7 @@ fn fetch_object_set_components(
                     .unwrap_or(0);
                 update_component_state(session, &Value::Object(c_map.clone()), "downloading", dl0);
                 let done =
-                    download_local_object_member(target_root, &mut c_map, max_bytes, session)?;
+                    download_local_object_member(target_store, &mut c_map, max_bytes, session)?;
                 let dl1 = c_map
                     .get("downloadedBytes")
                     .and_then(Value::as_u64)
@@ -1528,8 +1506,8 @@ pub(crate) fn fetch_restore_session(
         return Ok(json!({"restoreId": restore_id, "phase": controlled}));
     }
     let target_id = truthy_str(session.get("targetId"));
-    let target_root = resolve_target_root(&target_id)?;
-    renew_session_holds(&target_root, &mut session);
+    let target_store = resolve_target_store(&target_id)?;
+    renew_session_holds(&target_store, &mut session);
 
     let phase = truthy_str(session.get("phase"));
     if matches!(
@@ -1553,13 +1531,13 @@ pub(crate) fn fetch_restore_session(
         ) {
             return fetch_object_set_components(
                 root,
-                &target_root,
+                &target_store,
                 restore_id,
                 &mut session,
                 max_bytes,
             );
         }
-        return fetch_object_set_controls(root, &target_root, restore_id, &mut session, max_bytes);
+        return fetch_object_set_controls(root, &target_store, restore_id, &mut session, max_bytes);
     }
 
     if truthy_str(session.get("snapshotKind")) == "incremental" {
@@ -1578,14 +1556,15 @@ pub(crate) fn fetch_restore_session(
                 .cloned()
                 .ok_or_else(|| conflict_err("Incremental chain member is invalid"))?;
             let digest = truthy_str(m_map.get("objectDigest"));
-            if !object_path(&target_root, &digest)?.is_file() {
+            let obj_key = validate_object_digest(&digest)?;
+            if !target_store.exists(&obj_key)? {
                 return Err(AppError::not_found(format!(
                     "Backup ciphertext object is missing on target: {}",
                     truthy_str(m_map.get("backupId"))
                 )));
             }
             let done =
-                download_local_object_member(&target_root, &mut m_map, max_bytes, &mut session)?;
+                download_local_object_member(&target_store, &mut m_map, max_bytes, &mut session)?;
             chain[index] = Value::Object(m_map.clone());
             session.insert("chain".into(), Value::Array(chain.clone()));
             session.insert("updatedAt".into(), Value::String(now_utc_iso()));
@@ -1633,8 +1612,8 @@ pub(crate) fn fetch_restore_session(
     }
 
     let digest = truthy_str(session.get("objectDigest"));
-    let obj_file = object_path(&target_root, &digest)?;
-    let Ok(obj_meta) = fs::metadata(&obj_file) else {
+    let obj_key = validate_object_digest(&digest)?;
+    let Some(obj_meta) = target_store.stat(&obj_key)? else {
         return Err(AppError::not_found(
             "Backup ciphertext object is missing on target",
         ));
@@ -1667,7 +1646,7 @@ pub(crate) fn fetch_restore_session(
             session
                 .get("expectedBytes")
                 .and_then(Value::as_u64)
-                .unwrap_or(obj_meta.len())
+                .unwrap_or(obj_meta.size)
         ),
     );
     member.insert("ciphertextPath".into(), Value::String(cipher_str.clone()));
@@ -1680,7 +1659,7 @@ pub(crate) fn fetch_restore_session(
                 .unwrap_or(0)
         ),
     );
-    let done = download_local_object_member(&target_root, &mut member, max_bytes, &mut session)?;
+    let done = download_local_object_member(&target_store, &mut member, max_bytes, &mut session)?;
     let dl = member
         .get("downloadedBytes")
         .and_then(Value::as_u64)
@@ -2160,19 +2139,16 @@ pub(crate) fn preflight_restore_session(
 
     let target_id = truthy_str(session.get("targetId"));
     let mut target_kind = "unavailable".to_string();
-    let mut target_root: Option<PathBuf> = None;
+    let mut target_store: Option<TargetStore> = None;
     let mut catalog: Option<Map<String, Value>> = None;
-    if let Ok(troot) = resolve_target_root(&target_id) {
+    if let Ok(tstore) = resolve_target_store(&target_id) {
         target_kind = if target_id == "managed-local" {
             "managed-local".into()
         } else {
-            registered_target(&target_id)
-                .ok()
-                .and_then(|t| t.get("kind").and_then(Value::as_str).map(str::to_string))
-                .unwrap_or_else(|| "filesystem".into())
+            tstore.kind().into()
         };
-        catalog = catalog_state(&troot).ok();
-        target_root = Some(troot);
+        catalog = catalog_state_store(&tstore).ok();
+        target_store = Some(tstore);
     }
 
     let cache_root = component_cache_dir(root);
@@ -2193,8 +2169,8 @@ pub(crate) fn preflight_restore_session(
         }));
     }
 
-    let mut target_reachable = target_root.is_some();
-    let receipt_present = if let Some(ref troot) = target_root {
+    let mut target_reachable = target_store.is_some();
+    let receipt_present = if let Some(ref tstore) = target_store {
         let backup_ids: Vec<String> = {
             let chain_ids: Vec<String> = members
                 .iter()
@@ -2208,8 +2184,9 @@ pub(crate) fn preflight_restore_session(
         };
         backup_ids.iter().all(|bid| {
             !bid.is_empty()
-                && receipt_path(troot, bid)
-                    .map(|p| p.is_file())
+                && validate_receipt_rel_key(bid)
+                    .ok()
+                    .and_then(|rk| tstore.exists(&rk).ok())
                     .unwrap_or(false)
         })
     } else {
@@ -2257,11 +2234,11 @@ pub(crate) fn preflight_restore_session(
             continue;
         }
         remote_bytes = remote_bytes.saturating_add(expected);
-        let valid_remote = target_root.as_ref().is_some_and(|troot| {
-            object_path(troot, &digest)
+        let valid_remote = target_store.as_ref().is_some_and(|tstore| {
+            validate_object_digest(&digest)
                 .ok()
-                .and_then(|p| fs::metadata(p).ok())
-                .is_some_and(|m| m.len() == expected)
+                .and_then(|ok_key| tstore.stat(&ok_key).ok().flatten())
+                .is_some_and(|m| m.size == expected)
         });
         if valid_remote {
             available_remote += 1;

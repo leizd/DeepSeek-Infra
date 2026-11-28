@@ -42,7 +42,6 @@ use crate::backup_archive_routes::{
     validate_staged_contributor,
 };
 use crate::backup_capacity_routes::now_utc_iso;
-use crate::backup_catalog_routes::list_registered_targets;
 use crate::backup_restore_read_routes::{public_restore, read_json_object, restore_root};
 use crate::backup_restore_write_routes::{
     create_session, finish_json, require_write_authority, sha256_compact_json, write_atomic_json,
@@ -2783,38 +2782,13 @@ pub(crate) fn release_session_holds(root: &Path, session: &Map<String, Value>) {
         return;
     }
 
-    let base_dir: Option<PathBuf> = if target_id == "managed-local" {
-        Some(root.join(".backups"))
-    } else {
-        let Ok(targets) = list_registered_targets() else {
-            return;
-        };
-        let Some(target) = targets
-            .into_iter()
-            .find(|t| t.get("targetId").and_then(Value::as_str) == Some(target_id))
-        else {
-            return;
-        };
-        let kind = target.get("kind").and_then(Value::as_str).unwrap_or("");
-        if kind == "filesystem" {
-            target
-                .get("path")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-        } else {
-            None
-        }
+    let Ok(store) = crate::backup_target_store::open_target_store(target_id, false) else {
+        return;
     };
-    if let Some(dir) = base_dir {
-        for key in keys {
-            let rel = key.trim_start_matches('/');
-            if !rel.contains("..") {
-                let candidate = dir.join(rel);
-                if candidate.is_file() {
-                    let _ = fs::remove_file(candidate);
-                }
-            }
+    for key in keys {
+        let rel = key.trim_start_matches('/').replace('\\', "/");
+        if !rel.is_empty() && !rel.contains("..") {
+            let _ = store.delete_if_match(&rel, None);
         }
     }
 }

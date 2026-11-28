@@ -39,9 +39,12 @@ use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
 use crate::backup_catalog_routes::{
-    backup_file_candidates, catalog_path, catalog_state, committed_object_inventory, entry_hash,
-    is_object_set, list_registered_targets, object_path, open_readonly_sqlite, read_entries,
-    unhandled,
+    backup_file_candidates, catalog_path, committed_object_inventory, entry_hash, is_object_set,
+    list_registered_targets, object_path, open_readonly_sqlite, read_entries, unhandled,
+};
+use crate::backup_target_store::{
+    TargetStore, TargetWriterGuard, append_catalog_entry_store, catalog_state_store,
+    open_target_store,
 };
 use crate::route_support;
 
@@ -52,7 +55,6 @@ const BACKUP_DR_LEDGER_WRITE_NOT_OWNED: &str = "NATIVE_BACKUP_DR_LEDGER_WRITE_NO
 const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 const CATALOG_SCHEMA_VERSION: i64 = 1;
 const TARGET_MARKER_NAME: &str = ".deepseek-infra-backup-target.json";
-const TARGET_STORE_NOT_MIGRATED_CODE: &str = "NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED";
 
 static NEXT_ADHOC_FENCING_TOKEN: AtomicI64 = AtomicI64::new(0);
 
@@ -79,18 +81,18 @@ fn unallowed_method_response(method: Method) -> Response {
 use crate::route_support::require_native_store;
 
 struct ResolvedBackup {
-    root: PathBuf,
+    store: TargetStore,
     target_id: String,
     target_meta: Option<Value>,
     record: Value,
 }
 
 fn find_backup_target(backup_id: &str) -> Result<ResolvedBackup, AppError> {
-    let managed_root = crate::data_routes::workspace_root().join(".backups");
-    let managed_state = catalog_state(&managed_root)?;
+    let managed_store = open_target_store("managed-local", false)?;
+    let managed_state = catalog_state_store(&managed_store)?;
     if let Some(record) = managed_state.get(backup_id) {
         return Ok(ResolvedBackup {
-            root: managed_root,
+            store: managed_store,
             target_id: "managed-local".to_string(),
             target_meta: None,
             record: record.clone(),
@@ -98,7 +100,6 @@ fn find_backup_target(backup_id: &str) -> Result<ResolvedBackup, AppError> {
     }
 
     let targets = list_registered_targets()?;
-    let mut has_remote_target = false;
     for target in targets {
         let target_id = target
             .get("targetId")
@@ -108,32 +109,20 @@ fn find_backup_target(backup_id: &str) -> Result<ResolvedBackup, AppError> {
         if target_id.is_empty() {
             continue;
         }
-        let kind = target.get("kind").and_then(Value::as_str).unwrap_or("");
-        let path_str = target.get("path").and_then(Value::as_str).unwrap_or("");
-        if kind != "filesystem" || path_str.is_empty() {
-            has_remote_target = true;
+        let Ok(store) = open_target_store(&target_id, false) else {
             continue;
-        }
-        let root = PathBuf::from(path_str);
-        let state = catalog_state(&root)?;
+        };
+        let Ok(state) = catalog_state_store(&store) else {
+            continue;
+        };
         if let Some(record) = state.get(backup_id) {
             return Ok(ResolvedBackup {
-                root,
+                store,
                 target_id,
                 target_meta: Some(target),
                 record: record.clone(),
             });
         }
-    }
-
-    if has_remote_target {
-        return Err(AppError {
-            message:
-                "backup-catalog for a remote registered target is not served by the native runtime yet"
-                    .to_string(),
-            code: TARGET_STORE_NOT_MIGRATED_CODE,
-            status: 503,
-        });
     }
 
     Err(AppError {
@@ -143,7 +132,7 @@ fn find_backup_target(backup_id: &str) -> Result<ResolvedBackup, AppError> {
     })
 }
 
-fn read_scheduler_fencing_floor() -> i64 {
+pub(crate) fn read_scheduler_fencing_floor() -> i64 {
     let db = crate::data_routes::workspace_root()
         .join(".backup-scheduler")
         .join("scheduler.db");
@@ -205,7 +194,7 @@ fn allocate_adhoc_fencing_token(root: &Path) -> i64 {
     }
 }
 
-fn instance_id_from_environment() -> String {
+pub(crate) fn instance_id_from_environment() -> String {
     for name in ["DEEPSEEK_INSTANCE_ID", "HOSTNAME", "COMPUTERNAME"] {
         if let Ok(value) = std::env::var(name) {
             let trimmed = value.trim();
@@ -502,16 +491,67 @@ fn record_scrub_evidence_sqlite(
     }
 }
 
+fn store_member_keys(record: &Value) -> Result<Vec<(String, String, u64)>, AppError> {
+    if is_object_set(record) {
+        let inventory = committed_object_inventory(record).map_err(|()| AppError {
+            message: "Object-set receipt inventory is invalid".to_string(),
+            code: codes::INVALID_PAYLOAD,
+            status: 400,
+        })?;
+        return Ok(inventory
+            .into_iter()
+            .map(|item| {
+                let prefix: String = item.digest.chars().take(2).collect();
+                (
+                    format!("objects/sha256/{prefix}/{}.age", item.digest),
+                    item.digest,
+                    item.size,
+                )
+            })
+            .collect());
+    }
+    let object_digest = record
+        .get("objectDigest")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let cipher_sha = record
+        .get("ciphertextSha256")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let digest = if !object_digest.is_empty() {
+        object_digest
+    } else {
+        cipher_sha
+    };
+    if !is_plain_sha256(digest) {
+        return Ok(Vec::new());
+    }
+    let size = record.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let prefix: String = digest.chars().take(2).collect();
+    let rel_key = format!("objects/sha256/{prefix}/{digest}.age");
+    Ok(vec![(rel_key, digest.to_string(), size)])
+}
+
+fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(digest.len() * 2);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
 fn execute_pin(backup_id: &str, pinned: bool) -> Result<Value, AppError> {
     let found = find_backup_target(backup_id)?;
     require_native_store(BACKUP_CATALOG_DOMAIN, BACKUP_CATALOG_WRITE_NOT_OWNED)?;
-    let mut lease = acquire_target_writer(&found.root, &found.target_id)?;
+    let mut lease = TargetWriterGuard::acquire_adhoc(&found.store)?;
     let payload = json!({
         "backupId": backup_id,
         "pinned": pinned,
     });
     let recorded_at = now_iso(None);
-    append_catalog_entry(&found.root, "pin", &payload, &lease, &recorded_at)?;
+    append_catalog_entry_store(&found.store, "pin", &payload, &mut lease, &recorded_at)?;
     lease.release();
     Ok(json!({
         "backupId": backup_id,
@@ -519,146 +559,238 @@ fn execute_pin(backup_id: &str, pinned: bool) -> Result<Value, AppError> {
     }))
 }
 
-fn record_scrub_check(
-    checks: &mut Map<String, Value>,
-    ok: &mut bool,
-    name: &str,
-    passed: bool,
-    detail: &str,
-) {
-    *ok = *ok && passed;
-    checks.insert(
-        name.to_string(),
-        Value::String(if passed {
-            "PASS".to_string()
-        } else {
-            format!("FAIL: {detail}")
-        }),
-    );
-}
-
 fn execute_scrub(backup_id: &str) -> Result<Value, AppError> {
     let found = find_backup_target(backup_id)?;
     require_native_store(BACKUP_CATALOG_DOMAIN, BACKUP_CATALOG_WRITE_NOT_OWNED)?;
     require_native_store(BACKUP_DR_LEDGER_DOMAIN, BACKUP_DR_LEDGER_WRITE_NOT_OWNED)?;
 
-    let mut lease = acquire_target_writer(&found.root, &found.target_id)?;
+    let mut lease = TargetWriterGuard::acquire_adhoc(&found.store)?;
     let mut checks = Map::<String, Value>::new();
     let mut ok = true;
+    let member_count: usize;
 
-    let (members, exists_checked) = match ciphertext_members(&found.root, &found.record) {
-        Ok(list) => (list, false),
-        Err(err) => {
+    if let Some(root) = found.store.filesystem_root() {
+        let (members, exists_checked) = match ciphertext_members(root, &found.record) {
+            Ok(list) => (list, false),
+            Err(err) => {
+                record_scrub_check(
+                    &mut checks,
+                    &mut ok,
+                    "exists",
+                    false,
+                    &truncate_chars(&err.message, 80),
+                );
+                (Vec::new(), true)
+            }
+        };
+        member_count = members.len();
+        if !exists_checked {
+            let missing: Vec<String> = members
+                .iter()
+                .filter(|(path, _, _)| !path.is_file())
+                .map(|(path, _, _)| file_display_name(path))
+                .collect();
+            let detail = format!("missing {}", join_first_three(&missing));
             record_scrub_check(
                 &mut checks,
                 &mut ok,
                 "exists",
-                false,
-                &truncate_chars(&err.message, 80),
+                !members.is_empty() && missing.is_empty(),
+                &detail,
             );
-            (Vec::new(), true)
         }
-    };
-    if !exists_checked {
-        let missing: Vec<String> = members
-            .iter()
-            .filter(|(path, _, _)| !path.is_file())
-            .map(|(path, _, _)| file_display_name(path))
-            .collect();
-        let detail = format!("missing {}", join_first_three(&missing));
+
+        if !members.is_empty() && members.iter().all(|(path, _, _)| path.is_file()) {
+            let reparsed: Vec<String> = members
+                .iter()
+                .filter(|(path, _, _)| is_reparse_or_symlink(path))
+                .map(|(path, _, _)| file_display_name(path))
+                .collect();
+            record_scrub_check(
+                &mut checks,
+                &mut ok,
+                "not-symlink",
+                reparsed.is_empty(),
+                &format!("reparse point {}", join_first_three(&reparsed)),
+            );
+
+            let wrong_sizes: Vec<String> = members
+                .iter()
+                .filter(|(path, _, expected)| {
+                    fs::metadata(path).map(|meta| meta.len()).ok() != Some(*expected)
+                })
+                .map(|(path, _, _)| file_display_name(path))
+                .collect();
+            record_scrub_check(
+                &mut checks,
+                &mut ok,
+                "size",
+                wrong_sizes.is_empty(),
+                &format!("size mismatch {}", join_first_three(&wrong_sizes)),
+            );
+
+            let wrong_digests: Vec<String> = members
+                .iter()
+                .filter(|(path, expected, _)| {
+                    sha256_file(path).ok().as_deref() != Some(expected.as_str())
+                })
+                .map(|(path, _, _)| file_display_name(path))
+                .collect();
+            record_scrub_check(
+                &mut checks,
+                &mut ok,
+                "sha256",
+                wrong_digests.is_empty(),
+                &format!("digest mismatch {}", join_first_three(&wrong_digests)),
+            );
+
+            let mut header_failure: Option<String> = None;
+            for (path, _, _) in &members {
+                match inspect_age_file_header(path) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        header_failure =
+                            Some(format!("invalid header {}", file_display_name(path)));
+                        break;
+                    }
+                    Err(msg) => {
+                        header_failure = Some(truncate_chars(&msg, 80));
+                        break;
+                    }
+                }
+            }
+            record_scrub_check(
+                &mut checks,
+                &mut ok,
+                "age-header",
+                header_failure.is_none(),
+                header_failure.as_deref().unwrap_or(""),
+            );
+        }
+
+        if found.target_id != "managed-local" {
+            if let Some(target_meta) = &found.target_meta {
+                match verify_registered_target_ready_readonly(&found.target_id, root, target_meta) {
+                    Ok(()) => {
+                        record_scrub_check(&mut checks, &mut ok, "target-marker", true, "");
+                    }
+                    Err(msg) => record_scrub_check(
+                        &mut checks,
+                        &mut ok,
+                        "target-marker",
+                        false,
+                        &truncate_chars(&msg, 80),
+                    ),
+                }
+            }
+        }
+    } else {
+        let members = match store_member_keys(&found.record) {
+            Ok(list) => list,
+            Err(err) => {
+                record_scrub_check(
+                    &mut checks,
+                    &mut ok,
+                    "exists",
+                    false,
+                    &truncate_chars(&err.message, 80),
+                );
+                Vec::new()
+            }
+        };
+        member_count = members.len();
+        let mut present_bytes: Vec<(String, Vec<u8>, String, u64)> = Vec::new();
+        let mut missing_keys = Vec::new();
+        for (rel_key, digest, expected_size) in &members {
+            let candidate_key = if is_object_set(&found.record) {
+                rel_key.clone()
+            } else if found.store.stat(rel_key)?.is_some() {
+                rel_key.clone()
+            } else {
+                let fname = found
+                    .record
+                    .get("filename")
+                    .map(value_str)
+                    .unwrap_or_default();
+                if !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') {
+                    format!("backups/{fname}")
+                } else {
+                    rel_key.clone()
+                }
+            };
+            if let Some(bytes) = found.store.get_bytes(&candidate_key, 0, None)? {
+                present_bytes.push((candidate_key, bytes, digest.clone(), *expected_size));
+            } else {
+                missing_keys.push(candidate_key);
+            }
+        }
         record_scrub_check(
             &mut checks,
             &mut ok,
             "exists",
-            !members.is_empty() && missing.is_empty(),
-            &detail,
+            !members.is_empty() && missing_keys.is_empty(),
+            &format!("missing {}", join_first_three(&missing_keys)),
         );
-    }
-
-    if !members.is_empty() && members.iter().all(|(path, _, _)| path.is_file()) {
-        let reparsed: Vec<String> = members
-            .iter()
-            .filter(|(path, _, _)| is_reparse_or_symlink(path))
-            .map(|(path, _, _)| file_display_name(path))
-            .collect();
-        record_scrub_check(
-            &mut checks,
-            &mut ok,
-            "not-symlink",
-            reparsed.is_empty(),
-            &format!("reparse point {}", join_first_three(&reparsed)),
-        );
-
-        let wrong_sizes: Vec<String> = members
-            .iter()
-            .filter(|(path, _, expected)| {
-                fs::metadata(path).map(|meta| meta.len()).ok() != Some(*expected)
-            })
-            .map(|(path, _, _)| file_display_name(path))
-            .collect();
-        record_scrub_check(
-            &mut checks,
-            &mut ok,
-            "size",
-            wrong_sizes.is_empty(),
-            &format!("size mismatch {}", join_first_three(&wrong_sizes)),
-        );
-
-        let wrong_digests: Vec<String> = members
-            .iter()
-            .filter(|(path, expected, _)| {
-                sha256_file(path).ok().as_deref() != Some(expected.as_str())
-            })
-            .map(|(path, _, _)| file_display_name(path))
-            .collect();
-        record_scrub_check(
-            &mut checks,
-            &mut ok,
-            "sha256",
-            wrong_digests.is_empty(),
-            &format!("digest mismatch {}", join_first_three(&wrong_digests)),
-        );
-
-        let mut header_failure: Option<String> = None;
-        for (path, _, _) in &members {
-            match inspect_age_file_header(path) {
-                Ok(true) => {}
-                Ok(false) => {
-                    header_failure = Some(format!("invalid header {}", file_display_name(path)));
-                    break;
-                }
-                Err(msg) => {
-                    header_failure = Some(truncate_chars(&msg, 80));
-                    break;
+        if !members.is_empty() && missing_keys.is_empty() {
+            record_scrub_check(&mut checks, &mut ok, "not-symlink", true, "");
+            let wrong_sizes: Vec<String> = present_bytes
+                .iter()
+                .filter(|(_, bytes, _, exp)| bytes.len() as u64 != *exp)
+                .map(|(k, _, _, _)| k.clone())
+                .collect();
+            record_scrub_check(
+                &mut checks,
+                &mut ok,
+                "size",
+                wrong_sizes.is_empty(),
+                &format!("size mismatch {}", join_first_three(&wrong_sizes)),
+            );
+            let wrong_digests: Vec<String> = present_bytes
+                .iter()
+                .filter(|(_, bytes, exp_dig, _)| sha256_bytes_hex(bytes) != *exp_dig)
+                .map(|(k, _, _, _)| k.clone())
+                .collect();
+            record_scrub_check(
+                &mut checks,
+                &mut ok,
+                "sha256",
+                wrong_digests.is_empty(),
+                &format!("digest mismatch {}", join_first_three(&wrong_digests)),
+            );
+            let mut header_failure: Option<String> = None;
+            let header_dir = tempfile::tempdir().map_err(|_| unhandled())?;
+            for (idx, (key, bytes, _, _)) in present_bytes.iter().enumerate() {
+                let tmp_path = header_dir.path().join(format!("obj-{idx}.age"));
+                fs::write(&tmp_path, bytes).map_err(|_| unhandled())?;
+                match inspect_age_file_header(&tmp_path) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        header_failure = Some(format!("invalid header {key}"));
+                        break;
+                    }
+                    Err(msg) => {
+                        header_failure = Some(truncate_chars(&msg, 80));
+                        break;
+                    }
                 }
             }
+            record_scrub_check(
+                &mut checks,
+                &mut ok,
+                "age-header",
+                header_failure.is_none(),
+                header_failure.as_deref().unwrap_or(""),
+            );
         }
+        let live = found.store.check_liveness();
+        let live_ok = live.get("status").and_then(Value::as_str) == Some("available");
         record_scrub_check(
             &mut checks,
             &mut ok,
-            "age-header",
-            header_failure.is_none(),
-            header_failure.as_deref().unwrap_or(""),
+            "target-marker",
+            live_ok,
+            live.get("error").and_then(Value::as_str).unwrap_or(""),
         );
-    }
-
-    if found.target_id != "managed-local" {
-        if let Some(target_meta) = &found.target_meta {
-            match verify_registered_target_ready_readonly(
-                &found.target_id,
-                &found.root,
-                target_meta,
-            ) {
-                Ok(()) => record_scrub_check(&mut checks, &mut ok, "target-marker", true, ""),
-                Err(msg) => record_scrub_check(
-                    &mut checks,
-                    &mut ok,
-                    "target-marker",
-                    false,
-                    &truncate_chars(&msg, 80),
-                ),
-            }
-        }
     }
 
     let detail = checks
@@ -676,7 +808,13 @@ fn execute_scrub(backup_id: &str) -> Result<Value, AppError> {
         "detail": truncate_chars(&detail, 200),
         "scrubbedAt": scrubbed_at,
     });
-    append_catalog_entry(&found.root, "scrub", &scrub_payload, &lease, &scrubbed_at)?;
+    append_catalog_entry_store(
+        &found.store,
+        "scrub",
+        &scrub_payload,
+        &mut lease,
+        &scrubbed_at,
+    )?;
 
     let policy_id = found
         .record
@@ -686,7 +824,7 @@ fn execute_scrub(backup_id: &str) -> Result<Value, AppError> {
     let checks_value = Value::Object(checks.clone());
     let evidence_details = json!({
         "checks": checks_value,
-        "objectsScrubbed": members.len(),
+        "objectsScrubbed": member_count,
     });
     record_scrub_evidence_sqlite(
         &found.target_id,
@@ -702,7 +840,7 @@ fn execute_scrub(backup_id: &str) -> Result<Value, AppError> {
         "backupId": backup_id,
         "ok": ok,
         "checks": checks_value,
-        "objectsScrubbed": members.len(),
+        "objectsScrubbed": member_count,
         "scrubbedAt": scrubbed_at,
     }))
 }
@@ -710,52 +848,141 @@ fn execute_scrub(backup_id: &str) -> Result<Value, AppError> {
 fn execute_verify_unlock(backup_id: &str, identity: Zeroizing<String>) -> Result<Value, AppError> {
     let found = find_backup_target(backup_id)?;
     require_native_store(BACKUP_CATALOG_DOMAIN, BACKUP_CATALOG_WRITE_NOT_OWNED)?;
-    let mut lease = acquire_target_writer(&found.root, &found.target_id)?;
+    let mut lease = TargetWriterGuard::acquire_adhoc(&found.store)?;
 
     let staged_root = crate::data_routes::workspace_root()
         .join(".restore-staging")
         .join("drills");
-    let outcome = if is_object_set(&found.record) {
-        let inventory = committed_object_inventory(&found.record).map_err(|()| AppError {
-            message: "Object-set receipt inventory is invalid".to_string(),
-            code: codes::INVALID_PAYLOAD,
-            status: 400,
-        })?;
-        let members: Vec<ObjectMemberRef> = inventory
-            .into_iter()
-            .map(|item| ObjectMemberRef {
-                ciphertext_path: object_path(&found.root, &item.digest),
-                digest: item.digest,
-                size: item.size,
-            })
-            .collect();
-        let control_digest = found
-            .record
-            .get("controlObjectDigest")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        verify_unlock_object_set(&staged_root, backup_id, control_digest, &members, &identity)?
+    let _s3_stage_guard: Option<tempfile::TempDir>;
+    let outcome = if let Some(root) = found.store.filesystem_root() {
+        _s3_stage_guard = None;
+        if is_object_set(&found.record) {
+            let inventory = committed_object_inventory(&found.record).map_err(|()| AppError {
+                message: "Object-set receipt inventory is invalid".to_string(),
+                code: codes::INVALID_PAYLOAD,
+                status: 400,
+            })?;
+            let members: Vec<ObjectMemberRef> = inventory
+                .into_iter()
+                .map(|item| ObjectMemberRef {
+                    ciphertext_path: object_path(root, &item.digest),
+                    digest: item.digest,
+                    size: item.size,
+                })
+                .collect();
+            let control_digest = found
+                .record
+                .get("controlObjectDigest")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            verify_unlock_object_set(&staged_root, backup_id, control_digest, &members, &identity)?
+        } else {
+            let source = ciphertext_path(root, &found.record);
+            let expected_cipher = found
+                .record
+                .get("ciphertextSha256")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let expected_manifest = found
+                .record
+                .get("manifestDigest")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            verify_unlock_legacy(
+                &staged_root,
+                backup_id,
+                &source,
+                expected_cipher,
+                expected_manifest,
+                &identity,
+            )?
+        }
     } else {
-        let source = ciphertext_path(&found.root, &found.record);
-        let expected_cipher = found
-            .record
-            .get("ciphertextSha256")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let expected_manifest = found
-            .record
-            .get("manifestDigest")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        verify_unlock_legacy(
-            &staged_root,
-            backup_id,
-            &source,
-            expected_cipher,
-            expected_manifest,
-            &identity,
-        )?
+        fs::create_dir_all(&staged_root).map_err(|_| unhandled())?;
+        let s3_stage = tempfile::tempdir_in(&staged_root).map_err(|_| unhandled())?;
+        if is_object_set(&found.record) {
+            let inventory = committed_object_inventory(&found.record).map_err(|()| AppError {
+                message: "Object-set receipt inventory is invalid".to_string(),
+                code: codes::INVALID_PAYLOAD,
+                status: 400,
+            })?;
+            let mut members = Vec::with_capacity(inventory.len());
+            for item in inventory {
+                let prefix: String = item.digest.chars().take(2).collect();
+                let rel_key = format!("objects/sha256/{prefix}/{}.age", item.digest);
+                let dst = object_path(s3_stage.path(), &item.digest);
+                if let Some(bytes) = found.store.get_bytes(&rel_key, 0, None)? {
+                    if let Some(p) = dst.parent() {
+                        fs::create_dir_all(p).map_err(|_| unhandled())?;
+                    }
+                    fs::write(&dst, &bytes).map_err(|_| unhandled())?;
+                }
+                members.push(ObjectMemberRef {
+                    ciphertext_path: dst,
+                    digest: item.digest,
+                    size: item.size,
+                });
+            }
+            let control_digest = found
+                .record
+                .get("controlObjectDigest")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let res = verify_unlock_object_set(
+                &staged_root,
+                backup_id,
+                control_digest,
+                &members,
+                &identity,
+            )?;
+            _s3_stage_guard = Some(s3_stage);
+            res
+        } else {
+            let members = store_member_keys(&found.record)?;
+            let mut downloaded_path = s3_stage.path().join("legacy.age");
+            for (rel_key, _, _) in &members {
+                if let Some(bytes) = found.store.get_bytes(rel_key, 0, None)? {
+                    fs::write(&downloaded_path, &bytes).map_err(|_| unhandled())?;
+                    break;
+                }
+            }
+            if !downloaded_path.is_file() {
+                let fname = found
+                    .record
+                    .get("filename")
+                    .map(value_str)
+                    .unwrap_or_default();
+                if !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') {
+                    let alt_key = format!("backups/{fname}");
+                    if let Some(bytes) = found.store.get_bytes(&alt_key, 0, None)? {
+                        downloaded_path = s3_stage.path().join(&fname);
+                        fs::write(&downloaded_path, &bytes).map_err(|_| unhandled())?;
+                    }
+                }
+            }
+            let expected_cipher = found
+                .record
+                .get("ciphertextSha256")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let expected_manifest = found
+                .record
+                .get("manifestDigest")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let res = verify_unlock_legacy(
+                &staged_root,
+                backup_id,
+                &downloaded_path,
+                expected_cipher,
+                expected_manifest,
+                &identity,
+            )?;
+            _s3_stage_guard = Some(s3_stage);
+            res
+        }
     };
+    drop(_s3_stage_guard);
     drop(identity);
 
     let recorded_at = outcome.verified_at.clone();
@@ -763,11 +990,11 @@ fn execute_verify_unlock(backup_id: &str, identity: Zeroizing<String>) -> Result
         "backupId": backup_id,
         "userUnlockVerifiedAt": recorded_at,
     });
-    append_catalog_entry(
-        &found.root,
+    append_catalog_entry_store(
+        &found.store,
         "unlock-verified",
         &payload,
-        &lease,
+        &mut lease,
         &recorded_at,
     )?;
     lease.release();

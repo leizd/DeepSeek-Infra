@@ -29,14 +29,14 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::backup_catalog_routes::{
-    backup_file_candidates, catalog_state, committed_object_inventory, is_object_set,
-    list_registered_targets, object_path, open_readonly_sqlite, registered_target, unix_seconds,
-    utc_iso_from_unix,
-};
-use crate::backup_catalog_write_routes::{
-    acquire_target_writer, append_catalog_entry, verify_registered_target_ready_readonly,
+    backup_file_candidates, committed_object_inventory, is_object_set, list_registered_targets,
+    open_readonly_sqlite, unix_seconds, utc_iso_from_unix,
 };
 use crate::backup_retention_routes::load_backup_policy;
+use crate::backup_target_store::{
+    TargetStore, TargetWriterGuard, append_catalog_entry_store, catalog_state_store,
+    measure_s3_object_inventory, object_rel_key, open_target_store,
+};
 use crate::route_support;
 
 const BODY_LIMIT: i64 = 16_000;
@@ -289,24 +289,21 @@ fn target_used_ratio_percent(
     target_meta: &Value,
     copies: &[CopyRecord],
 ) -> Result<Option<f64>, AppError> {
-    let kind = target_meta
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("filesystem");
-    if kind == "s3" {
-        return Err(AppError {
-            status: 503,
-            code: "NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED",
-            message: format!(
-                "Rebalance capacity evaluation for remote S3 target {target_id} is not migrated to native storage yet"
-            ),
-        });
-    }
     let Some(quota) = target_meta.get("quotaBytes").and_then(Value::as_i64) else {
         return Ok(None);
     };
     if quota <= 0 {
         return Ok(None);
+    }
+    let kind = target_meta
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("filesystem");
+    if kind == "s3" {
+        let store = open_target_store(target_id, false)?;
+        let (_, total_bytes, _) = measure_s3_object_inventory(&store)?;
+        let used_pct = (total_bytes as f64 / quota as f64) * 100.0;
+        return Ok(Some(used_pct));
     }
     let mut seen_digests = BTreeSet::new();
     let mut used: i64 = 0;
@@ -334,41 +331,6 @@ fn target_used_ratio_percent(
     }
     let used_pct = (used as f64 / quota as f64) * 100.0;
     Ok(Some(used_pct))
-}
-
-fn resolve_local_target_root(
-    target_id: &str,
-    targets_by_id: &BTreeMap<String, Value>,
-) -> Result<PathBuf, AppError> {
-    if target_id == "managed-local" {
-        return Ok(crate::data_routes::workspace_root().join(".backups"));
-    }
-    let meta = match targets_by_id.get(target_id) {
-        Some(v) => v.clone(),
-        None => registered_target(target_id)?,
-    };
-    let kind = meta
-        .get("kind")
-        .and_then(Value::as_str)
-        .unwrap_or("filesystem");
-    if kind != "filesystem" {
-        return Err(AppError {
-            status: 503,
-            code: "NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED",
-            message: format!(
-                "Rebalance for remote target {target_id} ({kind}) is not migrated yet"
-            ),
-        });
-    }
-    let root = PathBuf::from(meta.get("path").and_then(Value::as_str).unwrap_or(""));
-    verify_registered_target_ready_readonly(target_id, &root, &meta).map_err(|detail| {
-        AppError {
-            status: 409,
-            code: deepseek_policy::app_error::codes::INVALID_REQUEST,
-            message: detail,
-        }
-    })?;
-    Ok(root)
 }
 
 fn copy_local_file_atomic(src: &Path, dst: &Path) -> Result<u64, AppError> {
@@ -404,13 +366,97 @@ fn copy_local_file_atomic(src: &Path, dst: &Path) -> Result<u64, AppError> {
     Ok(len)
 }
 
+fn copy_store_object(src: &TargetStore, dst: &TargetStore, rel_key: &str) -> Result<u64, AppError> {
+    if let (Some(src_root), Some(dst_root)) = (src.filesystem_root(), dst.filesystem_root()) {
+        let src_path = src_root.join(rel_key);
+        if !src_path.is_file() {
+            return Ok(0);
+        }
+        return copy_local_file_atomic(&src_path, &dst_root.join(rel_key));
+    }
+    let Some(bytes) = src.get_bytes(rel_key, None, None)? else {
+        return Ok(0);
+    };
+    let len = bytes.len() as u64;
+    if dst.exists(rel_key)? {
+        return Ok(len);
+    }
+    let digest = rel_key
+        .strip_prefix("objects/sha256/")
+        .and_then(|rest| rest.split('/').nth(1))
+        .and_then(|file| file.strip_suffix(".age"))
+        .filter(|hex| {
+            hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+    if let Some(dst_root) = dst.filesystem_root() {
+        let dst_path = dst_root.join(rel_key);
+        let parent = dst_path
+            .parent()
+            .ok_or_else(route_support::unhandled_error)?;
+        fs::create_dir_all(parent).map_err(|_| route_support::unhandled_error())?;
+        let file_name = dst_path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or_else(route_support::unhandled_error)?;
+        let tmp = parent.join(format!(".{file_name}.{}.tmp", std::process::id()));
+        {
+            let mut handle =
+                fs::File::create(&tmp).map_err(|_| route_support::unhandled_error())?;
+            handle
+                .write_all(&bytes)
+                .map_err(|_| route_support::unhandled_error())?;
+            handle
+                .sync_all()
+                .map_err(|_| route_support::unhandled_error())?;
+        }
+        if let Err(err) = fs::rename(&tmp, &dst_path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(AppError {
+                status: 500,
+                code: deepseek_policy::app_error::codes::INTERNAL,
+                message: format!("Replica copy failed: {err}"),
+            });
+        }
+        return Ok(len);
+    }
+    dst.put_bytes_if_absent(rel_key, bytes, digest, Some("application/octet-stream"))?;
+    Ok(len)
+}
+
+fn legacy_store_candidate_keys(record: &Value) -> Vec<String> {
+    let mut keys = Vec::new();
+    let digest = record
+        .get("objectDigest")
+        .or_else(|| record.get("ciphertextSha256"))
+        .filter(|v| python_truthy(v))
+        .map(value_str)
+        .unwrap_or_default();
+    if digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        keys.push(object_rel_key(&digest));
+    }
+    if let Some(filename) = record
+        .get("filename")
+        .filter(|v| python_truthy(v))
+        .map(value_str)
+    {
+        if !filename.is_empty() && !filename.contains('/') && !filename.contains('\\') {
+            keys.push(format!("backups/{filename}"));
+            keys.push(filename);
+        }
+    }
+    keys
+}
+
 struct RebalanceCopyInput<'a> {
     policy_id: &'a str,
     backup_id: &'a str,
     src_target_id: &'a str,
     dst_target_id: &'a str,
     source_copy: &'a CopyRecord,
-    targets_by_id: &'a BTreeMap<String, Value>,
     now: &'a str,
 }
 
@@ -423,9 +469,9 @@ fn transfer_local_replica_copy(input: &RebalanceCopyInput<'_>) -> Result<u64, Ap
         "backup_dr_ledger_store",
         "NATIVE_BACKUP_DR_LEDGER_WRITE_NOT_OWNED",
     )?;
-    let src_root = resolve_local_target_root(input.src_target_id, input.targets_by_id)?;
-    let dst_root = resolve_local_target_root(input.dst_target_id, input.targets_by_id)?;
-    let src_state = catalog_state(&src_root)?;
+    let src_store = open_target_store(input.src_target_id, false)?;
+    let dst_store = open_target_store(input.dst_target_id, true)?;
+    let src_state = catalog_state_store(&src_store)?;
     let Some(src_record) = src_state.get(input.backup_id) else {
         return Err(AppError::not_found(format!(
             "Source backup {} not found on target {}",
@@ -437,30 +483,36 @@ fn transfer_local_replica_copy(input: &RebalanceCopyInput<'_>) -> Result<u64, Ap
         let inventory = committed_object_inventory(src_record)
             .map_err(|()| route_support::unhandled_error())?;
         for obj in inventory {
-            let src_obj = object_path(&src_root, &obj.digest);
-            let dst_obj = object_path(&dst_root, &obj.digest);
-            if src_obj.is_file() {
-                transferred =
-                    transferred.saturating_add(copy_local_file_atomic(&src_obj, &dst_obj)?);
+            let rel = object_rel_key(&obj.digest);
+            transferred =
+                transferred.saturating_add(copy_store_object(&src_store, &dst_store, &rel)?);
+        }
+    } else if let Some(src_root) = src_store.filesystem_root() {
+        let candidates = backup_file_candidates(src_root, src_record);
+        for candidate in candidates {
+            if candidate.is_file() {
+                if let Ok(rel) = candidate.strip_prefix(src_root) {
+                    let rel_posix = rel.to_string_lossy().replace('\\', "/");
+                    transferred = transferred
+                        .saturating_add(copy_store_object(&src_store, &dst_store, &rel_posix)?);
+                }
             }
         }
     } else {
-        let candidates = backup_file_candidates(&src_root, src_record);
-        for candidate in candidates {
-            if candidate.is_file() {
-                if let Ok(rel) = candidate.strip_prefix(&src_root) {
-                    transferred = transferred
-                        .saturating_add(copy_local_file_atomic(&candidate, &dst_root.join(rel))?);
-                }
+        for rel in legacy_store_candidate_keys(src_record) {
+            if src_store.exists(&rel)? {
+                transferred =
+                    transferred.saturating_add(copy_store_object(&src_store, &dst_store, &rel)?);
             }
         }
     }
 
-    let lease = acquire_target_writer(&dst_root, input.dst_target_id)?;
-    let dst_state = catalog_state(&dst_root)?;
+    let mut lease = TargetWriterGuard::acquire_adhoc(&dst_store)?;
+    let dst_state = catalog_state_store(&dst_store)?;
     if !dst_state.contains_key(input.backup_id) {
-        append_catalog_entry(&dst_root, "receipt", src_record, &lease, input.now)?;
+        append_catalog_entry_store(&dst_store, "receipt", src_record, &mut lease, input.now)?;
     }
+    lease.release();
 
     let dr_db = crate::data_routes::workspace_root()
         .join(".backup-dr")
@@ -724,7 +776,6 @@ fn handle_trigger_rebalance(headers: &HeaderMap, body: &[u8]) -> Result<Value, A
                 src_target_id: &src_tid,
                 dst_target_id: cand_tid,
                 source_copy,
-                targets_by_id: &targets_by_id,
                 now: &now_str,
             })?;
             let job_doc = json!({

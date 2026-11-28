@@ -9,18 +9,11 @@
 //! index, so a workspace that has never run a backup answers the empty catalog
 //! instead of creating one.
 //!
-//! Body parity is byte-exact against the Python oracle for the filesystem
-//! branch, including the fold order of governance events, the chain
-//! recomputation (`sort_keys=True` compact JSON), the orphan/missing scan, and
-//! the scrub/unlock health evaluation. `evaluatedAt` is the only wall-clock
-//! field.
-//!
-//! Scope of this slice: `managed-local` (the only target the React shell
-//! requests) and the original 404 for an unknown `targetId`. Registered targets
-//! — filesystem markers and the S3 catalog store — answer a stable
-//! `NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED` refusal until their owning
-//! plane is declared in `RUST_DATA_DOMAINS`; they are recorded as remaining S2
-//! capability, not silently approximated.
+//! Body parity is byte-exact against the Python oracle for both the filesystem
+//! branch (including the fold order of governance events, chain recomputation,
+//! orphan/missing scan, and scrub/unlock health evaluation) and the S3 target
+//! branch (`catalog_state_store`, `state_sorted`, and `targetKind: "s3"`).
+//! `evaluatedAt` is the only wall-clock field.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -47,9 +40,6 @@ const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000
 const OBJECT_SET_V1: &str = "object-set-v1";
 const UNLOCK_VERIFICATION_WARNING_DAYS: i64 = 30;
 const CATALOG_CORRUPT: &str = "Backup catalog is corrupt; rebuild it from receipts";
-const TARGET_NOT_MIGRATED: &str =
-    "backup-catalog for a registered target is not served by the native runtime yet";
-const TARGET_STORE_NOT_MIGRATED_CODE: &str = "NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED";
 
 pub fn router() -> Router {
     Router::new().route("/api/workspace/backup-catalog", any(catalog_response))
@@ -91,27 +81,48 @@ fn catalog_body(query: Option<&str>) -> Result<Value, AppError> {
         .unwrap_or_else(|| "managed-local".to_string());
     let policy_id = query_param(query, "policyId").filter(|value| !value.is_empty());
 
-    let root = catalog_root(&target_id)?;
-    // The original statements evaluate in this order: list, chain, integrity,
-    // health. A corrupt catalog therefore surfaces from `list_backups` first.
-    let all = list_backups(&root, None)?;
-    let chain_valid = verify_chain(&root)?;
-    let integrity = find_orphans_and_missing(&root)?;
-    // `backup_health` folds the whole catalog, not the `policyId` subset.
-    let health = backup_health(&all)?;
-    let entries = match policy_id.as_deref() {
-        Some(policy_id) => filter_by_policy(&all, policy_id),
-        None => all,
-    };
+    let store = crate::backup_target_store::open_target_store(&target_id, false)?;
+    if let Some(root) = store.filesystem_root() {
+        // The original statements evaluate in this order: list, chain, integrity,
+        // health. A corrupt catalog therefore surfaces from `list_backups` first.
+        let all = list_backups(root, None)?;
+        let chain_valid = verify_chain(root)?;
+        let integrity = find_orphans_and_missing(root)?;
+        // `backup_health` folds the whole catalog, not the `policyId` subset.
+        let health = backup_health(&all)?;
+        let entries = match policy_id.as_deref() {
+            Some(policy_id) => filter_by_policy(&all, policy_id),
+            None => all,
+        };
 
+        let mut body = Map::new();
+        body.insert("backups".to_string(), Value::Array(entries));
+        body.insert("chainValid".to_string(), Value::Bool(chain_valid));
+        body.insert("integrity".to_string(), integrity);
+        body.insert("health".to_string(), health);
+        body.insert(
+            "targetKind".to_string(),
+            Value::String("filesystem".to_string()),
+        );
+        return Ok(Value::Object(body));
+    }
+
+    let state = crate::backup_target_store::catalog_state_store(&store)?;
+    let mut entries = state_sorted(&state);
+    if let Some(pid) = policy_id.as_deref() {
+        entries = filter_by_policy(&entries, pid);
+    }
     let mut body = Map::new();
     body.insert("backups".to_string(), Value::Array(entries));
-    body.insert("chainValid".to_string(), Value::Bool(chain_valid));
-    body.insert("integrity".to_string(), integrity);
-    body.insert("health".to_string(), health);
+    body.insert("chainValid".to_string(), Value::Bool(true));
+    body.insert(
+        "integrity".to_string(),
+        json!({"orphans": [], "missing": []}),
+    );
+    body.insert("health".to_string(), json!({"status": "ok", "backups": []}));
     body.insert(
         "targetKind".to_string(),
-        Value::String("filesystem".to_string()),
+        Value::String(store.kind().to_string()),
     );
     Ok(Value::Object(body))
 }
@@ -136,20 +147,6 @@ fn decode_component(raw: &str) -> String {
     percent_decode_str(&replaced)
         .decode_utf8_lossy()
         .into_owned()
-}
-
-/// `open_target_session(target_id)` for the branches this slice serves.
-fn catalog_root(target_id: &str) -> Result<PathBuf, AppError> {
-    if target_id == "managed-local" {
-        // `backups.BACKUP_DIR`, without `resolve_target`'s `mkdir`.
-        return Ok(crate::data_routes::workspace_root().join(".backups"));
-    }
-    registered_target(target_id)?;
-    Err(AppError {
-        message: TARGET_NOT_MIGRATED.to_string(),
-        code: TARGET_STORE_NOT_MIGRATED_CODE,
-        status: 503,
-    })
 }
 
 /// `backup_targets.get_target`: the authoritative control row, then the JSON

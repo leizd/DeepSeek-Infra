@@ -8,6 +8,8 @@ pub mod receipt;
 pub mod restore;
 #[cfg(feature = "s3")]
 pub mod s3;
+#[cfg(feature = "s3")]
+pub mod target_s3;
 
 pub use backup::{BackupEngine, BackupError, BackupItem, BackupParams, BackupResult};
 pub use object_set::{

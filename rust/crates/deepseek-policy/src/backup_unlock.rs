@@ -154,6 +154,13 @@ pub fn inspect_age_file_header(path: &Path) -> Result<bool, String> {
     inspect_age_file_protection(path).map(|_| true)
 }
 
+/// Inspect an in-memory Age ciphertext header prefix within `backup_crypto`'s bounded header budget.
+pub fn inspect_age_bytes_header(bytes: &[u8]) -> Result<bool, String> {
+    backup_crypto::inspect_age_header(std::io::Cursor::new(bytes))
+        .map(|_| true)
+        .map_err(|err| err.to_string())
+}
+
 /// Inspect an Age ciphertext header and return whether it uses passphrase (`scrypt`) encryption.
 pub fn inspect_age_file_protection(path: &Path) -> Result<bool, String> {
     let file = File::open(path).map_err(|err| err.to_string())?;
