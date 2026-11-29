@@ -31,9 +31,14 @@ prost.workspace = true
 futures-util.workspace = true
 tokio.workspace = true
 tonic = { workspace = true, features = ["tls"] }
+hyper = { version = "=1.10.1", default-features = false, features = ["http1", "http2", "server"] }
+hyper-util = { version = "=0.1.20", default-features = false, features = ["http1", "http2", "server-auto", "service", "tokio"] }
 rcgen = "0.13"
+rustls = { version = "=0.23.43", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 rustls-pemfile = "2"
+rustls-pki-types = { version = "=1.15.1", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
+tokio-rustls = { version = "=0.26.5", default-features = false, features = ["logging", "ring", "tls12"] }
 zeroize = "=1.9.0"
 time = { version = "=0.3.45", features = ["formatting"] }
 
@@ -44,6 +49,10 @@ path = "src/main.rs"
 [[bin]]
 name = "deepseek-control-signer-init"
 path = "src/bin/control_signer_init.rs"
+
+[[bin]]
+name = "deepseek-federation-node"
+path = "src/bin/federation_node.rs"
 
 [[test]]
 name = "authorized_storage"

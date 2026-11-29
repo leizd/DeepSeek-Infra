@@ -5,7 +5,7 @@ use deepseek_protocol::{
 mod agent_credential_vault;
 mod agent_credentials;
 pub mod attestation;
-mod canonical;
+pub mod canonical;
 mod control_custody;
 mod custody;
 pub use agent_credential_vault::{AgentCredentialObject, AgentCredentialVault};
@@ -27,8 +27,8 @@ pub use attestation::{
     verify_replica_attestation_for_proof, verify_replica_remote_documents,
 };
 pub use custody::{
-    FederationIdentityError, OnlineFleetSigner, load_online_signer, sign_federation_document,
-    unlock_private_key_envelope,
+    FederationIdentityError, OnlineFleetSigner, create_fleet_signer_material, load_online_signer,
+    sign_federation_document, unlock_private_key_envelope,
 };
 pub use identity::{
     PURPOSE_DR_ATTESTATION, PURPOSE_INGRESS_GRANT, PURPOSE_READINESS_ATTESTATION,

@@ -116,7 +116,7 @@ fn compute_hash_without_field(obj: &Map<String, Value>, omit_key: &str) -> Strin
     sha256_hex(dumps_compact(&Value::Object(body)).as_bytes())
 }
 
-pub(crate) fn commit_marker_valid(commit: &Map<String, Value>) -> bool {
+pub fn commit_marker_valid(commit: &Map<String, Value>) -> bool {
     let commit_hash = truthy_str(commit.get("commitHash"));
     if commit_hash.is_empty() {
         return false;

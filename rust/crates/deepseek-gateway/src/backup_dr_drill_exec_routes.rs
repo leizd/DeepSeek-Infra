@@ -338,7 +338,7 @@ fn claim_drill(root: &Path, dir: &Path, restore_id: &str) -> Result<Option<Value
     }
 }
 
-pub(crate) fn run_recovery_drill(root: &Path, restore_id: &str) -> Result<Value, AppError> {
+pub fn run_recovery_drill(root: &Path, restore_id: &str) -> Result<Value, AppError> {
     let dir = drill_root(root, restore_id)?;
     if let Some(existing) = claim_drill(root, &dir, restore_id)? {
         return Ok(existing);

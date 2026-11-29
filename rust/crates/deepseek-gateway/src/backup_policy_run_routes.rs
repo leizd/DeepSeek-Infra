@@ -267,7 +267,7 @@ pub(crate) fn utc_iso_from_unix_secs(secs: i64) -> String {
         .unwrap_or_else(now_utc_iso)
 }
 
-pub(crate) fn open_scheduler_db(root: &Path) -> Result<Connection, AppError> {
+pub fn open_scheduler_db(root: &Path) -> Result<Connection, AppError> {
     let sched_dir = root.join(".backup-scheduler");
     fs::create_dir_all(&sched_dir).map_err(|_| route_support::unhandled_error())?;
     let db_path = sched_dir.join("scheduler.db");
@@ -281,7 +281,7 @@ pub(crate) fn open_scheduler_db(root: &Path) -> Result<Connection, AppError> {
     Ok(conn)
 }
 
-fn next_fencing_token(conn: &Connection) -> Result<i64, AppError> {
+pub fn next_fencing_token(conn: &Connection) -> Result<i64, AppError> {
     conn.execute(
         "INSERT INTO backup_counters(name, value) VALUES ('fencing', 0) ON CONFLICT(name) DO NOTHING",
         [],

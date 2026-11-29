@@ -28,6 +28,7 @@ mod agent_terminal_failure;
 mod authority_request;
 mod authority_store;
 mod control_signer;
+pub mod federation_node;
 mod media_control;
 mod media_create;
 mod media_delete;

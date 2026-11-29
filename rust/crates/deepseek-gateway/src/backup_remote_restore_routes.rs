@@ -568,7 +568,7 @@ fn object_set_member_descriptor(
     }))
 }
 
-pub(crate) fn create_restore_from_target(
+pub fn create_restore_from_target(
     root: &Path,
     target_id: &str,
     backup_id: &str,

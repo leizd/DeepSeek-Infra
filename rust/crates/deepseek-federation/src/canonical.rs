@@ -27,7 +27,7 @@ const SECRET_VALUE_MARKERS: &[&str] = &[
     "begin openssh private key",
 ];
 
-pub(crate) fn canonical_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, AttestationError> {
+pub fn canonical_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, AttestationError> {
     let mut normalized = serde_json::to_value(value).map_err(|_| {
         AttestationError::new("FEDERATION_REPLICA_ATTESTATION_CANONICAL_PAYLOAD_INVALID")
     })?;
@@ -37,32 +37,32 @@ pub(crate) fn canonical_bytes<T: Serialize>(value: &T) -> Result<Vec<u8>, Attest
     })
 }
 
-pub(crate) fn sha256_hex(value: &[u8]) -> String {
+pub fn sha256_hex(value: &[u8]) -> String {
     hex::encode(Sha256::digest(value))
 }
 
-pub(crate) fn typed_sha256(value: &[u8]) -> String {
+pub fn typed_sha256(value: &[u8]) -> String {
     format!("sha256:{}", sha256_hex(value))
 }
 
-pub(crate) fn is_plain_sha256(value: &str) -> bool {
+pub fn is_plain_sha256(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-pub(crate) fn is_typed_sha256(value: &str) -> bool {
+pub fn is_typed_sha256(value: &str) -> bool {
     value.strip_prefix("sha256:").is_some_and(is_plain_sha256)
 }
 
-pub(crate) fn is_failure_domain(value: &str) -> bool {
+pub fn is_failure_domain(value: &str) -> bool {
     value
         .strip_prefix("federation-peer-domain:sha256:")
         .is_some_and(is_plain_sha256)
 }
 
-pub(crate) fn validate_fleet_id(value: &str) -> bool {
+pub fn validate_fleet_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 128
@@ -72,7 +72,7 @@ pub(crate) fn validate_fleet_id(value: &str) -> bool {
         })
 }
 
-pub(crate) fn validate_control_id(value: &str) -> bool {
+pub fn validate_control_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     !bytes.is_empty()
         && bytes.len() <= 128
@@ -83,7 +83,7 @@ pub(crate) fn validate_control_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
 }
 
-pub(crate) fn parse_timestamp(value: &str) -> Option<i64> {
+pub fn parse_timestamp(value: &str) -> Option<i64> {
     let bytes = value.as_bytes();
     if bytes.len() != 20
         || bytes[4] != b'-'
@@ -139,7 +139,7 @@ pub(crate) fn positive_u64_field(value: &Map<String, Value>, name: &str) -> Opti
     value.get(name)?.as_u64().filter(|number| *number > 0)
 }
 
-pub(crate) fn assert_secret_free<T: Serialize>(value: &T) -> Result<(), AttestationError> {
+pub fn assert_secret_free<T: Serialize>(value: &T) -> Result<(), AttestationError> {
     let normalized = serde_json::to_value(value)
         .map_err(|_| AttestationError::new("FEDERATION_DOCUMENT_CONTAINS_SECRET"))?;
     if contains_secret(&normalized) {

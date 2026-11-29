@@ -55,6 +55,9 @@ COPY --from=builder \
 COPY --from=builder \
     /app/rust/target/release/deepseek-control-signer-init \
     /usr/local/bin/deepseek-control-signer-init
+COPY --from=builder \
+    /app/rust/target/release/deepseek-federation-node \
+    /usr/local/bin/deepseek-federation-node
 
 ENV DEEPSEEK_WORKER_LISTEN=127.0.0.1:50052
 

@@ -2486,7 +2486,7 @@ pub(crate) fn remote_session_path(root: &Path, restore_id: &str) -> Result<PathB
         .join("remote-fetch.json"))
 }
 
-pub(crate) fn read_remote_restore_session(
+pub fn read_remote_restore_session(
     root: &Path,
     restore_id: &str,
 ) -> Result<Option<Map<String, Value>>, AppError> {
@@ -2735,7 +2735,7 @@ fn write_atomic_remote_session_unlocked(
     Ok(())
 }
 
-pub(crate) fn release_session_holds(root: &Path, session: &Map<String, Value>) {
+pub fn release_session_holds(root: &Path, session: &Map<String, Value>) {
     let restore_id = session
         .get("restoreId")
         .and_then(Value::as_str)

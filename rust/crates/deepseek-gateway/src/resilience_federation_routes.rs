@@ -169,6 +169,90 @@ fn build_snapshot(fleet_id: &str) -> Result<Value, AppError> {
     Ok(Value::Object(object))
 }
 
+pub fn build_federation_snapshot(
+    fleet_id: &str,
+    wire_compatibility: Option<&[String]>,
+    available_failure_domains: &[String],
+    forecast_headroom: Option<i64>,
+    cost_class: &str,
+    readiness: &str,
+    generated_at: Option<&str>,
+) -> Result<Value, String> {
+    let fleet = fleet_id.trim();
+    if fleet.is_empty() {
+        return Err("RESILIENCE_FEDERATION_FLEET_ID_INVALID".to_string());
+    }
+    let mut wires: Vec<String> = match wire_compatibility {
+        Some(explicit) => explicit.iter().map(|s| s.trim().to_string()).collect(),
+        None => ROUTE_WIRES.iter().map(|s| (*s).to_string()).collect(),
+    };
+    wires.sort();
+    wires.dedup();
+    if wires.is_empty() || wires.iter().any(|w| w.is_empty()) {
+        return Err("RESILIENCE_FEDERATION_WIRE_VERSION_INVALID".to_string());
+    }
+    let unknown: Vec<String> = wires
+        .iter()
+        .filter(|item| !SUPPORTED_WIRES.contains(&item.as_str()))
+        .cloned()
+        .collect();
+    let mut missing: Vec<String> = REQUIRED_WIRES
+        .iter()
+        .filter(|item| !wires.iter().any(|w| w == *item))
+        .map(|s| (*s).to_string())
+        .collect();
+    missing.sort();
+
+    let domains: Vec<String> = available_failure_domains
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+    let ts = generated_at
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| utc_isoformat_seconds(seconds));
+
+    let mut payload = Map::new();
+    payload.insert("snapshotSchema".to_string(), json!(SNAPSHOT_SCHEMA));
+    payload.insert("fleetId".to_string(), json!(fleet));
+    payload.insert("wireCompatibility".to_string(), json!(wires));
+    payload.insert("availableFailureDomains".to_string(), json!(domains));
+    payload.insert(
+        "forecastHeadroom".to_string(),
+        forecast_headroom.map(Value::from).unwrap_or(Value::Null),
+    );
+    payload.insert("costClass".to_string(), json!(cost_class.trim()));
+    payload.insert("readiness".to_string(), json!(readiness.trim()));
+    payload.insert(
+        "status".to_string(),
+        json!(if unknown.is_empty() && missing.is_empty() {
+            "OK"
+        } else {
+            "INCOMPATIBLE"
+        }),
+    );
+    payload.insert("incompatibleWireVersions".to_string(), json!(unknown));
+    payload.insert("missingRequiredWireVersions".to_string(), json!(missing));
+    payload.insert("generatedAt".to_string(), json!(ts));
+    let value = Value::Object(payload);
+    if contains_forbidden(&value) {
+        return Err("RESILIENCE_FEDERATION_SECRET_DETECTED".to_string());
+    }
+    let digest = snapshot_digest(&value);
+    let mut object = match value {
+        Value::Object(object) => object,
+        _ => return Err("RESILIENCE_FEDERATION_SNAPSHOT_INVALID".to_string()),
+    };
+    object.insert("snapshotDigest".to_string(), json!(digest));
+    Ok(Value::Object(object))
+}
+
 fn snapshot_digest(snapshot: &Value) -> String {
     let mut fields = Map::new();
     if let Some(object) = snapshot.as_object() {

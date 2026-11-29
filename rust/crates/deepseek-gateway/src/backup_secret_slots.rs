@@ -66,11 +66,7 @@ pub(crate) fn put_secret(session_id: &str, kind: &str, secret: &str) -> Result<V
     put_secret_bytes(session_id, kind, secret.as_bytes())
 }
 
-pub(crate) fn put_secret_bytes(
-    session_id: &str,
-    kind: &str,
-    encoded: &[u8],
-) -> Result<Value, AppError> {
+pub fn put_secret_bytes(session_id: &str, kind: &str, encoded: &[u8]) -> Result<Value, AppError> {
     if kind != "passphrase" && kind != "age-identity" {
         return Err(AppError::invalid_payload("Unsupported backup secret kind"));
     }
@@ -160,7 +156,7 @@ pub(crate) fn record_unlock_failure(session_id: &str) {
         .insert(session_id.to_string(), (count + 1, now + ttl));
 }
 
-pub(crate) fn clear_secret(session_id: &str) {
+pub fn clear_secret(session_id: &str) {
     let mut guard = REGISTRY
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());

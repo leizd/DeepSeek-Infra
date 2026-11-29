@@ -50,6 +50,7 @@ RUN apt-get update \
 
 COPY --from=rust-builder /app/rust/target/release/deepseek-gateway /usr/local/bin/deepseek-gateway
 COPY --from=rust-builder /app/rust/target/release/deepseek-worker /usr/local/bin/deepseek-worker
+COPY --from=rust-builder /app/rust/target/release/deepseek-federation-node /usr/local/bin/deepseek-federation-node
 COPY --from=go-builder /out/deepseekd /usr/local/bin/deepseekd
 COPY --from=go-builder /out/deepseek-launch /usr/local/bin/deepseek-launch
 COPY packaging/native/entrypoint.sh /usr/local/bin/deepseek-infra-entrypoint
