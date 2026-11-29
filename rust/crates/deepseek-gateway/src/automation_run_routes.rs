@@ -20,8 +20,9 @@
 //! the automation is loaded. A missing automation is 404 and does not create
 //! history. An existing automation is refused with 409 while Python still owns
 //! the store, before any history, action, or memory write. `save_item` persists
-//! `.projects/{id}/saved-items.json` and, on success, a memory summary. There is
-//! no Rust trace store, so `traceId` stays empty. Other action types are refused
+//! `.projects/{id}/saved-items.json` and, on success, a memory summary while
+//! recording native trace runs in `.traces/traces.sqlite3` when
+//! `TRACE_ENABLED` is enabled under `python_disabled`. Other action types are refused
 //! by the same policy rules, and a type this gateway does not execute yet is
 //! recorded as a failed run rather than a fake success or a 501.
 
@@ -1422,7 +1423,7 @@ fn execute_allowed(
                     "skipped"
                 };
                 let finished_ms = timestamp_ms(now, elapsed_millis(started));
-                record_automation_trace(AutomationTraceInput {
+                let trace_id = record_automation_trace(AutomationTraceInput {
                     automation,
                     run_id: &run_id,
                     trigger,
@@ -1440,6 +1441,7 @@ fn execute_allowed(
                 return record_with_memory(
                     automation,
                     &run_record(RunRecordInput {
+                        trace_id: &trace_id,
                         run_id: &run_id,
                         automation,
                         status,
@@ -1483,7 +1485,7 @@ fn execute_allowed(
         }
     }
     let finished_ms = timestamp_ms(now, elapsed_millis(started));
-    record_automation_trace(AutomationTraceInput {
+    let trace_id = record_automation_trace(AutomationTraceInput {
         automation,
         run_id: &run_id,
         trigger,
@@ -1497,6 +1499,7 @@ fn execute_allowed(
     record_with_memory(
         automation,
         &run_record(RunRecordInput {
+            trace_id: &trace_id,
             run_id: &run_id,
             automation,
             status: "failed",
@@ -1535,7 +1538,7 @@ struct AutomationTraceInput<'a> {
     error: &'a str,
 }
 
-fn record_automation_trace(input: AutomationTraceInput<'_>) {
+fn record_automation_trace(input: AutomationTraceInput<'_>) -> String {
     let AutomationTraceInput {
         automation,
         run_id,
@@ -1547,7 +1550,7 @@ fn record_automation_trace(input: AutomationTraceInput<'_>) {
         outputs,
         error,
     } = input;
-    let _ = crate::trace_writer::record_complete_trace(
+    crate::trace_writer::record_complete_trace(
         &crate::data_routes::workspace_root(),
         crate::trace_writer::TraceRecordInput {
             kind: "automation",
@@ -1570,7 +1573,8 @@ fn record_automation_trace(input: AutomationTraceInput<'_>) {
             output: outputs,
             error,
         },
-    );
+    )
+    .unwrap_or_default()
 }
 
 fn elapsed_millis(started: Instant) -> i64 {
@@ -1612,6 +1616,7 @@ fn runtime_evidence(
 }
 
 struct RunRecordInput<'a> {
+    trace_id: &'a str,
     run_id: &'a str,
     automation: &'a Value,
     status: &'a str,
@@ -1628,6 +1633,7 @@ struct RunRecordInput<'a> {
 
 fn run_record(input: RunRecordInput<'_>) -> Value {
     let RunRecordInput {
+        trace_id,
         run_id,
         automation,
         status,
@@ -1653,7 +1659,7 @@ fn run_record(input: RunRecordInput<'_>) -> Value {
         "finishedAt": timestamp_ms_to_iso(Some(&Value::from(finished_ms))),
         "trigger": trigger,
         "outputs": outputs,
-        "traceId": "",
+        "traceId": trace_id,
         "attempts": attempts,
         "error": error,
         "skippedReason": skipped_reason,
@@ -1662,8 +1668,8 @@ fn run_record(input: RunRecordInput<'_>) -> Value {
     })
 }
 
-/// No Rust trace store is wired. `traceId` stays empty; the oracle comparison
-/// strips it. Terminal skips still append a history row.
+/// Terminal skips record a trace when native `.traces/` ownership is active and
+/// append a history row.
 fn record_terminal(
     automation: &Value,
     trigger: &Value,
@@ -1675,9 +1681,21 @@ fn record_terminal(
 ) -> Result<Value, AppError> {
     let current_ms = timestamp_ms(now, 0);
     let run_id = new_id("auto_run", &SystemEntropy)?;
+    let trace_id = record_automation_trace(AutomationTraceInput {
+        automation,
+        run_id: &run_id,
+        trigger,
+        status,
+        started_ms: current_ms,
+        finished_ms: current_ms,
+        event: None,
+        outputs: &empty_outputs(),
+        error: skipped_reason,
+    });
     record_with_memory(
         automation,
         &run_record(RunRecordInput {
+            trace_id: &trace_id,
             run_id: &run_id,
             automation,
             status,

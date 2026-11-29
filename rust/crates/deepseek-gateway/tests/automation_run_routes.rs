@@ -1018,7 +1018,8 @@ async fn post_run_once_persists_save_item_and_matches_python() {
     assert_eq!(exact["run"]["status"], "success");
     assert_eq!(exact["run"]["skippedReason"], "");
     assert_eq!(exact["run"]["error"], "");
-    assert_eq!(exact["run"]["traceId"], "");
+    let exact_trace_id = exact["run"]["traceId"].as_str().unwrap().to_string();
+    assert!(exact_trace_id.starts_with("trace_"), "{exact_trace_id}");
     assert_eq!(exact["run"]["logs"], json!(["saveItem"]));
     assert_eq!(
         exact["run"]["startedAtMs"],
@@ -1108,7 +1109,9 @@ async fn post_run_once_persists_save_item_and_matches_python() {
     assert_eq!(manual["run"]["status"], "success");
     assert_eq!(manual["run"]["trigger"], json!({"type": "manual"}));
     assert_eq!(manual["run"]["logs"], json!(["saveItem"]));
-    assert_eq!(manual["run"]["traceId"], "");
+    let manual_trace_id = manual["run"]["traceId"].as_str().unwrap().to_string();
+    assert!(manual_trace_id.starts_with("trace_"), "{manual_trace_id}");
+    assert_ne!(manual_trace_id, exact_trace_id);
     let run_id = manual["run"]["runId"].as_str().unwrap();
     assert!(run_id.starts_with("auto_run_"), "{run_id}");
     assert_eq!(run_id.len(), "auto_run_".len() + 16);
@@ -1134,7 +1137,33 @@ async fn post_run_once_persists_save_item_and_matches_python() {
     assert_eq!(memory_source_run_id(fixture.root.path()), run_id);
     assert_eq!(memory_sentence_count(copy.path()), 1);
     assert_eq!(std::fs::read(fixture.store_path()).unwrap(), registry_bytes);
-    assert!(!fixture.root.path().join(".traces").exists());
+    assert!(fixture.root.path().join(".traces/traces.sqlite3").is_file());
+    for trace_id in [
+        not_due["run"]["traceId"].as_str().unwrap(),
+        disabled["run"]["traceId"].as_str().unwrap(),
+        missing_project["run"]["traceId"].as_str().unwrap(),
+    ] {
+        assert!(trace_id.starts_with("trace_"), "{trace_id}");
+    }
+    let (traces_status, traces_body) = fixture
+        .request("GET", "/api/traces?kind=automation", true)
+        .await;
+    assert_eq!(traces_status, StatusCode::OK, "{traces_body}");
+    let listed_traces = traces_body["traces"].as_array().unwrap();
+    for expected_trace_id in [
+        exact_trace_id.as_str(),
+        not_due["run"]["traceId"].as_str().unwrap(),
+        disabled["run"]["traceId"].as_str().unwrap(),
+        missing_project["run"]["traceId"].as_str().unwrap(),
+        manual_trace_id.as_str(),
+    ] {
+        assert!(
+            listed_traces
+                .iter()
+                .any(|item| item["traceId"].as_str() == Some(expected_trace_id)),
+            "missing trace {expected_trace_id} in {traces_body}"
+        );
+    }
 
     let rust_runs = [&exact, &not_due, &disabled, &missing_project, &manual];
     for (index, (rust_body, oracle_body)) in rust_runs.iter().zip(expected.iter()).enumerate() {
@@ -1331,4 +1360,5 @@ async fn post_run_refuses_illegal_requests_without_rewriting_the_store() {
         project_bytes
     );
     assert!(!fixture.root.path().join(".memory").exists());
+    assert!(!fixture.root.path().join(".traces").exists());
 }
