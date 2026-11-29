@@ -748,7 +748,7 @@ async fn http_operator_guards_and_component_checks_fail_closed() {
     )
     .unwrap();
     assert_eq!(body["code"], "FEDERATION_OPERATOR_AUTH_REQUIRED");
-    assert!(MAX_FEDERATION_COMPONENT_BYTES == 512 * 1024 * 1024);
+    const _: () = assert!(MAX_FEDERATION_COMPONENT_BYTES == 512 * 1024 * 1024);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

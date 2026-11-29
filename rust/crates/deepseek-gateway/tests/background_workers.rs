@@ -8,12 +8,12 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use backup_crypto::age::x25519;
 use deepseek_gateway::background_workers::{
     backup_worker_tick, reconcile_durable_recovery_leases, recover_scheduler_orphans,
     run_automation_scheduler_tick, run_cache_cleanup_once, set_recovery_keeper_running,
 };
 use deepseek_gateway::create_production_app;
+use deepseek_policy::backup_unlock::ephemeral_identity;
 use deepseek_policy::python_json::dumps_compact;
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -335,8 +335,7 @@ fn backup_worker_tick_claims_and_executes_due_scheduled_policy_and_automation() 
     let _lock = EnvLock::acquire();
     let root = tempfile::tempdir().unwrap();
     let target_root = tempfile::tempdir().unwrap();
-    let identity = x25519::Identity::generate();
-    let recipient = identity.to_public().to_string();
+    let (_, recipient) = ephemeral_identity();
 
     fs::create_dir_all(root.path().join(".backup-targets")).unwrap();
     fs::create_dir_all(root.path().join(".backup-policies")).unwrap();
