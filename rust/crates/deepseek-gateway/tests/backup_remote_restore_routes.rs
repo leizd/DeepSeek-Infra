@@ -553,3 +553,30 @@ async fn object_set_from_target_preview_fetch_preflight_materialize_e2e() {
             .exists()
     );
 }
+
+#[tokio::test]
+async fn from_target_accepts_policy_backup_ids_and_rejects_traversal() {
+    let fixture = Fixture::new("python_disabled");
+    for safe_missing in ["bk_none", "bk_pol_0123456789ab", "backup_synth_abcd1234"] {
+        let (st, body) = fixture
+            .call(
+                "POST",
+                "/api/workspace/restores/from-target",
+                Some(json!({"targetId": "managed-local", "backupId": safe_missing})),
+            )
+            .await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "{safe_missing} -> {body}");
+    }
+    for unsafe_id in ["", "../escape", "bad/id", ".hidden"] {
+        let (st, body) = fixture
+            .call(
+                "POST",
+                "/api/workspace/restores/from-target",
+                Some(json!({"targetId": "managed-local", "backupId": unsafe_id})),
+            )
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{unsafe_id} -> {body}");
+        assert_eq!(body["code"], "invalid_payload");
+        assert_eq!(body["error"], "Invalid backup id");
+    }
+}

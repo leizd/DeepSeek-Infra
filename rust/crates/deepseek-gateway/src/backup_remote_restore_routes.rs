@@ -49,9 +49,7 @@ use crate::backup_capacity_routes::{filesystem_disk_usage, now_utc_iso};
 use crate::backup_catalog_routes::utc_iso_from_unix;
 use crate::backup_dr_audit_routes::{commit_marker_valid, resolve_target_store, sha256_hex};
 use crate::backup_dr_slo_routes::now_unix_secs;
-use crate::backup_restore_read_routes::{
-    get_restore, read_json_object, validate_backup_id, validate_restore_id,
-};
+use crate::backup_restore_read_routes::{get_restore, read_json_object, validate_restore_id};
 use crate::backup_restore_tx_routes::{
     advance_federated_phase, converge_job_control, prepare_restore, read_remote_restore_session,
     release_session_holds, remote_session_path, write_atomic_remote_session,
@@ -317,8 +315,22 @@ fn validate_object_digest(digest: &str) -> Result<String, AppError> {
     Ok(object_rel_key(digest))
 }
 
+fn validate_remote_backup_id(backup_id: &str) -> Result<(), AppError> {
+    if backup_id.is_empty()
+        || backup_id.len() > 128
+        || backup_id.starts_with('.')
+        || backup_id.contains("..")
+        || !backup_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    {
+        return Err(AppError::invalid_payload("Invalid backup id"));
+    }
+    Ok(())
+}
+
 fn validate_receipt_rel_key(backup_id: &str) -> Result<String, AppError> {
-    validate_backup_id(backup_id)?;
+    validate_remote_backup_id(backup_id)?;
     Ok(receipt_rel_key(backup_id))
 }
 
@@ -638,7 +650,7 @@ pub fn create_restore_from_target(
     if target_id.is_empty() {
         return Err(AppError::invalid_payload("targetId is required"));
     }
-    validate_backup_id(backup_id)?;
+    validate_remote_backup_id(backup_id)?;
     let target_store = resolve_target_store(target_id)?;
     let catalog = catalog_state_store(&target_store)?;
     let receipt_map: Map<String, Value> = match catalog.get(backup_id).and_then(Value::as_object) {
