@@ -831,7 +831,7 @@ impl FederatedReplicaReceiver {
         if components.is_empty()
             || components
                 .iter()
-                .any(|c| !c.get("receivedAt").is_some_and(|v| !v.is_null()))
+                .any(|c| c.get("receivedAt").is_none_or(|v| v.is_null()))
         {
             return Err(FederationNodeError::new(
                 "FEDERATION_REPLICA_OBJECT_SET_INCOMPLETE",
@@ -1516,11 +1516,25 @@ fn verify_staged_file(path: &Path, expected_size: u64, expected_digest: &str) ->
     encode_hex(&hasher.finalize()) == expected_digest
 }
 
+type ReplicaDeclarationRow = (String, String, String, String, String, Option<String>, i64);
+type ReplicaComponentRow = (
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+
 fn read_declaration_row(
     conn: &Connection,
     transfer_id: &str,
 ) -> Result<Option<Value>, FederationNodeError> {
-    let row: Option<(String, String, String, String, String, Option<String>, i64)> = conn
+    let row: Option<ReplicaDeclarationRow> = conn
         .query_row(
             "SELECT declaration_digest, declaration_json, state, created_at, updated_at, verified_at, revision
              FROM federated_replica_declarations WHERE transfer_id = ?1",
@@ -1563,18 +1577,7 @@ fn read_component_row(
     transfer_id: &str,
     digest: &str,
 ) -> Result<Option<Value>, FederationNodeError> {
-    let row: Option<(
-        String,
-        String,
-        i64,
-        i64,
-        i64,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        i64,
-    )> = conn
+    let row: Option<ReplicaComponentRow> = conn
         .query_row(
             "SELECT transfer_id, ciphertext_digest, ciphertext_size, is_control, ordinal,
                     grant_id, write_id, object_key, received_at, revision
@@ -1644,18 +1647,7 @@ fn read_components(
 }
 
 fn component_to_json(
-    (tid, cdig, csize, is_ctrl, ord, gid, wid, okey, rec_at, rev): (
-        String,
-        String,
-        i64,
-        i64,
-        i64,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        i64,
-    ),
+    (tid, cdig, csize, is_ctrl, ord, gid, wid, okey, rec_at, rev): ReplicaComponentRow,
 ) -> Value {
     json!({
         "schema": REPLICA_COMPONENT_SCHEMA,

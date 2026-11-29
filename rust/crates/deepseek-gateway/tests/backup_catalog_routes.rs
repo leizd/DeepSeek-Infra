@@ -601,8 +601,7 @@ print(json.dumps(record))
 "#;
     let child = spawn_oracle(&root, script);
     let output = write_and_wait(child, "{}");
-    let record: Value =
-        serde_json::from_str(output.trim()).expect("the control store was not seeded");
+    let record: Value = serde_json::from_slice(&output).expect("the control store was not seeded");
 
     let control_dir = root.join(".backup-control");
     let control_file = control_dir.join("control.sqlite3");

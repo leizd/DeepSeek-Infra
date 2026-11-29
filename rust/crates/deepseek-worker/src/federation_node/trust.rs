@@ -1437,7 +1437,7 @@ impl PeerTrustRegistry {
             readiness,
             Some(&now_iso),
         )
-        .map_err(|code| FederationNodeError::new(code))?;
+        .map_err(FederationNodeError::new)?;
         let digest = snapshot
             .get("snapshotDigest")
             .and_then(Value::as_str)
@@ -2017,17 +2017,7 @@ impl PeerTrustRegistry {
         nonce_digest_str: &str,
     ) -> Result<Option<Value>, FederationNodeError> {
         let conn = self.connect()?;
-        let row: Option<(
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-            String,
-            i64,
-        )> = conn
+        let row: Option<ChallengeRow> = conn
             .query_row(
                 "SELECT peer_fleet_id, source_fleet_id, destination_fleet_id, session_purpose,
                         challenge_digest, state, issued_at, expires_at, revision
@@ -2524,29 +2514,89 @@ fn validate_write_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
+type ChallengeRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+);
+type PeerRecordRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+    String,
+);
+type SignerRecordRow = (
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+);
+type IngressGrantRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    i64,
+);
+type ReplicaAttestationRow = (String, String, i64, String, String, String, String, i64);
+type DrAttestationRow = (
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    i64,
+);
+
 fn read_peer_record(
     conn: &Connection,
     peer_fleet_id: &str,
 ) -> Result<Option<Value>, FederationNodeError> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        i64,
-        String,
-    )> = conn
+    let row: Option<PeerRecordRow> = conn
         .query_row(
             "SELECT peer_fleet_id, root_key_id, root_fingerprint,
                     identity_digest, identity_json, metadata_digest, metadata_json,
@@ -2656,19 +2706,7 @@ fn read_signer_record(
     peer_fleet_id: &str,
     signer_key_id: &str,
 ) -> Result<Option<Value>, FederationNodeError> {
-    let row: Option<(
-        String,
-        String,
-        i64,
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        i64,
-    )> = conn
+    let row: Option<SignerRecordRow> = conn
         .query_row(
             "SELECT peer_fleet_id, signer_key_id, certificate_sequence, certificate_digest,
                     certificate_json, accepted_by, accepted_at, revoked_at, revoked_by,
@@ -2778,28 +2816,7 @@ fn read_ingress_grant(
                 bytes_reserved, issued_at, expires_at, created_at, revision
          FROM federation_ingress_grants WHERE {column} = ?1"
     );
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        i64,
-        String,
-        String,
-        String,
-        String,
-        i64,
-        String,
-        String,
-        String,
-        i64,
-    )> = conn
+    let row: Option<IngressGrantRow> = conn
         .query_row(&sql, params![value], |r| {
             Ok((
                 r.get(0)?,
@@ -2920,7 +2937,7 @@ fn read_replica_attestation(
     peer: &str,
     tid: &str,
 ) -> Result<Option<Value>, FederationNodeError> {
-    let row: Option<(String, String, i64, String, String, String, String, i64)> = conn
+    let row: Option<ReplicaAttestationRow> = conn
         .query_row(
             "SELECT peer_fleet_id, transfer_id, sequence, signer_key_id,
                     attestation_digest, attestation_json, accepted_at, revision
@@ -2976,17 +2993,7 @@ fn read_dr_attestation(
     peer: &str,
     restore_id: &str,
 ) -> Result<Option<Value>, FederationNodeError> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        i64,
-        String,
-        String,
-        String,
-        String,
-        i64,
-    )> = conn
+    let row: Option<DrAttestationRow> = conn
         .query_row(
             "SELECT peer_fleet_id, restore_id, transfer_id, sequence, signer_key_id,
                     attestation_digest, attestation_json, accepted_at, revision

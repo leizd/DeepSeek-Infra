@@ -155,9 +155,55 @@ const CREATE_COPY_LOOKUP_INDEX_SQL: &str = "
 CREATE INDEX IF NOT EXISTS idx_federated_copies_object
 ON federated_copies(policy_id, backup_id, object_set_digest, destination_fleet_id)";
 
+type VaultEntries = Arc<Mutex<HashMap<(String, String), Zeroizing<Vec<u8>>>>>;
+type CustodyExistingRow = (String, Option<String>, Option<String>, Option<String>, i64);
+type CustodyColdRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+type CustodyRecordRow = (
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    String,
+    i64,
+);
+type CopyRecordRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    i64,
+);
+
 #[derive(Debug, Clone, Default)]
 pub struct RecoveryIdentityVault {
-    entries: Arc<Mutex<HashMap<(String, String), Zeroizing<Vec<u8>>>>>,
+    entries: VaultEntries,
 }
 
 impl RecoveryIdentityVault {
@@ -362,7 +408,7 @@ impl FederationCustodyCapabilityRegistry {
             .map_err(|e| {
                 FederationNodeError::with_message("FEDERATION_CUSTODY_DB_ERROR", e.to_string())
             })?;
-        let existing: Option<(String, Option<String>, Option<String>, Option<String>, i64)> = tx
+        let existing: Option<CustodyExistingRow> = tx
             .query_row(
                 "SELECT mode, credential_provider, credential_ref, age_recipient, revision
                  FROM federation_custody_capabilities WHERE peer_fleet_id = ?1",
@@ -474,7 +520,7 @@ impl FederationCustodyCapabilityRegistry {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let conn = self.connect()?;
-        let row: Option<(String, String, Option<String>, Option<String>, Option<String>)> = conn
+        let row: Option<CustodyColdRow> = conn
             .query_row(
                 "SELECT peer_root_fingerprint, mode, credential_provider, credential_ref, age_recipient
                  FROM federation_custody_capabilities WHERE peer_fleet_id = ?1",
@@ -1488,19 +1534,7 @@ fn read_custody_record(
     conn: &Connection,
     peer_fleet_id: &str,
 ) -> Result<Option<Value>, FederationNodeError> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        String,
-        String,
-        String,
-        i64,
-    )> = conn
+    let row: Option<CustodyRecordRow> = conn
         .query_row(
             "SELECT peer_fleet_id, peer_root_fingerprint, mode,
                     credential_provider, credential_ref, age_recipient, age_recipient_digest,
@@ -1551,29 +1585,7 @@ fn read_copy_record(
     conn: &Connection,
     transfer_id: &str,
 ) -> Result<Option<Value>, FederationNodeError> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        i64,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        i64,
-        String,
-        i64,
-    )> = conn
+    let row: Option<CopyRecordRow> = conn
         .query_row(
             "SELECT transfer_id, source_fleet_id, destination_fleet_id,
                     policy_id, backup_id, object_set_digest,

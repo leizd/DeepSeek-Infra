@@ -777,27 +777,29 @@ fn typed_sha256_bytes(bytes: &[u8]) -> String {
     super::typed_sha256_str(bytes)
 }
 
+type TransferJournalRow = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+);
+
 fn read_transfer_row(
     conn: &Connection,
     transfer_id: &str,
 ) -> Result<Option<Value>, FederationNodeError> {
-    let row: Option<(
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-        i64,
-    )> = conn
+    let row: Option<TransferJournalRow> = conn
         .query_row(
             "SELECT transfer_id, identity_digest, local_fleet_id, role,
                     source_fleet_id, destination_fleet_id, policy_id, backup_id,

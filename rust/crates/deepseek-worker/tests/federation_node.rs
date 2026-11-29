@@ -462,7 +462,7 @@ fn write_target_record(root: &Path, target_id: &str, prefix: &str, s3_endpoint: 
 fn build_node_files(
     dir: &Path,
     fleet_id: &str,
-    peer_fleet_id: &str,
+    _peer_fleet_id: &str,
     identity: &Value,
     signer_bundle: &Value,
     peer_identity: &Value,

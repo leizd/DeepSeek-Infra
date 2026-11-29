@@ -127,8 +127,8 @@ pub fn domain_http_status(code: &str) -> u16 {
 }
 
 pub fn app_error_to_domain(err: &AppError, fallback_code: &str) -> FederationNodeError {
-    if is_upper_domain_code(&err.code) {
-        FederationNodeError::with_message(err.code.clone(), err.message.clone())
+    if is_upper_domain_code(err.code) {
+        FederationNodeError::with_message(err.code, err.message.clone())
     } else {
         FederationNodeError::with_message(fallback_code, err.message.clone())
     }
