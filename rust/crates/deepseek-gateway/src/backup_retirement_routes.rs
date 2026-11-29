@@ -734,11 +734,17 @@ fn has_active_copy_dependency_native(
     false
 }
 
+struct FormalRetirementMetadata {
+    receipt_bytes: Vec<u8>,
+    receipt: Map<String, Value>,
+    commit: Map<String, Value>,
+}
+
 fn read_formal_metadata_for_retirement(
     store: &TargetStore,
     policy_id: &str,
     backup_id: &str,
-) -> Result<(Vec<u8>, Map<String, Value>, Map<String, Value>), AppError> {
+) -> Result<FormalRetirementMetadata, AppError> {
     let receipt_bytes = store
         .get_bytes(&format!("receipts/{backup_id}.json"), 0, None)?
         .ok_or_else(|| AppError::invalid_payload("retirement-formal-receipt-missing-or-invalid"))?;
@@ -822,7 +828,11 @@ fn read_formal_metadata_for_retirement(
             ));
         }
     }
-    Ok((receipt_bytes, receipt, commit))
+    Ok(FormalRetirementMetadata {
+        receipt_bytes,
+        receipt,
+        commit,
+    })
 }
 
 fn collect_receipt_payload_keys(receipt: &Map<String, Value>) -> BTreeSet<String> {
@@ -920,12 +930,10 @@ fn collect_retained_keys_across_target(
         if !pid.is_empty() && !bid.is_empty() {
             let marker_key = format!("retirements/{pid}/{bid}.json");
             if let Ok(Some(Value::Object(marker_obj))) = store.read_json(&marker_key) {
-                if let Ok((_, _, other_commit)) =
-                    read_formal_metadata_for_retirement(store, pid, &bid)
-                {
+                if let Ok(other_meta) = read_formal_metadata_for_retirement(store, pid, &bid) {
                     if marker_obj.get("targetId").map(value_str).as_deref()
                         == Some(store.target_id())
-                        && retirement_marker_valid(&marker_obj, &receipt_bytes, &other_commit)
+                        && retirement_marker_valid(&marker_obj, &receipt_bytes, &other_meta.commit)
                     {
                         continue;
                     }
@@ -1101,8 +1109,11 @@ pub(crate) fn execute_copy_retirement_job(job_id: &str) -> Result<Value, AppErro
     let mut marker_committed = false;
     let exec_result: Result<(i64, Value), AppError> = (|| {
         let store = open_target_store(&target_id, true)?;
-        let (receipt_bytes, receipt, commit) =
-            read_formal_metadata_for_retirement(&store, &policy_id, &backup_id)?;
+        let FormalRetirementMetadata {
+            receipt_bytes,
+            receipt,
+            commit,
+        } = read_formal_metadata_for_retirement(&store, &policy_id, &backup_id)?;
         let _ = update_job_phase(
             &path,
             job_id,

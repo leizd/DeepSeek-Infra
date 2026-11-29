@@ -39,8 +39,7 @@ use super::trust::{INGRESS_GRANT_STATE_ACTIVE, PeerTrustRegistry};
 use super::{
     FederationNodeError, app_error_to_domain, canonical_digest, canonical_json, encode_hex,
     format_utc_ts, now_utc_iso, open_sqlite, parse_utc_ts, plain_sha256_hex, positive_u64,
-    random_hex_32, require_object, typed_sha256_str, validate_control, validate_plain_digest,
-    validate_typed_digest,
+    random_hex_32, require_object, typed_sha256_str, validate_plain_digest, validate_typed_digest,
 };
 
 pub const REPLICA_DECLARATION_SCHEMA: &str = "federated-replica-object-set-declaration-v1";

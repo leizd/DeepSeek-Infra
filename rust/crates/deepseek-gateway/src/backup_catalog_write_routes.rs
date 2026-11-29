@@ -720,22 +720,21 @@ fn execute_scrub(backup_id: &str) -> Result<Value, AppError> {
         let mut present_bytes: Vec<(String, Vec<u8>, String, u64)> = Vec::new();
         let mut missing_keys = Vec::new();
         for (rel_key, digest, expected_size) in &members {
-            let candidate_key = if is_object_set(&found.record) {
-                rel_key.clone()
-            } else if found.store.stat(rel_key)?.is_some() {
-                rel_key.clone()
-            } else {
-                let fname = found
-                    .record
-                    .get("filename")
-                    .map(value_str)
-                    .unwrap_or_default();
-                if !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') {
-                    format!("backups/{fname}")
-                } else {
+            let candidate_key =
+                if is_object_set(&found.record) || found.store.stat(rel_key)?.is_some() {
                     rel_key.clone()
-                }
-            };
+                } else {
+                    let fname = found
+                        .record
+                        .get("filename")
+                        .map(value_str)
+                        .unwrap_or_default();
+                    if !fname.is_empty() && !fname.contains('/') && !fname.contains('\\') {
+                        format!("backups/{fname}")
+                    } else {
+                        rel_key.clone()
+                    }
+                };
             if let Some(bytes) = found.store.get_bytes(&candidate_key, 0, None)? {
                 present_bytes.push((candidate_key, bytes, digest.clone(), *expected_size));
             } else {

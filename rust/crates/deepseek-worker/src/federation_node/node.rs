@@ -35,8 +35,7 @@ use super::{
     FederationNodeError, NODE_CONFIG_SCHEMA, NODE_EFFECT_SCHEMA, NODE_HEALTH_SCHEMA,
     canonical_digest, canonical_json, decode_base64_strict, encode_base64, format_utc_ts,
     nonce_digest, now_utc_iso, now_utc_ts, open_sqlite, positive_u64, require_object,
-    typed_sha256_str, validate_control, validate_fleet, validate_plain_digest,
-    validate_typed_digest,
+    typed_sha256_str, validate_control, validate_plain_digest, validate_typed_digest,
 };
 
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;

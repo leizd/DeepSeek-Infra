@@ -45,7 +45,7 @@ pub mod backup_catalog_write_routes;
 pub mod backup_commit;
 mod backup_continuity_routes;
 mod backup_dr_audit_routes;
-mod backup_dr_drill_exec_routes;
+pub mod backup_dr_drill_exec_routes;
 mod backup_dr_failover_routes;
 mod backup_dr_plan_routes;
 mod backup_dr_slo_routes;

@@ -808,7 +808,7 @@ pub(crate) fn execute_scheduled_drill_for_policy(
     };
 
     let Some((chosen_target, chosen_backup)) =
-        select_drill_candidate_copy(&policy, &policy_id, &fallback_target)
+        select_drill_candidate_copy(policy, &policy_id, &fallback_target)
     else {
         return Err(AppError::not_found(
             "No policy recovery point found for scheduled drill",
@@ -819,7 +819,7 @@ pub(crate) fn execute_scheduled_drill_for_policy(
     let restore_id = truthy_str(session.get("restoreId"));
     let mut s_data = read_remote_restore_session(root, &restore_id)?
         .ok_or_else(|| AppError::not_found("Remote restore session not found"))?;
-    s_data.insert("policyId".into(), Value::String(policy_id.into()));
+    s_data.insert("policyId".into(), Value::String(policy_id));
     s_data.insert("automatedDrill".into(), json!(true));
     let sp = remote_session_path(root, &restore_id)?;
     write_atomic_remote_session(&sp, &mut s_data, false, false, false)?;
