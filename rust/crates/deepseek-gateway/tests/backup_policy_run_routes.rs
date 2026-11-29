@@ -284,12 +284,18 @@ async fn policy_manual_run_executes_object_set_commit_ledger_and_passes_scrub_an
     let backup_id = outcome["backupId"].as_str().unwrap().to_string();
     assert!(backup_id.starts_with("bk_pol_"));
     let backups_root = fixture.root().join(".backups");
-    assert!(
-        backups_root
-            .join("receipts")
-            .join(format!("{backup_id}.json"))
-            .is_file()
-    );
+    let receipt_path = backups_root
+        .join("receipts")
+        .join(format!("{backup_id}.json"));
+    assert!(receipt_path.is_file());
+    let receipt_doc: Value =
+        serde_json::from_slice(&std::fs::read(&receipt_path).unwrap()).unwrap();
+    let parsed_receipt: deepseek_storage::receipt::ReceiptV4 =
+        serde_json::from_value(receipt_doc.clone()).unwrap();
+    parsed_receipt.validate().unwrap();
+    assert_eq!(receipt_doc["chainDepth"], 0);
+    assert_eq!(receipt_doc["runId"], outcome["runId"]);
+    assert_eq!(receipt_doc["scheduleSlot"], outcome["scheduleSlot"]);
     assert!(
         backups_root
             .join("commits/pol_nightly")
