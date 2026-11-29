@@ -572,7 +572,7 @@ async fn backup_catalog_of_an_unused_workspace_is_empty_and_read_only() {
 }
 
 /// Calling `GET /api/workspace/backup-catalog?targetId=fs-1` on an uninitialized
-/// registered filesystem target fails closed with `409 INVALID_REQUEST`
+/// registered filesystem target fails closed with `409 invalid_request`
 /// (missing target identity marker) without writing `.backup-control`. Once the
 /// identity marker is written, reading the registered target returns `200 OK`
 /// with an empty filesystem catalog, still without modifying `.backup-control`.
@@ -615,7 +615,7 @@ print(json.dumps(record))
         let (status, body, _, _) = fixture.request("GET", uri, true).await;
         assert_eq!(status, StatusCode::CONFLICT, "{uri}");
         let parsed: Value = serde_json::from_slice(&body).expect("json error");
-        assert_eq!(parsed["code"], "INVALID_REQUEST", "{uri}");
+        assert_eq!(parsed["code"], "invalid_request", "{uri}");
     }
 
     assert_eq!(

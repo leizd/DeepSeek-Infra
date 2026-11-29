@@ -349,7 +349,7 @@ async fn preview_is_read_only_and_handles_errors_and_guards() {
         )
         .await;
     assert_eq!(s3_status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(s3_body["code"], "INVALID_REQUEST");
+    assert_eq!(s3_body["code"], "invalid_request");
     assert_ne!(
         s3_body["code"],
         "NATIVE_BACKUP_CATALOG_TARGET_STORE_UNMIGRATED"
