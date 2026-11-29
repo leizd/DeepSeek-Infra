@@ -7,7 +7,10 @@ run the HTTP server internally without opening another window.
 
 from __future__ import annotations
 
+import os
+import subprocess
 import sys
+from pathlib import Path
 
 
 def _without_launcher_flags(args: list[str], *flags: str) -> list[str]:
@@ -16,6 +19,11 @@ def _without_launcher_flags(args: list[str], *flags: str) -> list[str]:
 
 def main() -> None:
     args = sys.argv[1:]
+    native_bin = os.environ.get("DEEPSEEK_NATIVE_LAUNCH_BIN", "").strip()
+    if native_bin and os.environ.get("DEEPSEEK_LEGACY_PYTHON") != "1" and not os.environ.get("PYTEST_CURRENT_TEST"):
+        candidate = Path(native_bin)
+        if candidate.is_file():
+            raise SystemExit(subprocess.call([str(candidate), *args]))
     if "--server" in args:
         from deepseek_infra.app import main as run_server
 
@@ -44,13 +52,9 @@ def main() -> None:
 
     for idx, arg in enumerate(args):
         if arg == "--edge" and idx + 1 < len(args):
-            import os
-
             os.environ["DEEPSEEK_EDGE_URL"] = args[idx + 1]
             break
         if arg.startswith("--edge="):
-            import os
-
             os.environ["DEEPSEEK_EDGE_URL"] = arg.split("=", 1)[1]
             break
 

@@ -126,6 +126,50 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertFalse(any(name.startswith((".git/", ".claude/")) for name in names))
             self.assertNotIn(".launcher-config.json", names)
 
+    def test_native_release_zip_enforces_zero_python(self) -> None:
+        from scripts import build_exe, release
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "repo"
+            root.mkdir()
+            (root / "static" / "ui").mkdir(parents=True)
+            (root / "static" / "ui" / "index.html").write_text("<main/>", encoding="utf-8")
+            (root / "skills" / "demo").mkdir(parents=True)
+            (root / "skills" / "demo" / "SKILL.md").write_text("# Demo\n", encoding="utf-8")
+            (root / "evals" / "golden" / "skills").mkdir(parents=True)
+            (root / "evals" / "golden" / "skills" / "skill_eval_cases.jsonl").write_text("{}\n", encoding="utf-8")
+            (root / "packaging" / "native").mkdir(parents=True)
+            (root / "packaging" / "native" / "entrypoint.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (root / "VERSION").write_text("5.0.0\n", encoding="utf-8")
+            (root / "app.py").write_text("print('legacy')\n", encoding="utf-8")
+            bins = root / "native-bins"
+            bins.mkdir()
+            for stem in build_exe.NATIVE_REQUIRED_BINARIES:
+                (bins / build_exe.executable_name(stem, windows=False)).write_bytes(b"bin")
+
+            out_dir = Path(temp_dir) / "out"
+            archive_path = release.build_native_release_zip(
+                root,
+                out_dir,
+                "5.0.0",
+                binaries_dir=bins,
+                windows=False,
+            )
+            self.assertTrue(archive_path.is_file())
+            with zipfile.ZipFile(archive_path) as archive:
+                names = set(archive.namelist())
+            self.assertIn("bin/deepseek-gateway", names)
+            self.assertIn("bin/deepseek-launch", names)
+            self.assertIn("static/ui/index.html", names)
+            self.assertIn("VERSION", names)
+            self.assertNotIn("app.py", names)
+
+            bad_zip = out_dir / "bad.zip"
+            with zipfile.ZipFile(bad_zip, "w") as archive:
+                archive.writestr("deepseek_infra/app.py", "bad")
+            with self.assertRaisesRegex(RuntimeError, "zero-Python native release check failed"):
+                release.verify_zero_python_archive(bad_zip)
+
 
 if __name__ == "__main__":
     unittest.main()

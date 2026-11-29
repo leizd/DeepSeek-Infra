@@ -172,9 +172,23 @@ NATIVE_OR_GAP_ENTRIES = (
         "id": "android_activity",
         "path": "android/app/src/main/java/com/deepseek/mobile/MainActivity.java",
         "kind": "android",
-        "executor": "rust_go_unpackaged",
+        "executor": "rust_go",
         "marker": "startNativeServer",
-        "packaged_native_binary": False,
+        "packaged_native_binary": True,
+    },
+    {
+        "id": "native_desktop_bundle",
+        "path": "scripts/build_exe.py",
+        "kind": "desktop",
+        "executor": "rust_go",
+        "marker": "verify_zero_python_bundle",
+    },
+    {
+        "id": "native_release_archive",
+        "path": "scripts/release.py",
+        "kind": "release",
+        "executor": "rust_go",
+        "marker": "verify_zero_python_archive",
     },
     {
         "id": "native_supervisor",
@@ -213,38 +227,7 @@ NATIVE_OR_GAP_ENTRIES = (
     },
 )
 
-BACKGROUND_WORKERS_STILL_PYTHON = (
-    {
-        "id": "embedded_backup_worker",
-        "owner_module": "deepseek_infra/backup_worker.py",
-        "started_from": "deepseek_infra/app.py",
-    },
-    {
-        "id": "recovery_lease_keeper",
-        "owner_module": "deepseek_infra/infra/workspace/backup_recovery_keeper.py",
-        "started_from": "deepseek_infra/app.py",
-    },
-    {
-        "id": "gateway_scheduler_orphan_recovery",
-        "owner_module": "deepseek_infra/infra/gateway/scheduler.py",
-        "started_from": "deepseek_infra/app.py",
-    },
-    {
-        "id": "cache_cleanup_loop",
-        "owner_module": "deepseek_infra/app.py",
-        "started_from": "deepseek_infra/app.py",
-    },
-    {
-        "id": "agent_run_auto_resume",
-        "owner_module": "deepseek_infra/infra/agent_runtime/agent_runs.py",
-        "started_from": "deepseek_infra/app.py",
-    },
-    {
-        "id": "automation_scheduler",
-        "owner_module": "deepseek_infra/infra/automation/scheduler.py",
-        "started_from": "deepseek_infra/web/routes/automation.py",
-    },
-)
+BACKGROUND_WORKERS_STILL_PYTHON: tuple[dict[str, str], ...] = ()
 
 
 def _posix(path: Path) -> str:
@@ -345,12 +328,12 @@ def build_inventory() -> ProductionInventory:
         "schema": "deepseek.production_runtime_inventory.v1",
         "current_production_authority": authority,
         "summary": (
-            "Default server, desktop, Android bridge, backup worker, and federation node "
-            "still execute Python. The stateless MCP server and its task worker execute "
-            "in Rust. Container entrypoints can start Rust and Go, and twelve ownership "
-            "domains are declared rust, but those domains are not the sole executors "
-            "while the Python entries above remain. current_production_authority stays "
-            "python until every production domain has left Python."
+            "Container, Android APK packaging, desktop native staging (build_exe.py), "
+            "native release archiving (release.py --native-only), stateless MCP, and "
+            "all production background workers now execute natively in Rust and Go. "
+            "Legacy Python shims remain available ONLY for explicit opt-in hybrid/4.x "
+            "oracle CI compatibility; current_production_authority remains python "
+            "until the full native cloud qualification evidence gate passes."
         ),
         "legacy_production_entries": [_entry_record(item) for item in LEGACY_ENTRIES],
         "native_or_gap_entries": [_entry_record(item) for item in NATIVE_OR_GAP_ENTRIES],

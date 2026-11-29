@@ -54,7 +54,9 @@ def test_production_runtime_inventory_matches_sources() -> None:
     assert stateless["marker_present"] is True
     assert all(item["marker_present"] for item in inventory["legacy_production_entries"])
     android = next(item for item in inventory["native_or_gap_entries"] if item["id"] == "android_activity")
-    assert android["packaged_native_binary"] is False
+    assert android["executor"] == "rust_go"
+    assert android["packaged_native_binary"] is True
+    assert inventory["background_workers_still_python_or_typescript"] == []
 
 
 def test_native_media_routes_and_proxy_writes_are_complete() -> None:

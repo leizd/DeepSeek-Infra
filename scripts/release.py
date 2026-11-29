@@ -255,6 +255,105 @@ def clean_workspace(root: Path) -> list[Path]:
     return removed
 
 
+def _forbidden_native_member_reason(rel_posix: str) -> str | None:
+    lower_rel = rel_posix.lower()
+    name = lower_rel.rsplit("/", 1)[-1]
+    if any(lower_rel.endswith(ext) for ext in (".py", ".pyc", ".pyo", ".pyw", ".pyd", ".whl")):
+        return f"python artifact: {rel_posix}"
+    if lower_rel.startswith(("deepseek_infra/", "tests/", "scripts/", "requirements")):
+        return f"python/dev source path: {rel_posix}"
+    if name.startswith(("python", "libpython", "pypy", "node", "npm")):
+        return f"forbidden runtime executable/library: {rel_posix}"
+    return None
+
+
+def verify_zero_python_archive(archive_path: Path) -> None:
+    """Fail closed if a native release archive contains Python, dev scripts, or Node."""
+    violations: list[str] = []
+    with zipfile.ZipFile(archive_path, "r") as archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            reason = _forbidden_native_member_reason(info.filename)
+            if reason is not None:
+                violations.append(reason)
+    if violations:
+        raise RuntimeError("zero-Python native release check failed: " + "; ".join(violations[:10]))
+
+
+def collect_native_bundle_files(
+    root: Path,
+    binaries_dir: Path | None = None,
+    *,
+    windows: bool | None = None,
+) -> list[tuple[Path, str]]:
+    from scripts.build_exe import (
+        NATIVE_OPTIONAL_HELPERS,
+        NATIVE_REQUIRED_BINARIES,
+        default_native_search_dirs,
+        executable_name,
+        resolve_native_binary,
+    )
+
+    root = root.resolve()
+    search_dirs = ([binaries_dir.resolve()] if binaries_dir is not None else []) + default_native_search_dirs(root)
+    items: list[tuple[Path, str]] = []
+    missing: list[str] = []
+    for stem in NATIVE_REQUIRED_BINARIES:
+        found = resolve_native_binary(stem, search_dirs, windows=windows)
+        if found is None:
+            missing.append(executable_name(stem, windows=windows))
+        else:
+            items.append((found, f"bin/{executable_name(stem, windows=windows)}"))
+    if missing:
+        raise RuntimeError(
+            "Missing native Go/Rust executables for native release zip: " + ", ".join(missing)
+        )
+    for stem in NATIVE_OPTIONAL_HELPERS:
+        found = resolve_native_binary(stem, search_dirs, windows=windows)
+        if found is not None:
+            items.append((found, f"bin/{executable_name(stem, windows=windows)}"))
+
+    for rel_dir in ("static", "skills", "evals/golden/skills", "packaging/native"):
+        base = root / rel_dir
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or not should_include(path, root):
+                continue
+            rel = path.relative_to(root).as_posix()
+            if _forbidden_native_member_reason(rel) is None:
+                items.append((path, rel))
+
+    version_file = root / "VERSION"
+    if version_file.is_file():
+        items.append((version_file, "VERSION"))
+    return items
+
+
+def build_native_release_zip(
+    root: Path,
+    output_dir: Path,
+    version: str,
+    *,
+    binaries_dir: Path | None = None,
+    windows: bool | None = None,
+) -> Path:
+    root = root.resolve()
+    output_dir = output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    archive_path = output_dir / f"deepseek-infra-native-{version}.zip"
+    if archive_path.exists():
+        archive_path.unlink()
+
+    files = collect_native_bundle_files(root, binaries_dir=binaries_dir, windows=windows)
+    with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for src, arcname in files:
+            archive.write(src, arcname)
+    verify_zero_python_archive(archive_path)
+    return archive_path
+
+
 def build_release_zip(root: Path, output_dir: Path, version: str) -> Path:
     root = root.resolve()
     output_dir = output_dir.resolve()
@@ -318,6 +417,17 @@ def parse_args() -> argparse.Namespace:
         help="Rust sidecar image digest; defaults to RUST_SIDECAR_IMAGE_DIGEST or an honest not-published marker.",
     )
     parser.add_argument("--no-manifest", action="store_true", help="Skip writing the .zip.sha256 and .zip.manifest.json siblings.")
+    parser.add_argument(
+        "--native-only",
+        action="store_true",
+        help="Build a zero-Python native Go+Rust distribution archive (deepseek-infra-native-<version>.zip).",
+    )
+    parser.add_argument(
+        "--native-binaries-dir",
+        type=Path,
+        default=None,
+        help="Directory containing compiled Go/Rust executables for --native-only packaging.",
+    )
     return parser.parse_args()
 
 
@@ -329,6 +439,32 @@ def main() -> int:
 
         version = settings.app_version
     root = args.root.resolve()
+    if args.native_only:
+        if args.clean_workspace and not args.dry_run:
+            clean_workspace(root)
+        frontend_ready = require_frontend_build(root) if args.skip_frontend_build else build_frontend(root)
+        if not frontend_ready:
+            return 1
+        try:
+            if args.dry_run:
+                native_files = collect_native_bundle_files(root, binaries_dir=args.native_binaries_dir)
+                archive_name = f"deepseek-infra-native-{version}.zip"
+                print(f"dry-run: would package {len(native_files)} native files into {args.output_dir / archive_name}")
+                return 0
+            archive_path = build_native_release_zip(
+                root,
+                args.output_dir,
+                version,
+                binaries_dir=args.native_binaries_dir,
+            )
+        except (OSError, RuntimeError) as exc:
+            print(f"native release archive failed: {exc}", file=sys.stderr)
+            return 1
+        if not args.no_manifest:
+            sha256 = release_manifest.sha256_of(archive_path)
+            release_manifest.write_checksum(archive_path, sha256)
+        print(archive_path)
+        return 0
     if args.dry_run:
         frontend_ready = require_frontend_build(root) if args.skip_frontend_build else build_frontend(root)
         if not frontend_ready:
