@@ -2342,12 +2342,14 @@ mod tests {
                                 let pfx = query
                                     .split('&')
                                     .find_map(|p| p.strip_prefix("prefix="))
-                                    .unwrap_or("");
+                                    .unwrap_or("")
+                                    .replace("%2F", "/")
+                                    .replace("%2f", "/");
                                 let mut xml = String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
                                 let mut keys: Vec<_> = guard.objects.keys().cloned().collect();
                                 keys.sort();
                                 for k in keys {
-                                    if k.starts_with(pfx) {
+                                    if k.starts_with(&pfx) {
                                         let (b, _, _) = &guard.objects[&k];
                                         let etag = format!("\"{}\"", sha256_hex(b));
                                         xml.push_str(&format!(
@@ -2419,10 +2421,14 @@ mod tests {
                             _ => ("404 Not Found", vec![], Vec::new()),
                         }
                     };
-                    let mut resp_head = format!(
-                        "HTTP/1.1 {status_line}\r\nContent-Length: {}\r\nConnection: close\r\n",
-                        resp_body.len()
-                    );
+                    let has_content_length = extra_hdrs
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case("content-length"));
+                    let mut resp_head = format!("HTTP/1.1 {status_line}\r\n");
+                    if !has_content_length {
+                        resp_head.push_str(&format!("Content-Length: {}\r\n", resp_body.len()));
+                    }
+                    resp_head.push_str("Connection: close\r\n");
                     for (k, v) in extra_hdrs {
                         resp_head.push_str(&format!("{k}: {v}\r\n"));
                     }

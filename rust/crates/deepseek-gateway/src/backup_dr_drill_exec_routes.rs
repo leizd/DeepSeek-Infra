@@ -775,7 +775,7 @@ pub(crate) fn execute_scheduled_drill_for_policy(
         };
         let mut details = Map::new();
         details.insert("error".into(), Value::String(err_msg.clone()));
-        details.insert("policyId".into(), Value::String(policy_id.into()));
+        details.insert("policyId".into(), Value::String(policy_id.clone()));
         details.insert("workClass".into(), Value::String("recovery-drill".into()));
         let mut d_id = String::from("drill_blocked_");
         d_id.push_str(
