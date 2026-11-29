@@ -644,7 +644,7 @@ print(json.dumps(record))
         let (status, body, _, _) = fixture.request("GET", uri, true).await;
         assert_eq!(status, StatusCode::OK, "{uri}");
         let parsed: Value = serde_json::from_slice(&body).expect("json catalog");
-        assert_eq!(parsed["targetId"], "fs-1", "{uri}");
+        assert!(parsed.get("targetId").is_none(), "{uri}");
         assert_eq!(parsed["targetKind"], "filesystem", "{uri}");
         assert_eq!(parsed["chainValid"], true, "{uri}");
         assert_eq!(parsed["backups"], serde_json::json!([]), "{uri}");
