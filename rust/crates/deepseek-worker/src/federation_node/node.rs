@@ -17,18 +17,20 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::custody_dr::{
-    FederatedDurabilityLedger, FederationCustodyCapabilityRegistry, run_federated_dr_drill,
-    verify_and_record_dr_drill_attestation, verify_and_record_replica_attestation,
+    FederatedDrDrillContext, FederatedDurabilityLedger, FederationCustodyCapabilityRegistry,
+    run_federated_dr_drill, verify_and_record_dr_drill_attestation,
+    verify_and_record_replica_attestation,
 };
 use super::journal::{
     FederatedTransferJournal, ROLE_RECEIVER, ROLE_SENDER, STATE_GRANT_REQUESTED,
-    STATE_GRANT_VERIFIED, STATE_REMOTE_VERIFYING, STATE_TRANSFERRING, TRANSFER_STATES, state_index,
+    STATE_GRANT_VERIFIED, STATE_REMOTE_VERIFYING, STATE_TRANSFERRING, TRANSFER_STATES,
+    TransferMetadata, state_index,
 };
 use super::receiver::{
     FederatedReplicaReceiver, commit_federated_replica, issue_replica_attestation,
     normalize_failure_domain_metadata,
 };
-use super::trust::{PeerTrustRegistry, SESSION_PURPOSE_REMOTE_CUSTODY};
+use super::trust::{IngressGrantExpectation, PeerTrustRegistry, SESSION_PURPOSE_REMOTE_CUSTODY};
 use super::{
     FederationNodeError, NODE_CONFIG_SCHEMA, NODE_EFFECT_SCHEMA, NODE_HEALTH_SCHEMA,
     canonical_digest, canonical_json, decode_base64_strict, encode_base64, format_utc_ts,
@@ -598,27 +600,29 @@ impl FederationNode {
         let now_ts = now_utc_ts();
         let verified = self.peer_registry.verify_ingress_grant(
             grant,
-            transfer
-                .get("sourceFleetId")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            transfer
-                .get("destinationFleetId")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            &tid,
-            transfer
-                .get("policyId")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            transfer
-                .get("backupId")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            transfer
-                .get("objectSetDigest")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
+            &IngressGrantExpectation {
+                source_fleet_id: transfer
+                    .get("sourceFleetId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                destination_fleet_id: transfer
+                    .get("destinationFleetId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                transfer_id: &tid,
+                policy_id: transfer
+                    .get("policyId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                backup_id: transfer
+                    .get("backupId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                object_set_digest: transfer
+                    .get("objectSetDigest")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            },
             now_ts,
         )?;
         self.state
@@ -753,12 +757,14 @@ impl FederationNode {
 
         let _ = self.peer_registry.require_active_peer(source_fleet)?;
         let _ = self.transfer_journal.accept_or_resume_transfer(
-            tid,
-            source_fleet,
-            dest_fleet,
-            pid,
-            bid,
-            odig,
+            &TransferMetadata {
+                transfer_id: tid,
+                source_fleet_id: source_fleet,
+                destination_fleet_id: dest_fleet,
+                policy_id: pid,
+                backup_id: bid,
+                object_set_digest: odig,
+            },
             now_ts,
         )?;
         let sdig = nonce_digest(session_nonce, "FEDERATION_CHALLENGE_NONCE_INVALID")?;
@@ -876,27 +882,29 @@ impl FederationNode {
     ) -> Result<Value, FederationNodeError> {
         let grant = self.grant_for_transfer(transfer_id, grant_id, false)?;
         let mut res = self.transfer_journal.reconcile_transfer(
-            transfer_id,
-            grant
-                .get("sourceFleetId")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            grant
-                .get("destinationFleetId")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            grant
-                .get("policyId")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            grant
-                .get("backupId")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
-            grant
-                .get("objectSetDigest")
-                .and_then(Value::as_str)
-                .unwrap_or_default(),
+            &TransferMetadata {
+                transfer_id,
+                source_fleet_id: grant
+                    .get("sourceFleetId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                destination_fleet_id: grant
+                    .get("destinationFleetId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                policy_id: grant
+                    .get("policyId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                backup_id: grant
+                    .get("backupId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                object_set_digest: grant
+                    .get("objectSetDigest")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            },
             now_utc_ts(),
         )?;
         let committed = self
@@ -1045,11 +1053,13 @@ impl FederationNode {
             &self.receiver,
             &self.peer_registry,
             &self.custody_registry,
-            replica.get("attestation").unwrap_or(&Value::Null),
-            transfer_id,
-            &self.remote_target_id,
-            seq,
-            &self.workspace_root,
+            &FederatedDrDrillContext {
+                replica_attestation: replica.get("attestation").unwrap_or(&Value::Null),
+                transfer_id,
+                remote_target_id: &self.remote_target_id,
+                sequence: seq,
+                workspace_root: &self.workspace_root,
+            },
         )?;
         let effect = json!({
             "schema": NODE_EFFECT_SCHEMA,

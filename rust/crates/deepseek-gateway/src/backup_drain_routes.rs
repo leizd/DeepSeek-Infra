@@ -555,31 +555,32 @@ fn mark_target_drained_local(root: &Path, target_id: &str, now: &str) {
     }
 }
 
-fn update_drain_progress(
-    conn: &Connection,
-    target_id: &str,
-    phase: &str,
+struct DrainProgressUpdate<'a> {
+    target_id: &'a str,
+    phase: &'a str,
     protected_points: i64,
     remaining_copies: i64,
     active_rebalances: i64,
     bytes_remaining: i64,
-    error: Option<&str>,
-    now: &str,
-) {
+    error: Option<&'a str>,
+    now: &'a str,
+}
+
+fn update_drain_progress(conn: &Connection, update: &DrainProgressUpdate<'_>) {
     let _ = conn.execute(
         "UPDATE target_drain_jobs
          SET phase = ?1, protected_recovery_points = ?2, remaining_required_copies = ?3,
              active_rebalances = ?4, bytes_remaining = ?5, error = ?6, updated_at = ?7
          WHERE target_id = ?8",
         params![
-            phase,
-            protected_points,
-            remaining_copies,
-            active_rebalances,
-            bytes_remaining,
-            error,
-            now,
-            target_id,
+            update.phase,
+            update.protected_points,
+            update.remaining_copies,
+            update.active_rebalances,
+            update.bytes_remaining,
+            update.error,
+            update.now,
+            update.target_id,
         ],
     );
 }
@@ -657,19 +658,33 @@ pub(crate) fn process_pending_drains(root: &Path, limit: usize) -> usize {
             let blockers = find_drain_blockers(root, &target_id);
             if blockers.is_empty() {
                 mark_target_drained_local(root, &target_id, &now);
-                update_drain_progress(&conn, &target_id, "drained", 0, 0, 0, 0, None, &now);
+                update_drain_progress(
+                    &conn,
+                    &DrainProgressUpdate {
+                        target_id: &target_id,
+                        phase: "drained",
+                        protected_points: 0,
+                        remaining_copies: 0,
+                        active_rebalances: 0,
+                        bytes_remaining: 0,
+                        error: None,
+                        now: &now,
+                    },
+                );
             } else {
                 let err_msg = blockers.join(",");
                 update_drain_progress(
                     &conn,
-                    &target_id,
-                    "waiting-for-gc",
-                    0,
-                    0,
-                    0,
-                    0,
-                    Some(&err_msg),
-                    &now,
+                    &DrainProgressUpdate {
+                        target_id: &target_id,
+                        phase: "waiting-for-gc",
+                        protected_points: 0,
+                        remaining_copies: 0,
+                        active_rebalances: 0,
+                        bytes_remaining: 0,
+                        error: Some(&err_msg),
+                        now: &now,
+                    },
                 );
             }
             processed += 1;
@@ -703,8 +718,8 @@ pub(crate) fn process_pending_drains(root: &Path, limit: usize) -> usize {
                 }
             }
             if let Some(dest_tid) = pick_evacuation_dest(&targets, &target_id, &copy_targets) {
-                if !copy_targets.contains(&dest_tid) {
-                    if crate::backup_rebalance_routes::evacuate_copy_for_drain(
+                if !copy_targets.contains(&dest_tid)
+                    && crate::backup_rebalance_routes::evacuate_copy_for_drain(
                         root,
                         &copy.policy_id,
                         &copy.backup_id,
@@ -716,9 +731,8 @@ pub(crate) fn process_pending_drains(root: &Path, limit: usize) -> usize {
                         copy.metadata.clone(),
                     )
                     .is_ok()
-                    {
-                        triggered += 1;
-                    }
+                {
+                    triggered += 1;
                 }
                 if !has_retirement_job_for_copy(root, &target_id, &copy.policy_id, &copy.backup_id)
                 {
@@ -733,14 +747,16 @@ pub(crate) fn process_pending_drains(root: &Path, limit: usize) -> usize {
         }
         update_drain_progress(
             &conn,
-            &target_id,
-            "evacuating",
-            live_total,
-            live_total,
-            triggered,
-            remaining_bytes,
-            None,
-            &now,
+            &DrainProgressUpdate {
+                target_id: &target_id,
+                phase: "evacuating",
+                protected_points: live_total,
+                remaining_copies: live_total,
+                active_rebalances: triggered,
+                bytes_remaining,
+                error: None,
+                now: &now,
+            },
         );
         processed += 1;
     }

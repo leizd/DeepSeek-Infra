@@ -1194,10 +1194,18 @@ fn ensure_capacity_observations_schema(conn: &Connection) -> Result<(), AppError
     Ok(())
 }
 
+struct TargetCapacityIdentity {
+    kind: String,
+    provider: String,
+    incarnation: String,
+    quota_val: Value,
+    identity_digest: String,
+}
+
 fn read_target_identity_for_capacity(
     target: &Value,
     target_id: &str,
-) -> Option<(String, String, String, Value, i64, String, String)> {
+) -> Option<TargetCapacityIdentity> {
     let kind = target
         .get("kind")
         .and_then(Value::as_str)
@@ -1262,15 +1270,13 @@ fn read_target_identity_for_capacity(
         "latestCommitHash": latest_commit,
     });
     let identity_digest = sha256_compact_digest(&identity_payload);
-    Some((
+    Some(TargetCapacityIdentity {
         kind,
         provider,
         incarnation,
         quota_val,
-        target_gen,
         identity_digest,
-        latest_commit,
-    ))
+    })
 }
 
 /// Probe registered backup targets and append durable capacity observations under `python_disabled`.
@@ -1348,8 +1354,13 @@ pub(crate) fn sample_fleet_capacity_tick(
         if total == 0 || used > total || free > total || used.saturating_add(free) > total {
             continue;
         }
-        let Some((kind, provider, incarnation, quota_val, _, identity_digest, _)) =
-            read_target_identity_for_capacity(&target, tid)
+        let Some(TargetCapacityIdentity {
+            kind,
+            provider,
+            incarnation,
+            quota_val,
+            identity_digest,
+        }) = read_target_identity_for_capacity(&target, tid)
         else {
             continue;
         };

@@ -998,28 +998,32 @@ pub fn verify_and_record_replica_attestation(
     Ok(accepted)
 }
 
+pub struct FederatedDrDrillContext<'a> {
+    pub replica_attestation: &'a Value,
+    pub transfer_id: &'a str,
+    pub remote_target_id: &'a str,
+    pub sequence: u64,
+    pub workspace_root: &'a Path,
+}
+
 pub fn run_federated_dr_drill(
     signer: &OnlineFleetSigner,
     receiver: &FederatedReplicaReceiver,
     peer_registry: &PeerTrustRegistry,
     custody_registry: &FederationCustodyCapabilityRegistry,
-    replica_attestation: &Value,
-    transfer_id: &str,
-    remote_target_id: &str,
-    sequence: u64,
-    workspace_root: &Path,
+    ctx: &FederatedDrDrillContext<'_>,
 ) -> Result<(Value, Value), FederationNodeError> {
-    if sequence < 1 {
+    if ctx.sequence < 1 {
         return Err(FederationNodeError::new(
             "FEDERATED_DR_ATTESTATION_SEQUENCE_INVALID",
         ));
     }
     let tid = validate_typed_digest(
-        Some(&Value::String(transfer_id.to_string())),
+        Some(&Value::String(ctx.transfer_id.to_string())),
         "FEDERATED_DR_TRANSFER_ID_INVALID",
     )?;
     let rtarget = validate_control(
-        Some(&Value::String(remote_target_id.to_string())),
+        Some(&Value::String(ctx.remote_target_id.to_string())),
         "FEDERATED_DR_REMOTE_TARGET_INVALID",
     )?;
 
@@ -1037,12 +1041,13 @@ pub fn run_federated_dr_drill(
             "FEDERATED_DR_LOCAL_IDENTITY_MISMATCH",
         ));
     }
-    let verified_replica: ReplicaAttestation = serde_json::from_value(replica_attestation.clone())
-        .map_err(|_| FederationNodeError::new("FEDERATED_DR_REPLICA_ATTESTATION_INVALID"))?;
+    let verified_replica: ReplicaAttestation =
+        serde_json::from_value(ctx.replica_attestation.clone())
+            .map_err(|_| FederationNodeError::new("FEDERATED_DR_REPLICA_ATTESTATION_INVALID"))?;
     let rep_signed_iso = verified_replica.signed_at.clone();
     let rep_cert = verified_replica.signer_certificate.clone();
     let _ = verify_federation_document(
-        replica_attestation,
+        ctx.replica_attestation,
         &rep_cert,
         local_identity,
         deepseek_federation::attestation::REPLICA_ATTESTATION_SCHEMA,
@@ -1129,10 +1134,10 @@ pub fn run_federated_dr_drill(
     }
 
     let mut cleanup = RestoreCleanupGuard {
-        root: workspace_root,
+        root: ctx.workspace_root,
         restore_id: None,
     };
-    let created = create_restore_from_target(workspace_root, &rtarget, &backup_id, None, None)
+    let created = create_restore_from_target(ctx.workspace_root, &rtarget, &backup_id, None, None)
         .map_err(|_| FederationNodeError::new("FEDERATED_DR_PRODUCTION_RESTORE_FAILED"))?;
     let restore_id = created
         .get("restoreId")
@@ -1146,7 +1151,7 @@ pub fn run_federated_dr_drill(
         .map_err(|_| FederationNodeError::new("FEDERATED_DR_PRODUCTION_RESTORE_FAILED"))?;
     drop(secret);
 
-    let prod_result = run_recovery_drill(workspace_root, &restore_id)
+    let prod_result = run_recovery_drill(ctx.workspace_root, &restore_id)
         .map_err(|_| FederationNodeError::new("FEDERATED_DR_PRODUCTION_RESTORE_FAILED"))?;
     drop(cleanup);
 
@@ -1221,7 +1226,7 @@ pub fn run_federated_dr_drill(
         "completedAt": format_utc_ts(completed_ts, "FEDERATED_DR_TIMESTAMP_INVALID")?,
         "rtoMs": rto_ms,
         "cleanupCompleted": true,
-        "sequence": sequence,
+        "sequence": ctx.sequence,
         "signerCertificate": Value::Object(cert),
         "signedAt": format_utc_ts(signed_ts, "FEDERATED_DR_TIMESTAMP_INVALID")?,
         "expiresAt": format_utc_ts(adjusted_expires, "FEDERATED_DR_TIMESTAMP_INVALID")?,
@@ -1436,8 +1441,7 @@ pub fn verify_and_record_dr_drill_attestation(
         .get("identity")
         .ok_or_else(|| FederationNodeError::new("FEDERATION_PEER_IDENTITY_INVALID"))?;
     let skey = validate_signer_key_id(aobj.get("signerKeyId"), "FEDERATED_DR_SIGNER_INVALID")?;
-    let signer_rec =
-        peer_registry.require_active_signer(&dest, &skey, now_ts, PURPOSE_DR_ATTESTATION)?;
+    let _ = peer_registry.require_active_signer(&dest, &skey, now_ts, PURPOSE_DR_ATTESTATION)?;
     let cert_map = require_object(
         aobj.get("signerCertificate").unwrap_or(&Value::Null),
         "FEDERATED_DR_SIGNER_CERTIFICATE_INVALID",
@@ -1455,7 +1459,6 @@ pub fn verify_and_record_dr_drill_attestation(
             "FEDERATED_DR_SIGNER_WINDOW_INVALID",
         ));
     }
-    let _ = signer_rec;
     let now_iso = format_utc_ts(now_ts, "FEDERATED_DR_ATTESTATION_TIMESTAMP_INVALID")?;
     let _ = verify_federation_document(
         attestation,

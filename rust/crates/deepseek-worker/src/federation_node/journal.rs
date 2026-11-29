@@ -13,6 +13,15 @@ use super::{
     parse_utc_ts, validate_control, validate_fleet, validate_typed_digest,
 };
 
+pub struct TransferMetadata<'a> {
+    pub transfer_id: &'a str,
+    pub source_fleet_id: &'a str,
+    pub destination_fleet_id: &'a str,
+    pub policy_id: &'a str,
+    pub backup_id: &'a str,
+    pub object_set_digest: &'a str,
+}
+
 pub const TRANSFER_JOURNAL_RECORD_SCHEMA: &str = "federated-transfer-journal-record-v1";
 pub const TRANSFER_JOURNAL_EVENT_SCHEMA: &str = "federated-transfer-journal-event-v1";
 pub const TRANSFER_STATE_PAYLOAD_SCHEMA: &str = "federated-transfer-state-v1";
@@ -253,37 +262,32 @@ impl FederatedTransferJournal {
 
     pub fn accept_or_resume_transfer(
         &self,
-        transfer_id: &str,
-        source_fleet_id: &str,
-        destination_fleet_id: &str,
-        policy_id: &str,
-        backup_id: &str,
-        object_set_digest: &str,
+        meta: &TransferMetadata<'_>,
         now_ts: i64,
     ) -> Result<Value, FederationNodeError> {
         let local_fleet = self.local_fleet_id();
-        if destination_fleet_id != local_fleet {
+        if meta.destination_fleet_id != local_fleet {
             return Err(FederationNodeError::new(
                 "FEDERATION_TRANSFER_ROLE_MISMATCH",
             ));
         }
         let expected_id = derive_transfer_id(
-            source_fleet_id,
-            destination_fleet_id,
-            backup_id,
-            object_set_digest,
+            meta.source_fleet_id,
+            meta.destination_fleet_id,
+            meta.backup_id,
+            meta.object_set_digest,
         )?;
-        if transfer_id != expected_id {
+        if meta.transfer_id != expected_id {
             return Err(FederationNodeError::new("FEDERATION_TRANSFER_ID_INVALID"));
         }
         self.create_or_resume(
-            transfer_id,
+            meta.transfer_id,
             ROLE_RECEIVER,
-            source_fleet_id,
-            destination_fleet_id,
-            policy_id,
-            backup_id,
-            object_set_digest,
+            meta.source_fleet_id,
+            meta.destination_fleet_id,
+            meta.policy_id,
+            meta.backup_id,
+            meta.object_set_digest,
             now_ts,
         )
     }
@@ -461,10 +465,11 @@ impl FederatedTransferJournal {
         )?;
         let target_idx = state_index(next_state)
             .ok_or_else(|| FederationNodeError::new("FEDERATION_TRANSFER_STATE_INVALID"))?;
-        let details_map = details
-            .as_object()
-            .ok_or_else(|| FederationNodeError::new("FEDERATION_TRANSFER_STATE_DETAILS_INVALID"))?;
-        let _ = details_map;
+        if !details.is_object() {
+            return Err(FederationNodeError::new(
+                "FEDERATION_TRANSFER_STATE_DETAILS_INVALID",
+            ));
+        }
         let details_json =
             canonical_json(details, "FEDERATION_TRANSFER_CANONICAL_PAYLOAD_INVALID")?;
         if details_json.len() > MAX_STATE_DETAILS_BYTES {
@@ -677,28 +682,23 @@ impl FederatedTransferJournal {
 
     pub fn reconcile_transfer(
         &self,
-        transfer_id: &str,
-        source_fleet_id: &str,
-        destination_fleet_id: &str,
-        policy_id: &str,
-        backup_id: &str,
-        object_set_digest: &str,
+        meta: &TransferMetadata<'_>,
         now_ts: i64,
     ) -> Result<Value, FederationNodeError> {
         let reconciled_at = format_utc_ts(now_ts, "FEDERATION_TRANSFER_TIMESTAMP_INVALID")?;
         let transfer = validate_typed_digest(
-            Some(&Value::String(transfer_id.to_string())),
+            Some(&Value::String(meta.transfer_id.to_string())),
             "FEDERATION_TRANSFER_ID_INVALID",
         )?;
         let policy = validate_control(
-            Some(&Value::String(policy_id.to_string())),
+            Some(&Value::String(meta.policy_id.to_string())),
             "FEDERATION_TRANSFER_POLICY_ID_INVALID",
         )?;
         let expected_transfer = derive_transfer_id(
-            source_fleet_id,
-            destination_fleet_id,
-            backup_id,
-            object_set_digest,
+            meta.source_fleet_id,
+            meta.destination_fleet_id,
+            meta.backup_id,
+            meta.object_set_digest,
         )?;
         let Some(existing) = self.get_transfer(&transfer)? else {
             if transfer != expected_transfer {
@@ -718,11 +718,11 @@ impl FederatedTransferJournal {
         };
         for (field, val) in [
             ("transferId", transfer.as_str()),
-            ("sourceFleetId", source_fleet_id),
-            ("destinationFleetId", destination_fleet_id),
+            ("sourceFleetId", meta.source_fleet_id),
+            ("destinationFleetId", meta.destination_fleet_id),
             ("policyId", policy.as_str()),
-            ("backupId", backup_id),
-            ("objectSetDigest", object_set_digest),
+            ("backupId", meta.backup_id),
+            ("objectSetDigest", meta.object_set_digest),
         ] {
             if existing.get(field).and_then(Value::as_str) != Some(val) {
                 return Err(FederationNodeError::new(

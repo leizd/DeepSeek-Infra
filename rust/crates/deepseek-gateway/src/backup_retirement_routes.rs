@@ -31,7 +31,6 @@ use crate::backup_dr_audit_routes::{
     commit_marker_valid, compute_hash_without_field, open_dr_ledger_write, retirement_marker_valid,
     sha256_hex,
 };
-use crate::backup_dr_slo_routes::parse_dr_time;
 use crate::backup_dr_status_routes::{list_logical_recovery_copies, table_columns};
 use crate::backup_retention_routes::{is_source_held, load_backup_policy};
 use crate::backup_target_store::{
@@ -939,7 +938,6 @@ fn collect_retained_keys_across_target(
         retained.insert(object_rel_key(&digest));
         retained.insert(format!("ciphertext/sha256/{digest}"));
     }
-    let _ = parse_dr_time; // keeps import consistent if future hold TTL checks need it
     Ok(retained)
 }
 

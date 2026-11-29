@@ -24,6 +24,15 @@ use super::{
     validate_typed_digest,
 };
 
+pub struct IngressGrantExpectation<'a> {
+    pub source_fleet_id: &'a str,
+    pub destination_fleet_id: &'a str,
+    pub transfer_id: &'a str,
+    pub policy_id: &'a str,
+    pub backup_id: &'a str,
+    pub object_set_digest: &'a str,
+}
+
 pub const PEER_TRUST_RECORD_SCHEMA: &str = "federation-peer-trust-record-v1";
 pub const ONLINE_SIGNER_TRUST_RECORD_SCHEMA: &str = "federation-online-signer-trust-record-v1";
 pub const READINESS_SEQUENCE_RECORD_SCHEMA: &str = "federation-readiness-sequence-v1";
@@ -1915,12 +1924,7 @@ impl PeerTrustRegistry {
     pub fn verify_ingress_grant(
         &self,
         grant: &Value,
-        expected_source_fleet_id: &str,
-        expected_destination_fleet_id: &str,
-        expected_transfer_id: &str,
-        expected_policy_id: &str,
-        expected_backup_id: &str,
-        expected_object_set_digest: &str,
+        expected: &IngressGrantExpectation<'_>,
         now_ts: i64,
     ) -> Result<Value, FederationNodeError> {
         let obj = require_object(grant, "FEDERATION_INGRESS_GRANT_DOCUMENT_INVALID")?;
@@ -1949,16 +1953,16 @@ impl PeerTrustRegistry {
             ],
             "FEDERATION_INGRESS_GRANT_FIELDS_INVALID",
         )?;
-        for (field, expected) in [
-            ("fleetId", expected_destination_fleet_id),
-            ("sourceFleetId", expected_source_fleet_id),
-            ("destinationFleetId", expected_destination_fleet_id),
-            ("transferId", expected_transfer_id),
-            ("policyId", expected_policy_id),
-            ("backupId", expected_backup_id),
-            ("objectSetDigest", expected_object_set_digest),
+        for (field, expected_val) in [
+            ("fleetId", expected.destination_fleet_id),
+            ("sourceFleetId", expected.source_fleet_id),
+            ("destinationFleetId", expected.destination_fleet_id),
+            ("transferId", expected.transfer_id),
+            ("policyId", expected.policy_id),
+            ("backupId", expected.backup_id),
+            ("objectSetDigest", expected.object_set_digest),
         ] {
-            if obj.get(field).and_then(Value::as_str) != Some(expected) {
+            if obj.get(field).and_then(Value::as_str) != Some(expected_val) {
                 return Err(FederationNodeError::new(
                     "FEDERATION_INGRESS_GRANT_BINDING_MISMATCH",
                 ));
@@ -1981,7 +1985,7 @@ impl PeerTrustRegistry {
             return Err(FederationNodeError::new("FEDERATION_INGRESS_GRANT_EXPIRED"));
         }
         let dest = validate_fleet(
-            Some(&Value::String(expected_destination_fleet_id.to_string())),
+            Some(&Value::String(expected.destination_fleet_id.to_string())),
             "FEDERATION_PEER_FLEET_ID_INVALID",
         )?;
         let peer_rec = self.require_active_peer(&dest)?;

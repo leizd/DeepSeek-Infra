@@ -1035,8 +1035,15 @@ pub fn commit_federated_replica(
 
     let existing = read_existing_commit(&store, &package, &run_id, &schedule_slot)?;
     let (receipt_v4, commit_v4, receipt_bytes, commit_bytes, converged, reconciled) =
-        if let Some((r, c, rb, cb)) = existing {
-            (r, c, rb, cb, true, true)
+        if let Some(found) = existing {
+            (
+                found.receipt,
+                found.commit,
+                found.receipt_bytes,
+                found.commit_bytes,
+                true,
+                true,
+            )
         } else {
             guard
                 .renew()
@@ -1285,12 +1292,19 @@ pub fn issue_replica_attestation(
         .map_err(FederationNodeError::from)
 }
 
+struct ExistingCommit {
+    receipt: ReceiptV4,
+    commit: CommitV4,
+    receipt_bytes: Vec<u8>,
+    commit_bytes: Vec<u8>,
+}
+
 fn read_existing_commit(
     store: &TargetStore,
     package: &VerifiedReplicaPackage,
     run_id: &str,
     schedule_slot: &str,
-) -> Result<Option<(ReceiptV4, CommitV4, Vec<u8>, Vec<u8>)>, FederationNodeError> {
+) -> Result<Option<ExistingCommit>, FederationNodeError> {
     let rkey = receipt_rel_key(&package.backup_id);
     let ckey = commit_marker_rel_key(&package.policy_id, schedule_slot);
     let rbytes_opt = store
@@ -1332,7 +1346,12 @@ fn read_existing_commit(
             ));
         }
     }
-    Ok(Some((receipt, commit, rbytes, cbytes)))
+    Ok(Some(ExistingCommit {
+        receipt,
+        commit,
+        receipt_bytes: rbytes,
+        commit_bytes: cbytes,
+    }))
 }
 
 fn advance_to_remote_verifying(
