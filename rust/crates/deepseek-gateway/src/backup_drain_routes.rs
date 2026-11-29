@@ -753,7 +753,7 @@ pub(crate) fn process_pending_drains(root: &Path, limit: usize) -> usize {
                 protected_points: live_total,
                 remaining_copies: live_total,
                 active_rebalances: triggered,
-                bytes_remaining,
+                bytes_remaining: remaining_bytes,
                 error: None,
                 now: &now,
             },

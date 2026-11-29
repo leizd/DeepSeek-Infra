@@ -789,7 +789,7 @@ pub(crate) fn execute_scheduled_drill_for_policy(
         record_drill_evidence(&DrillEvidenceRecord {
             drill_id: &d_id,
             target_id: &fallback_target,
-            policy_id,
+            policy_id: &policy_id,
             backup_id: "",
             drill_kind: "scheduled",
             observed_at: &now_utc_iso(),
@@ -808,7 +808,7 @@ pub(crate) fn execute_scheduled_drill_for_policy(
     };
 
     let Some((chosen_target, chosen_backup)) =
-        select_drill_candidate_copy(&policy, policy_id, &fallback_target)
+        select_drill_candidate_copy(&policy, &policy_id, &fallback_target)
     else {
         return Err(AppError::not_found(
             "No policy recovery point found for scheduled drill",

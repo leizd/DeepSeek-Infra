@@ -870,9 +870,9 @@ fn recover_trash_journals(
     let Some(root) = store.filesystem_root() else {
         return Ok(Vec::new());
     };
-    let Some(fs_lease) = writer.fs_lease().cloned() else {
+    if writer.fs_lease().is_none() {
         return Ok(Vec::new());
-    };
+    }
     let trash_root = root.join(".trash");
     if !trash_root.is_dir() {
         return Ok(Vec::new());
@@ -976,7 +976,10 @@ fn recover_trash_journals(
                 "retentionRunId": run_id,
                 "trashedAt": rec_at,
             });
-            append_catalog_entry(root, "trash", &payload, &fs_lease, at_iso)?;
+            let Some(fs_lease) = writer.fs_lease() else {
+                return Err(route_support::unhandled_error());
+            };
+            append_catalog_entry(root, "trash", &payload, fs_lease, at_iso)?;
             state = catalog_state(root)?;
         }
         if let Some(obj) = journal.as_object_mut() {

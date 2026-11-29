@@ -559,6 +559,24 @@ fn execute_pin(backup_id: &str, pinned: bool) -> Result<Value, AppError> {
     }))
 }
 
+fn record_scrub_check(
+    checks: &mut Map<String, Value>,
+    ok: &mut bool,
+    name: &str,
+    passed: bool,
+    detail: &str,
+) {
+    *ok = *ok && passed;
+    checks.insert(
+        name.to_string(),
+        Value::String(if passed {
+            "PASS".to_string()
+        } else {
+            format!("FAIL: {detail}")
+        }),
+    );
+}
+
 fn execute_scrub(backup_id: &str) -> Result<Value, AppError> {
     let found = find_backup_target(backup_id)?;
     require_native_store(BACKUP_CATALOG_DOMAIN, BACKUP_CATALOG_WRITE_NOT_OWNED)?;

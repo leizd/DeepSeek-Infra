@@ -1422,11 +1422,11 @@ fn execute_allowed(
                     "skipped"
                 };
                 let finished_ms = timestamp_ms(now, elapsed_millis(started));
-                record_automation_trace(
+                record_automation_trace(AutomationTraceInput {
                     automation,
-                    &run_id,
+                    run_id: &run_id,
                     trigger,
-                    if status == "success" {
+                    status: if status == "success" {
                         "completed"
                     } else {
                         status
@@ -1434,9 +1434,9 @@ fn execute_allowed(
                     started_ms,
                     finished_ms,
                     event,
-                    &outputs,
-                    &skipped_reason,
-                );
+                    outputs: &outputs,
+                    error: &skipped_reason,
+                });
                 return record_with_memory(
                     automation,
                     &run_record(RunRecordInput {
@@ -1483,17 +1483,17 @@ fn execute_allowed(
         }
     }
     let finished_ms = timestamp_ms(now, elapsed_millis(started));
-    record_automation_trace(
+    record_automation_trace(AutomationTraceInput {
         automation,
-        &run_id,
+        run_id: &run_id,
         trigger,
-        "failed",
+        status: "failed",
         started_ms,
         finished_ms,
         event,
-        &outputs,
-        &last_error,
-    );
+        outputs: &outputs,
+        error: &last_error,
+    });
     record_with_memory(
         automation,
         &run_record(RunRecordInput {
@@ -1523,18 +1523,30 @@ fn execute_allowed(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn record_automation_trace(
-    automation: &Value,
-    run_id: &str,
-    trigger: &str,
-    status: &str,
+struct AutomationTraceInput<'a> {
+    automation: &'a Value,
+    run_id: &'a str,
+    trigger: &'a Value,
+    status: &'a str,
     started_ms: i64,
     finished_ms: i64,
-    event: &Value,
-    outputs: &Value,
-    error: &str,
-) {
+    event: Option<&'a Value>,
+    outputs: &'a Value,
+    error: &'a str,
+}
+
+fn record_automation_trace(input: AutomationTraceInput<'_>) {
+    let AutomationTraceInput {
+        automation,
+        run_id,
+        trigger,
+        status,
+        started_ms,
+        finished_ms,
+        event,
+        outputs,
+        error,
+    } = input;
     let _ = crate::trace_writer::record_complete_trace(
         &crate::data_routes::workspace_root(),
         crate::trace_writer::TraceRecordInput {

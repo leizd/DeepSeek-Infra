@@ -223,10 +223,11 @@ func TestS3TargetCreateAndProbeLifecycle(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("DEEPSEEK_INFRA_ROOT", filepath.Join(base, "runtime"))
 	t.Setenv("AUTH_TOKEN", "target-s3-secret")
-	t.Setenv("AUTH_DISABLED", "")
+	t.Setenv("AUTH_DISABLED", "false")
+	t.Setenv("AUTH_ALLOWED_HOSTS", "")
+	t.Setenv("HOST", "127.0.0.1")
 
-	control := openPolicyWriteTestControl(t, base)
-	promoteTargetHealthControl(t, control)
+	control := targetHealthPublicStore(t, true, 1000)
 
 	mock := newMockS3Server(t)
 	awsDir := filepath.Join(base, "aws")
@@ -375,7 +376,15 @@ func TestS3TargetCreateAndProbeLifecycle(t *testing.T) {
 	}
 
 	// Non-authoritative store refuses BEFORE touching S3, and config validation covers invalid fields.
-	nonAuth := openControlWith(t, filepath.Join(base, "non-auth"), nil)
+	nonAuth, nonAuthErr := store.OpenControl(store.OpenOptions{
+		Path:  filepath.Join(base, "non-auth"),
+		Owner: "non-auth",
+		Now:   func() int64 { return 1000 },
+	})
+	if nonAuthErr != nil {
+		t.Fatal(nonAuthErr)
+	}
+	t.Cleanup(func() { _ = nonAuth.Close() })
 	nonAuthMux := http.NewServeMux()
 	RegisterPublic(nonAuthMux, nonAuth)
 	nonAuthSrv := httptest.NewServer(nonAuthMux)

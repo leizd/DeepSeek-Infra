@@ -1316,7 +1316,9 @@ pub(crate) fn sample_fleet_capacity_tick(
     }
 
     let mut recorded = 0usize;
-    let fallback_ts = utc_iso_from_unix(now_unix.unwrap_or_else(|| unix_secs_plus(0)));
+    let fallback_ts = utc_iso_from_unix(
+        u64::try_from(now_unix.unwrap_or_else(|| unix_secs_plus(0))).unwrap_or(0),
+    );
 
     for target in targets.into_iter().take(limit.clamp(1, 50)) {
         let Some(tid) = target
@@ -1366,7 +1368,7 @@ pub(crate) fn sample_fleet_capacity_tick(
         };
 
         let observed_at = now_unix
-            .map(utc_iso_from_unix)
+            .map(|ts| utc_iso_from_unix(u64::try_from(ts).unwrap_or(0)))
             .or_else(|| {
                 probe
                     .get("observedAt")

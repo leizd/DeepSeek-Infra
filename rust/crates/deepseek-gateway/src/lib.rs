@@ -1116,7 +1116,7 @@ async fn chat_completions(
                 i64::try_from(trace_started.elapsed().as_millis()).unwrap_or(i64::MAX);
             let trace_root = root.clone();
             let trace_model = model.clone();
-            let err_msg = error.message.clone();
+            let err_msg = chat_execution_error_message(&error);
             let _ = tokio::task::spawn_blocking(move || {
                 trace_writer::record_complete_trace(
                     &trace_root,
@@ -1165,16 +1165,20 @@ fn now_unix_seconds() -> i64 {
 
 /// Report a native execution failure with the OpenAI-compatible envelope and a
 /// status that distinguishes local misconfiguration from upstream trouble.
-fn chat_execution_error(
-    error: chat_execution::ChatExecutionError,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let message = match &error {
+fn chat_execution_error_message(error: &chat_execution::ChatExecutionError) -> String {
+    match error {
         chat_execution::ChatExecutionError::UpstreamStatus { status } => {
             format!("upstream completion failed with status {status}")
         }
         other => other.code().to_ascii_lowercase().replace('_', " "),
-    };
+    }
+}
+
+fn chat_execution_error(
+    error: chat_execution::ChatExecutionError,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let status = StatusCode::from_u16(error.status()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let message = chat_execution_error_message(&error);
     (
         status,
         Json(json!({

@@ -1432,8 +1432,8 @@ pub(crate) fn execute_claimed_policy_run(
     }
     let mut lease = match TargetWriterGuard::acquire_for_run(
         &target_store,
-        &claim.run_id,
-        &claim.instance_id,
+        claim.run_id.clone(),
+        claim.instance_id.clone(),
         claim.fencing_token,
     ) {
         Ok(guard) => guard,

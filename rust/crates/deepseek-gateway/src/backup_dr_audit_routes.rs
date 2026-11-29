@@ -19,7 +19,7 @@ use axum::extract::Path as AxumPath;
 use axum::http::{HeaderMap, Method};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
-use deepseek_policy::app_error::{AppError, codes};
+use deepseek_policy::app_error::AppError;
 use deepseek_policy::core_utils::python_truthy;
 use deepseek_policy::entropy::{Entropy, SystemEntropy};
 use deepseek_policy::python_json::{dumps_compact, value_str};

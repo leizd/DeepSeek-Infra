@@ -323,10 +323,7 @@ impl TargetS3Config {
                             "S3 endpointUrl scheme must be http or https",
                         ));
                     }
-                    let is_loopback = parsed
-                        .host_str()
-                        .map(|h| is_loopback_host(h))
-                        .unwrap_or(false);
+                    let is_loopback = parsed.host_str().map(is_loopback_host).unwrap_or(false);
                     if scheme == "http" && !is_loopback && !allow_insecure_endpoint_env() {
                         return Err(TargetS3Error::invalid_payload(
                             "S3 endpointUrl must use https unless targeting loopback",
@@ -1362,23 +1359,20 @@ impl TargetS3Store {
                     .upload_part(&mut up, 1, payload, Some(&payload_sha))
                     .await
                     .is_ok()
+                    && self.complete_multipart_if_absent(&up).await.is_ok()
                 {
-                    if self.complete_multipart_if_absent(&up).await.is_ok() {
-                        mp_ok = true;
-                        if let Ok(Some(completed)) = self.stat(&mp_key).await {
-                            if completed.sha256.as_deref() == Some(payload_sha.as_str())
-                                && completed.size == payload.len() as u64
-                            {
-                                mp_checksum_ok = true;
-                            }
-                            if completed.size == payload.len() as u64
-                                && completed.provider_checksum_type.as_deref()
-                                    == Some("FULL_OBJECT")
-                                && completed.provider_sha256.as_deref()
-                                    == Some(payload_sha.as_str())
-                            {
-                                mp_provider_ok = true;
-                            }
+                    mp_ok = true;
+                    if let Ok(Some(completed)) = self.stat(&mp_key).await {
+                        if completed.sha256.as_deref() == Some(payload_sha.as_str())
+                            && completed.size == payload.len() as u64
+                        {
+                            mp_checksum_ok = true;
+                        }
+                        if completed.size == payload.len() as u64
+                            && completed.provider_checksum_type.as_deref() == Some("FULL_OBJECT")
+                            && completed.provider_sha256.as_deref() == Some(payload_sha.as_str())
+                        {
+                            mp_provider_ok = true;
                         }
                     }
                 }
@@ -2268,9 +2262,11 @@ mod tests {
         );
     }
 
+    type MockS3Entry = (Vec<u8>, Option<String>, Option<String>);
+
     #[derive(Default)]
     struct MockS3State {
-        objects: HashMap<String, (Vec<u8>, Option<String>, Option<String>)>,
+        objects: HashMap<String, MockS3Entry>,
         saw_sigv4: bool,
     }
 
