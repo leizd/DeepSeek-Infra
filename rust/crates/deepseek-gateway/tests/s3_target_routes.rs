@@ -799,7 +799,18 @@ async fn s3_target_end_to_end_publish_catalog_retention_audit_rebalance_promote_
         )
         .await;
     assert_eq!(st_prom, StatusCode::OK, "promote={prom}");
-    assert_eq!(prom["activeWriteTargetId"], "s3-replica");
+    assert_eq!(prom["status"], "promoted");
+    assert_eq!(prom["newPrimaryTargetId"], "s3-replica");
+    assert_eq!(prom["promotedPrimaryTargetId"], "s3-replica");
+    let (st_cont, cont) = fix
+        .call(
+            "GET",
+            "/api/workspace/backup-policies/pol_s3/continuity",
+            None,
+        )
+        .await;
+    assert_eq!(st_cont, StatusCode::OK, "continuity={cont}");
+    assert_eq!(cont["activeWriteTargetId"], "s3-replica");
 
     // 7. Remote restore from S3 -> fetch -> failover to s3-replica
     let (st_rst, rst) = fix

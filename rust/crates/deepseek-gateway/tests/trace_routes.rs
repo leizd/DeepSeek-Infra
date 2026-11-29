@@ -109,13 +109,15 @@ impl Fixture {
         uri: &str,
         payload: serde_json::Value,
     ) -> (StatusCode, serde_json::Value) {
+        let raw = serde_json::to_vec(&payload).unwrap();
         let request = Request::builder()
             .method("POST")
             .uri(uri)
             .header(header::HOST, "127.0.0.1")
             .header(header::AUTHORIZATION, format!("Bearer {TEST_TOKEN}"))
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .header(header::CONTENT_LENGTH, raw.len().to_string())
+            .body(Body::from(raw))
             .unwrap();
         let response = self.app.clone().oneshot(request).await.unwrap();
         let status = response.status();
@@ -423,7 +425,7 @@ async fn automation_run_records_native_trace_only_under_python_disabled() {
     let (denied_status, _) = default_fix
         .post_json(
             "/api/automation/auto_trace_1/run",
-            json!({"trigger": "manual"}),
+            json!({"trigger": {"type": "manual"}}),
         )
         .await;
     assert_eq!(denied_status, StatusCode::CONFLICT);
@@ -431,6 +433,18 @@ async fn automation_run_records_native_trace_only_under_python_disabled() {
     drop(default_fix);
 
     let fix = Fixture::new_with_mode("python_disabled");
+    std::fs::create_dir_all(fix.root.path().join(".projects/proj_tr")).unwrap();
+    std::fs::write(
+        fix.root.path().join(".projects/proj_tr/project.json"),
+        serde_json::to_vec(&json!({
+            "id": "proj_tr",
+            "name": "Trace Project",
+            "createdAt": 10,
+            "updatedAt": 10
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     std::fs::create_dir_all(fix.root.path().join(".automation")).unwrap();
     std::fs::write(
         fix.root.path().join(".automation/automations.json"),
@@ -452,11 +466,11 @@ async fn automation_run_records_native_trace_only_under_python_disabled() {
     let (run_status, run_body) = fix
         .post_json(
             "/api/automation/auto_trace_1/run",
-            json!({"trigger": "manual", "event": {"apiKey": "secret-val"}}),
+            json!({"trigger": {"type": "manual"}, "event": {"apiKey": "secret-val"}}),
         )
         .await;
     assert_eq!(run_status, StatusCode::OK, "{run_body}");
-    assert_eq!(run_body["status"], json!("success"));
+    assert_eq!(run_body["run"]["status"], json!("success"));
 
     let (list_status, list_bytes, _, _, _) = fix
         .request("GET", "/api/traces?kind=automation", true)
@@ -468,6 +482,7 @@ async fn automation_run_records_native_trace_only_under_python_disabled() {
     assert_eq!(traces[0]["kind"], json!("automation"));
     assert_eq!(traces[0]["status"], json!("completed"));
     let trace_id = traces[0]["traceId"].as_str().unwrap();
+    assert_eq!(trace_id, run_body["run"]["traceId"].as_str().unwrap());
 
     let (detail_status, detail_bytes, _, _, _) = fix
         .request("GET", &format!("/api/traces/{trace_id}"), true)
