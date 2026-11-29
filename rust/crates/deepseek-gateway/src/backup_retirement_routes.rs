@@ -610,10 +610,10 @@ fn simulate_copy_removal_native(
     };
 
     let held = is_source_held(target_id, backup_id, Utc::now());
-    let policy_safe = !held
-        && !remaining_targets.is_empty()
+    let topology_safe = !remaining_targets.is_empty()
         && remaining_targets.len() >= min_copies
         && remaining_domains.len() >= min_fds;
+    let policy_safe = !held && topology_safe;
     let sim = json!({
         "policySafe": policy_safe,
         "protectedByHold": held,
@@ -622,7 +622,7 @@ fn simulate_copy_removal_native(
         "minCopiesRequired": min_copies,
         "minFailureDomainsRequired": min_fds,
     });
-    (policy_safe, held, sim)
+    (topology_safe, held, sim)
 }
 
 fn has_active_copy_dependency_native(
@@ -1067,9 +1067,9 @@ pub(crate) fn execute_copy_retirement_job(job_id: &str) -> Result<Value, AppErro
     let target_id = job.get("targetId").map(value_str).unwrap_or_default();
 
     let _ = update_job_phase(&path, job_id, "checking-topology", None, None, None)?;
-    let (policy_safe, held, sim) =
+    let (topology_safe, held, sim) =
         simulate_copy_removal_native(&root, &policy_id, &backup_id, &target_id);
-    if !policy_safe {
+    if !topology_safe {
         return update_job_phase(
             &path,
             job_id,

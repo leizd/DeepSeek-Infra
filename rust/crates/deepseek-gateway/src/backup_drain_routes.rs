@@ -718,8 +718,8 @@ pub(crate) fn process_pending_drains(root: &Path, limit: usize) -> usize {
                 }
             }
             if let Some(dest_tid) = pick_evacuation_dest(&targets, &target_id, &copy_targets) {
-                if !copy_targets.contains(&dest_tid)
-                    && crate::backup_rebalance_routes::evacuate_copy_for_drain(
+                let dest_has_copy = copy_targets.contains(&dest_tid)
+                    || crate::backup_rebalance_routes::evacuate_copy_for_drain(
                         root,
                         &copy.policy_id,
                         &copy.backup_id,
@@ -730,11 +730,17 @@ pub(crate) fn process_pending_drains(root: &Path, limit: usize) -> usize {
                         &copy.committed_at,
                         copy.metadata.clone(),
                     )
-                    .is_ok()
-                {
+                    .is_ok();
+                if !copy_targets.contains(&dest_tid) && dest_has_copy {
                     triggered += 1;
                 }
-                if !has_retirement_job_for_copy(root, &target_id, &copy.policy_id, &copy.backup_id)
+                if dest_has_copy
+                    && !has_retirement_job_for_copy(
+                        root,
+                        &target_id,
+                        &copy.policy_id,
+                        &copy.backup_id,
+                    )
                 {
                     let _ = crate::backup_retirement_routes::insert_job(
                         copy.policy_id.clone(),

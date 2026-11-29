@@ -587,7 +587,15 @@ fn seed_formal_copy_on_target(
             "path": format!("objects/sha256/{prefix}/{digest}.age"),
         }));
     }
-    let osd = hex_sha256(format!("{policy_id}:{backup_id}").as_bytes());
+    let mut inv: Vec<(&str, usize)> = blobs.iter().map(|(d, c)| (*d, c.len())).collect();
+    inv.sort_by(|a, b| a.0.cmp(b.0).then(a.1.cmp(&b.1)));
+    let mut commitment = String::new();
+    for (digest, size) in &inv {
+        use std::fmt::Write as _;
+        let _ = writeln!(commitment, "{digest}:{size}");
+    }
+    let osd = hex_sha256(commitment.as_bytes());
+    let control_digest = inv.first().map(|(d, _)| *d).unwrap_or("");
     let receipt = json!({
         "schemaVersion": 1,
         "backupId": backup_id,
@@ -595,6 +603,7 @@ fn seed_formal_copy_on_target(
         "targetId": target_id,
         "storageProtocol": "object-set-v1",
         "objectSetDigest": osd,
+        "controlObjectDigest": control_digest,
         "objects": obj_entries,
     });
     let receipt_bytes = serde_json::to_vec_pretty(&receipt).unwrap();
