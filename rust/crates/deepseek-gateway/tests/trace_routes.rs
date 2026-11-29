@@ -73,6 +73,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::new_with_mode("")
+    }
+
+    fn new_with_mode(mode: &str) -> Self {
         let root = tempfile::tempdir().expect("workspace");
         let static_root = tempfile::tempdir().expect("static");
         std::fs::create_dir_all(static_root.path().join("ui")).unwrap();
@@ -87,7 +91,7 @@ impl Fixture {
             ("AUTH_ALLOWED_HOSTS", String::new()),
             ("HOST", String::new()),
             ("TRACE_ENABLED", "1".to_string()),
-            ("DEEPSEEK_RUNTIME_MODE", String::new()),
+            ("DEEPSEEK_RUNTIME_MODE", mode.to_string()),
             ("GO_CONTROL_ADDR", String::new()),
             ("DEEPSEEK_GO_CONTROL_URL", String::new()),
         ]);
@@ -98,6 +102,28 @@ impl Fixture {
             _env: env,
             app,
         }
+    }
+
+    async fn post_json(
+        &self,
+        uri: &str,
+        payload: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::HOST, "127.0.0.1")
+            .header(header::AUTHORIZATION, format!("Bearer {TEST_TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(serde_json::to_vec(&payload).unwrap()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let parsed = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, parsed)
     }
 
     async fn request(
@@ -370,4 +396,83 @@ async fn trace_routes_match_the_oracle_without_writing_the_store() {
         final_tree, baseline_tree,
         "native trace reads changed the workspace"
     );
+}
+
+#[tokio::test]
+async fn automation_run_records_native_trace_only_under_python_disabled() {
+    let _lock = EnvLock::acquire();
+
+    let default_fix = Fixture::new();
+    std::fs::create_dir_all(default_fix.root.path().join(".automation")).unwrap();
+    std::fs::write(
+        default_fix.root.path().join(".automation/automations.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "automations": [{
+                "automationId": "auto_trace_1",
+                "name": "Trace Smoke",
+                "enabled": true,
+                "trigger": {"type": "manual"},
+                "condition": {"type": "always"},
+                "action": {"type": "save_item", "projectId": "proj_tr", "title": "t", "content": "ok"}
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let (denied_status, _) = default_fix
+        .post_json(
+            "/api/automation/auto_trace_1/run",
+            json!({"trigger": "manual"}),
+        )
+        .await;
+    assert_eq!(denied_status, StatusCode::CONFLICT);
+    assert!(!default_fix.root.path().join(".traces").exists());
+    drop(default_fix);
+
+    let fix = Fixture::new_with_mode("python_disabled");
+    std::fs::create_dir_all(fix.root.path().join(".automation")).unwrap();
+    std::fs::write(
+        fix.root.path().join(".automation/automations.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "automations": [{
+                "automationId": "auto_trace_1",
+                "name": "Trace Smoke",
+                "enabled": true,
+                "trigger": {"type": "manual"},
+                "condition": {"type": "always"},
+                "action": {"type": "save_item", "projectId": "proj_tr", "title": "t", "content": "ok"}
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let (run_status, run_body) = fix
+        .post_json(
+            "/api/automation/auto_trace_1/run",
+            json!({"trigger": "manual", "event": {"apiKey": "secret-val"}}),
+        )
+        .await;
+    assert_eq!(run_status, StatusCode::OK, "{run_body}");
+    assert_eq!(run_body["status"], json!("success"));
+
+    let (list_status, list_bytes, _, _, _) = fix
+        .request("GET", "/api/traces?kind=automation", true)
+        .await;
+    assert_eq!(list_status, StatusCode::OK);
+    let list: serde_json::Value = serde_json::from_slice(&list_bytes).unwrap();
+    let traces = list["traces"].as_array().unwrap();
+    assert_eq!(traces.len(), 1);
+    assert_eq!(traces[0]["kind"], json!("automation"));
+    assert_eq!(traces[0]["status"], json!("completed"));
+    let trace_id = traces[0]["traceId"].as_str().unwrap();
+
+    let (detail_status, detail_bytes, _, _, _) = fix
+        .request("GET", &format!("/api/traces/{trace_id}"), true)
+        .await;
+    assert_eq!(detail_status, StatusCode::OK);
+    let detail_text = String::from_utf8(detail_bytes).unwrap();
+    assert!(!detail_text.contains("secret-val"));
 }

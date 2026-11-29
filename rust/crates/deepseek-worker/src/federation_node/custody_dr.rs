@@ -1088,11 +1088,11 @@ pub fn run_federated_dr_drill(
         &slot,
     );
     let rbytes = store
-        .get_bytes(&rkey)
+        .get_bytes(&rkey, 0, None)
         .map_err(|e| app_error_to_domain(&e, "FEDERATED_DR_REMOTE_DOCUMENT_UNAVAILABLE"))?
         .ok_or_else(|| FederationNodeError::new("FEDERATED_DR_REMOTE_DOCUMENT_MISSING"))?;
     let cbytes = store
-        .get_bytes(&ckey)
+        .get_bytes(&ckey, 0, None)
         .map_err(|e| app_error_to_domain(&e, "FEDERATED_DR_REMOTE_DOCUMENT_UNAVAILABLE"))?
         .ok_or_else(|| FederationNodeError::new("FEDERATED_DR_REMOTE_DOCUMENT_MISSING"))?;
     if rbytes.len() > MAX_REMOTE_RECEIPT_BYTES || cbytes.len() > MAX_REMOTE_COMMIT_BYTES {

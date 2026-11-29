@@ -985,9 +985,9 @@ fn install_object_blob(target_store: &TargetStore, blob: &EncryptedBlob) -> Resu
     let bytes = fs::read(&blob.path).map_err(|_| route_support::unhandled_error())?;
     target_store.put_bytes_if_absent(
         &rel,
-        bytes,
+        &bytes,
         Some(&blob.digest),
-        Some("application/octet-stream"),
+        "application/octet-stream",
     )?;
     Ok(())
 }
@@ -1258,9 +1258,9 @@ fn run_with_target_lease(
     } else {
         target_store.put_bytes_if_absent(
             &receipt_key,
-            receipt_bytes,
+            &receipt_bytes,
             Some(&receipt_digest),
-            Some("application/json"),
+            "application/json",
         )?;
     }
 
@@ -1293,12 +1293,7 @@ fn run_with_target_lease(
         write_atomic_bytes(&commit_path, &commit_bytes)?;
     } else {
         let commit_key = commit_marker_rel_key(&claim.policy_id, &claim.schedule_slot);
-        target_store.put_bytes_if_absent(
-            &commit_key,
-            commit_bytes,
-            None,
-            Some("application/json"),
-        )?;
+        target_store.put_bytes_if_absent(&commit_key, &commit_bytes, None, "application/json")?;
     }
 
     update_run_phase(

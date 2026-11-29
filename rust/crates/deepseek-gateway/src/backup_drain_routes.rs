@@ -19,13 +19,17 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use deepseek_policy::app_error::AppError;
+use deepseek_policy::backup_writer_lease::active_writer_lease;
 use deepseek_policy::entropy::{Entropy, SystemEntropy};
-use rusqlite::{Connection, OptionalExtension};
-use serde_json::{Value, json};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Map, Value, json};
 
 use crate::backup_catalog_routes::{
-    open_readonly_sqlite, registered_target, unix_seconds, utc_iso_from_unix,
+    list_registered_targets, open_readonly_sqlite, registered_target, unix_seconds,
+    utc_iso_from_unix,
 };
+use crate::resilience_action_exec::read_json_dir_records;
+use crate::resilience_advisory_routes::list_policies_readonly;
 use crate::route_support;
 
 const BODY_LIMIT: i64 = 16_000;
@@ -302,4 +306,443 @@ fn handle_cancel_drain(
     .map_err(|_| route_support::unhandled_error())?;
     query_drain_job(&conn, target_id)
         .map(|opt| opt.unwrap_or_else(|| Value::Object(Default::default())))
+}
+
+struct LiveDrainCopy {
+    policy_id: String,
+    backup_id: String,
+    logical_id: String,
+    object_set_digest: String,
+    committed_at: String,
+    physical_bytes: i64,
+    metadata: Map<String, Value>,
+}
+
+fn load_live_drain_copies(root: &Path, target_id: &str) -> Vec<LiveDrainCopy> {
+    let dr_db = root.join(".backup-dr").join("evidence.sqlite3");
+    let Ok(Some(conn)) = open_readonly_sqlite(&dr_db) else {
+        return Vec::new();
+    };
+    if !crate::resilience_read_routes::table_exists(&conn, "recovery_point_copies").unwrap_or(false)
+    {
+        return Vec::new();
+    }
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT policy_id, backup_id, logical_id, COALESCE(object_set_digest, ''),
+                committed_at, COALESCE(metadata_json, '{}')
+         FROM recovery_point_copies
+         WHERE target_id = ?1 AND recoverable != 0 AND state = 'healthy'
+         ORDER BY committed_at ASC, logical_id ASC",
+    ) else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([target_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+        ))
+    }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (policy_id, backup_id, logical_id, object_set_digest, committed_at, meta_raw) in
+        rows.flatten()
+    {
+        let metadata: Map<String, Value> = serde_json::from_str(&meta_raw).unwrap_or_default();
+        let physical_bytes = metadata
+            .get("physicalBytes")
+            .or_else(|| metadata.get("ciphertextBytes"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .max(0);
+        out.push(LiveDrainCopy {
+            policy_id,
+            backup_id,
+            logical_id,
+            object_set_digest,
+            committed_at,
+            physical_bytes,
+            metadata,
+        });
+    }
+    out
+}
+
+fn active_backup_run_targets(root: &Path, target_id: &str) -> bool {
+    let sched_db = root.join(".scheduler").join("backup_scheduler.sqlite3");
+    let Ok(Some(conn)) = open_readonly_sqlite(&sched_db) else {
+        return false;
+    };
+    if !crate::resilience_read_routes::table_exists(&conn, "backup_runs").unwrap_or(false) {
+        return false;
+    }
+    let policies = list_policies_readonly(root).unwrap_or_default();
+    let mut target_for_policy = std::collections::HashMap::new();
+    for policy in policies {
+        if let Some(pid) = policy.get("policyId").and_then(Value::as_str) {
+            let tid = policy
+                .get("primaryTargetId")
+                .or_else(|| policy.get("targetId"))
+                .and_then(Value::as_str)
+                .unwrap_or("managed-local")
+                .to_string();
+            target_for_policy.insert(pid.to_string(), tid);
+        }
+    }
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT policy_id FROM backup_runs
+         WHERE phase IN ('leased', 'snapshotting', 'encrypting', 'staging', 'publishing', 'pruning')",
+    ) else {
+        return false;
+    };
+    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+        return false;
+    };
+    rows.flatten().any(|pid| {
+        target_for_policy
+            .get(&pid)
+            .map(String::as_str)
+            .unwrap_or("")
+            == target_id
+    })
+}
+
+fn find_drain_blockers(root: &Path, target_id: &str) -> Vec<&'static str> {
+    let mut blockers = Vec::new();
+    let Ok(target) = registered_target(target_id) else {
+        blockers.push("target-unavailable");
+        return blockers;
+    };
+    let kind = target
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("filesystem");
+    if kind == "filesystem" {
+        if let Some(path_str) = target.get("path").and_then(Value::as_str) {
+            if !path_str.is_empty() && active_writer_lease(Path::new(path_str), None) {
+                blockers.push("active-writer-lease");
+            }
+        }
+    }
+    if active_backup_run_targets(root, target_id) {
+        blockers.push("active-backup-run");
+    }
+    if let Ok(store) = crate::backup_target_store::open_target_store(target_id, false) {
+        if !crate::backup_target_store::restore_hold_digests_store(
+            &store,
+            deepseek_policy::backup_retention::chrono::Utc::now(),
+        )
+        .is_empty()
+        {
+            blockers.push("active-source-hold");
+        }
+    }
+    let repairs = read_json_dir_records(&root.join(".backup-replication").join("repairs"));
+    if repairs.iter().any(|r| {
+        r.get("sourceTargetId").and_then(Value::as_str) == Some(target_id)
+            && !matches!(
+                r.get("phase").and_then(Value::as_str).unwrap_or(""),
+                "complete" | "repaired" | "failed" | "cancelled"
+            )
+    }) {
+        blockers.push("active-repair-source");
+    }
+    let rebalances = read_json_dir_records(&root.join(".backup-rebalance"));
+    if rebalances.iter().any(|r| {
+        r.get("sourceTargetId").and_then(Value::as_str) == Some(target_id)
+            && !matches!(
+                r.get("phase").and_then(Value::as_str).unwrap_or(""),
+                "complete" | "failed" | "cancelled"
+            )
+    }) {
+        blockers.push("active-rebalance-source");
+    }
+    let ret_db = root.join(".backup-retirements").join("retirements.sqlite3");
+    if let Ok(Some(conn)) = open_readonly_sqlite(&ret_db) {
+        if crate::resilience_read_routes::table_exists(&conn, "copy_retirement_jobs")
+            .unwrap_or(false)
+        {
+            let pending: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM copy_retirement_jobs
+                     WHERE target_id = ?1
+                       AND phase NOT IN ('reclaimed', 'rejected', 'failed', 'gc-reconciliation-required')",
+                    [target_id],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if pending > 0 {
+                blockers.push("pending-retirement");
+            }
+        }
+    }
+    blockers
+}
+
+fn has_retirement_job_for_copy(
+    root: &Path,
+    target_id: &str,
+    policy_id: &str,
+    backup_id: &str,
+) -> bool {
+    let ret_db = root.join(".backup-retirements").join("retirements.sqlite3");
+    let Ok(Some(conn)) = open_readonly_sqlite(&ret_db) else {
+        return false;
+    };
+    if !crate::resilience_read_routes::table_exists(&conn, "copy_retirement_jobs").unwrap_or(false)
+    {
+        return false;
+    }
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM copy_retirement_jobs
+             WHERE target_id = ?1 AND policy_id = ?2 AND backup_id = ?3
+               AND phase NOT IN ('rejected', 'failed', 'cancelled')",
+            params![target_id, policy_id, backup_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    count > 0
+}
+
+fn mark_target_drained_local(root: &Path, target_id: &str, now: &str) {
+    let control_db = root.join(".backup-control").join("control.sqlite3");
+    if control_db.is_file() {
+        if let Ok(conn) = Connection::open(&control_db) {
+            let _ = conn.busy_timeout(Duration::from_secs(5));
+            let row: Option<(i64, String)> = conn
+                .query_row(
+                    "SELECT generation, payload_json FROM control_targets WHERE target_id = ?1",
+                    [target_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            if let Some((generation, payload_json)) = row {
+                if let Ok(mut doc) = serde_json::from_str::<Value>(&payload_json) {
+                    if let Some(obj) = doc.as_object_mut() {
+                        obj.insert("drainState".into(), json!("drained"));
+                        obj.insert("drainedAt".into(), json!(now));
+                    }
+                    if let Ok(encoded) = serde_json::to_string(&doc) {
+                        let _ = conn.execute(
+                            "UPDATE control_targets SET generation = ?1, payload_json = ?2, updated_at = ?3 WHERE target_id = ?4",
+                            params![generation + 1, encoded, now, target_id],
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let target_file = root
+        .join(".backup-targets")
+        .join(format!("{target_id}.json"));
+    if target_file.is_file() {
+        if let Ok(raw) = fs::read_to_string(&target_file) {
+            if let Ok(mut doc) = serde_json::from_str::<Value>(&raw) {
+                if let Some(obj) = doc.as_object_mut() {
+                    obj.insert("drainState".into(), json!("drained"));
+                    obj.insert("drainedAt".into(), json!(now));
+                }
+                let _ = route_support::write_json_atomic(&target_file, &doc);
+            }
+        }
+    }
+}
+
+fn update_drain_progress(
+    conn: &Connection,
+    target_id: &str,
+    phase: &str,
+    protected_points: i64,
+    remaining_copies: i64,
+    active_rebalances: i64,
+    bytes_remaining: i64,
+    error: Option<&str>,
+    now: &str,
+) {
+    let _ = conn.execute(
+        "UPDATE target_drain_jobs
+         SET phase = ?1, protected_recovery_points = ?2, remaining_required_copies = ?3,
+             active_rebalances = ?4, bytes_remaining = ?5, error = ?6, updated_at = ?7
+         WHERE target_id = ?8",
+        params![
+            phase,
+            protected_points,
+            remaining_copies,
+            active_rebalances,
+            bytes_remaining,
+            error,
+            now,
+            target_id,
+        ],
+    );
+}
+
+fn pick_evacuation_dest(
+    targets: &[Value],
+    src_target_id: &str,
+    existing_copy_targets: &std::collections::HashSet<String>,
+) -> Option<String> {
+    let candidates: Vec<&Value> = targets
+        .iter()
+        .filter(|t| {
+            let tid = t.get("targetId").and_then(Value::as_str).unwrap_or("");
+            let drain_state = t
+                .get("drainState")
+                .and_then(Value::as_str)
+                .unwrap_or("active");
+            !tid.is_empty()
+                && tid != src_target_id
+                && !matches!(drain_state, "draining" | "drained")
+        })
+        .collect();
+    if let Some(fresh) = candidates.iter().find(|t| {
+        let tid = t.get("targetId").and_then(Value::as_str).unwrap_or("");
+        !existing_copy_targets.contains(tid)
+    }) {
+        return fresh
+            .get("targetId")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+    }
+    candidates
+        .first()
+        .and_then(|t| t.get("targetId").and_then(Value::as_str))
+        .map(ToOwned::to_owned)
+}
+
+/// Drive non-terminal target drain jobs natively under `python_disabled`.
+pub(crate) fn process_pending_drains(root: &Path, limit: usize) -> usize {
+    if !crate::python_is_de_authorised()
+        || route_support::require_native_store("backup_drain_store", WRITE_NOT_OWNED).is_err()
+    {
+        return 0;
+    }
+    let db_path = root.join(".backup-drains").join("drains.sqlite3");
+    if !db_path.is_file() {
+        return 0;
+    }
+    let Ok(conn) = open_drain_db_rw(&db_path) else {
+        return 0;
+    };
+    let mut target_ids: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT target_id FROM target_drain_jobs
+         WHERE phase NOT IN ('drained', 'cancelled', 'failed')
+         ORDER BY updated_at ASC LIMIT ?1",
+    ) {
+        if let Ok(rows) = stmt.query_map([i64::try_from(limit.clamp(1, 50)).unwrap_or(5)], |r| {
+            r.get::<_, String>(0)
+        }) {
+            target_ids = rows.flatten().collect();
+        }
+    }
+    if target_ids.is_empty() {
+        return 0;
+    }
+    let targets = list_registered_targets().unwrap_or_default();
+    let dr_db = root.join(".backup-dr").join("evidence.sqlite3");
+    let mut processed = 0usize;
+
+    for target_id in target_ids {
+        let now = utc_iso_from_unix(unix_seconds());
+        let live_copies = load_live_drain_copies(root, &target_id);
+        if live_copies.is_empty() {
+            let blockers = find_drain_blockers(root, &target_id);
+            if blockers.is_empty() {
+                mark_target_drained_local(root, &target_id, &now);
+                update_drain_progress(&conn, &target_id, "drained", 0, 0, 0, 0, None, &now);
+            } else {
+                let err_msg = blockers.join(",");
+                update_drain_progress(
+                    &conn,
+                    &target_id,
+                    "waiting-for-gc",
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(&err_msg),
+                    &now,
+                );
+            }
+            processed += 1;
+            continue;
+        }
+
+        let live_total = i64::try_from(live_copies.len()).unwrap_or(0);
+        let remaining_bytes: i64 = live_copies
+            .iter()
+            .fold(0i64, |acc, c| acc.saturating_add(c.physical_bytes));
+        let mut triggered = 0i64;
+        for copy in live_copies.iter().take(5) {
+            let mut copy_targets = std::collections::HashSet::new();
+            if let Ok(Some(dr_conn)) = open_readonly_sqlite(&dr_db) {
+                if let Ok(existing) = crate::backup_dr_status_routes::list_logical_recovery_copies(
+                    Some(&dr_conn),
+                    Some(&copy.policy_id),
+                    Some(&copy.backup_id),
+                    None,
+                    100,
+                ) {
+                    for item in existing {
+                        if item.get("recoverable").and_then(Value::as_bool) == Some(true)
+                            && item.get("state").and_then(Value::as_str) == Some("healthy")
+                        {
+                            if let Some(tid) = item.get("targetId").and_then(Value::as_str) {
+                                copy_targets.insert(tid.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(dest_tid) = pick_evacuation_dest(&targets, &target_id, &copy_targets) {
+                if !copy_targets.contains(&dest_tid) {
+                    if crate::backup_rebalance_routes::evacuate_copy_for_drain(
+                        root,
+                        &copy.policy_id,
+                        &copy.backup_id,
+                        &target_id,
+                        &dest_tid,
+                        &copy.logical_id,
+                        &copy.object_set_digest,
+                        &copy.committed_at,
+                        copy.metadata.clone(),
+                    )
+                    .is_ok()
+                    {
+                        triggered += 1;
+                    }
+                }
+                if !has_retirement_job_for_copy(root, &target_id, &copy.policy_id, &copy.backup_id)
+                {
+                    let _ = crate::backup_retirement_routes::insert_job(
+                        copy.policy_id.clone(),
+                        copy.backup_id.clone(),
+                        target_id.clone(),
+                        "autonomous-drain-evacuation".to_string(),
+                    );
+                }
+            }
+        }
+        update_drain_progress(
+            &conn,
+            &target_id,
+            "evacuating",
+            live_total,
+            live_total,
+            triggered,
+            remaining_bytes,
+            None,
+            &now,
+        );
+        processed += 1;
+    }
+    processed
 }

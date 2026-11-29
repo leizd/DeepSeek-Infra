@@ -128,6 +128,7 @@ pub mod static_files;
 pub mod title_route;
 pub mod tool_rounds;
 mod trace_routes;
+mod trace_writer;
 mod transfer_budget_routes;
 
 pub fn gateway_version() -> &'static str {
@@ -1079,14 +1080,63 @@ async fn chat_completions(
     // request's calls, which is the WorkspaceContext contract. The workspace
     // root and the policy profile come from the server environment.
     let executor = chat_tool_loop::ToolRoundExecutor::from_env();
+    let trace_started = std::time::Instant::now();
     match chat_tool_loop::execute_chat_with_tool_rounds(&config, &outcome.body, &executor).await {
-        Ok(result) => Ok(Json(chat_execution::openai_completion_response(
-            &result,
-            &model,
-            now_unix_seconds(),
-        ))
-        .into_response()),
-        Err(error) => Err(chat_execution_error(error)),
+        Ok(result) => {
+            let duration_ms =
+                i64::try_from(trace_started.elapsed().as_millis()).unwrap_or(i64::MAX);
+            let completion =
+                chat_execution::openai_completion_response(&result, &model, now_unix_seconds());
+            let trace_root = root.clone();
+            let trace_model = model.clone();
+            let trace_in = json!({"model": trace_model});
+            let trace_out = completion.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                trace_writer::record_complete_trace(
+                    &trace_root,
+                    trace_writer::TraceRecordInput {
+                        kind: "chat",
+                        title: &format!("chat:{trace_model}"),
+                        status: "completed",
+                        duration_ms,
+                        metadata: &json!({"model": trace_model, "stream": false}),
+                        span_name: "chat.completions",
+                        span_kind: "deepseek_api",
+                        input: &trace_in,
+                        output: &trace_out,
+                        error: "",
+                    },
+                );
+            })
+            .await;
+            Ok(Json(completion).into_response())
+        }
+        Err(error) => {
+            let duration_ms =
+                i64::try_from(trace_started.elapsed().as_millis()).unwrap_or(i64::MAX);
+            let trace_root = root.clone();
+            let trace_model = model.clone();
+            let err_msg = error.message.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                trace_writer::record_complete_trace(
+                    &trace_root,
+                    trace_writer::TraceRecordInput {
+                        kind: "chat",
+                        title: &format!("chat:{trace_model}"),
+                        status: "error",
+                        duration_ms,
+                        metadata: &json!({"model": trace_model, "stream": false}),
+                        span_name: "chat.completions",
+                        span_kind: "deepseek_api",
+                        input: &json!({"model": trace_model}),
+                        output: &Value::Null,
+                        error: &err_msg,
+                    },
+                );
+            })
+            .await;
+            Err(chat_execution_error(error))
+        }
     }
 }
 

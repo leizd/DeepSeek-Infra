@@ -703,7 +703,7 @@ fn record_scheduler_retention_run(
     Ok(())
 }
 
-fn is_source_held(
+pub(crate) fn is_source_held(
     target_id: &str,
     backup_id: &str,
     now: backup_retention::chrono::DateTime<backup_retention::chrono::Utc>,

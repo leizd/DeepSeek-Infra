@@ -1,13 +1,10 @@
 //! Read-only trace routes: `GET /api/traces`, `GET /api/traces/{trace_id}` and
 //! `GET /api/traces/{trace_id}/export.json`.
 //!
-//! The Rust edge reads the same WAL-mode SQLite trace store Python writes
-//! (`.traces/traces.sqlite3`). This module is a read-only port of the original
-//! `observability` queries and the `observability/export.py` redaction rules; it
-//! never creates the directory, the database or its schema. The Python side is
-//! still the authoritative writer for this store (`observability_trace_store` is
-//! a declared Rust data domain awaiting cutover), so the routes open the file
-//! read-only and treat a missing store like an empty one.
+//! The Rust edge reads the WAL-mode SQLite trace store (`.traces/traces.sqlite3`),
+//! populated natively under `DEEPSEEK_RUNTIME_MODE=python_disabled` by
+//! `deepseek_policy::skills::trace` and `crate::trace_writer` (or by Python in
+//! legacy mode). Reads open the database read-only and never create `.traces/`.
 //!
 //! `TRACE_ENABLED`, `TRACE_LIST_LIMIT`, `TRACE_INPUT_CHARS` and
 //! `TRACE_OUTPUT_CHARS` keep the original env names and clamps. The trace page

@@ -209,9 +209,10 @@ impl TargetStore {
     pub fn get_bytes(
         &self,
         rel_key: &str,
-        offset: u64,
+        offset: impl Into<Option<u64>>,
         length: Option<u64>,
     ) -> Result<Option<Vec<u8>>, AppError> {
+        let offset = offset.into().unwrap_or(0);
         match self {
             Self::Filesystem { root, .. } => {
                 let path = Self::fs_path(root, rel_key)?;

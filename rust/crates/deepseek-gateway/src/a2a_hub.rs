@@ -503,7 +503,35 @@ pub async fn execute_native(run: PendingRun) {
     if !mark_working(&run.task_id) {
         return;
     }
+    let started = std::time::Instant::now();
     let result = crate::a2a_runner::run_native_a2a(&run.agent_id, &run.text).await;
+    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let (status_str, out_val, err_str) = match &result {
+        Ok(text) => ("completed", json!({"output": text}), String::new()),
+        Err(err) => ("failed", Value::Null, err.clone()),
+    };
+    let root = crate::data_routes::workspace_root();
+    let task_id = run.task_id.clone();
+    let agent_id = run.agent_id.clone();
+    let text = run.text.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::trace_writer::record_complete_trace(
+            &root,
+            crate::trace_writer::TraceRecordInput {
+                kind: "a2a",
+                title: &format!("a2a:{agent_id}"),
+                status: status_str,
+                duration_ms,
+                metadata: &json!({"taskId": task_id, "agentId": agent_id}),
+                span_name: &format!("a2a.{agent_id}"),
+                span_kind: "a2a_task",
+                input: &json!({"agentId": agent_id, "text": text}),
+                output: &out_val,
+                error: &err_str,
+            },
+        );
+    })
+    .await;
     finish_task(&run.task_id, result);
 }
 

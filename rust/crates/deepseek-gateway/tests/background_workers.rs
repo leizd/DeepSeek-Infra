@@ -14,8 +14,10 @@ use deepseek_gateway::background_workers::{
     run_automation_scheduler_tick, run_cache_cleanup_once, set_recovery_keeper_running,
 };
 use deepseek_gateway::create_production_app;
+use deepseek_policy::python_json::dumps_compact;
 use rusqlite::Connection;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 const TEST_TOKEN: &str = "bg-workers-test-token";
@@ -452,4 +454,529 @@ fn backup_worker_tick_claims_and_executes_due_scheduled_policy_and_automation() 
     let tick2 = backup_worker_tick(root.path(), Some("worker-test"), Some(1_795_867_210)).unwrap();
     assert_eq!(tick2["claimed"], json!(0));
     assert_eq!(tick2["executed"], json!(0));
+}
+
+fn hex_sha256(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn seed_registered_fs_target(
+    workspace: &std::path::Path,
+    dir: &std::path::Path,
+    target_id: &str,
+    failure_domain: &str,
+    drain_state: &str,
+) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join(".deepseek-infra-backup-target.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 3,
+            "targetId": target_id,
+            "targetNonce": format!("nonce_{target_id}"),
+            "incarnationId": format!("inc_{target_id}"),
+            "targetGeneration": 1,
+            "latestCommitHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let targets_dir = workspace.join(".backup-targets");
+    fs::create_dir_all(&targets_dir).unwrap();
+    let target_doc = json!({
+        "targetId": target_id,
+        "kind": "filesystem",
+        "path": dir.to_string_lossy(),
+        "targetNonce": format!("nonce_{target_id}"),
+        "failureDomain": failure_domain,
+        "drainState": drain_state,
+    });
+    fs::write(
+        targets_dir.join(format!("{target_id}.json")),
+        serde_json::to_vec(&target_doc).unwrap(),
+    )
+    .unwrap();
+
+    let ctrl_dir = workspace.join(".backup-control");
+    fs::create_dir_all(&ctrl_dir).unwrap();
+    let conn = Connection::open(ctrl_dir.join("control.sqlite3")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS control_targets (
+            target_id TEXT PRIMARY KEY,
+            generation INTEGER NOT NULL,
+            payload_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT OR REPLACE INTO control_targets(target_id, generation, payload_json, updated_at)
+         VALUES (?1, 1, ?2, '2026-11-01T00:00:00Z')",
+        rusqlite::params![target_id, serde_json::to_string(&target_doc).unwrap()],
+    )
+    .unwrap();
+}
+
+fn seed_dr_evidence_schema(workspace: &std::path::Path) -> Connection {
+    let dr_dir = workspace.join(".backup-dr");
+    fs::create_dir_all(&dr_dir).unwrap();
+    let conn = Connection::open(dr_dir.join("evidence.sqlite3")).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS logical_recovery_points (
+            logical_id TEXT PRIMARY KEY,
+            policy_id TEXT NOT NULL,
+            backup_id TEXT NOT NULL,
+            object_set_digest TEXT,
+            committed_at TEXT NOT NULL,
+            snapshot_kind TEXT NOT NULL DEFAULT 'full',
+            retained INTEGER NOT NULL DEFAULT 1,
+            retired_at TEXT,
+            metadata_json TEXT
+        );
+        CREATE TABLE IF NOT EXISTS recovery_point_copies (
+            target_id TEXT NOT NULL,
+            policy_id TEXT NOT NULL,
+            backup_id TEXT NOT NULL,
+            logical_id TEXT NOT NULL,
+            object_set_digest TEXT,
+            committed_at TEXT NOT NULL,
+            recoverable INTEGER NOT NULL DEFAULT 0,
+            role TEXT NOT NULL DEFAULT 'primary',
+            mode TEXT NOT NULL DEFAULT 'required',
+            state TEXT NOT NULL DEFAULT 'healthy',
+            last_verified_at TEXT,
+            last_scrub_at TEXT,
+            last_drill_at TEXT,
+            last_repair_at TEXT,
+            last_failure TEXT,
+            verified_at TEXT,
+            metadata_json TEXT,
+            PRIMARY KEY (target_id, policy_id, backup_id)
+        );",
+    )
+    .unwrap();
+    conn
+}
+
+fn seed_formal_copy_on_target(
+    target_dir: &std::path::Path,
+    target_id: &str,
+    policy_id: &str,
+    backup_id: &str,
+    blobs: &[(&str, &[u8])],
+) -> String {
+    let mut obj_entries = Vec::new();
+    for (digest, content) in blobs {
+        let prefix = &digest[..2];
+        let obj_path = target_dir
+            .join("objects")
+            .join("sha256")
+            .join(prefix)
+            .join(format!("{digest}.age"));
+        fs::create_dir_all(obj_path.parent().unwrap()).unwrap();
+        fs::write(&obj_path, content).unwrap();
+        obj_entries.push(json!({
+            "digest": digest,
+            "size": content.len(),
+            "path": format!("objects/sha256/{prefix}/{digest}.age"),
+        }));
+    }
+    let osd = hex_sha256(format!("{policy_id}:{backup_id}").as_bytes());
+    let receipt = json!({
+        "schemaVersion": 1,
+        "backupId": backup_id,
+        "policyId": policy_id,
+        "targetId": target_id,
+        "storageProtocol": "object-set-v1",
+        "objectSetDigest": osd,
+        "objects": obj_entries,
+    });
+    let receipt_bytes = serde_json::to_vec_pretty(&receipt).unwrap();
+    let receipt_digest = hex_sha256(&receipt_bytes);
+    fs::create_dir_all(target_dir.join("receipts")).unwrap();
+    fs::write(
+        target_dir
+            .join("receipts")
+            .join(format!("{backup_id}.json")),
+        &receipt_bytes,
+    )
+    .unwrap();
+
+    let mut commit_map = Map::new();
+    commit_map.insert("schemaVersion".into(), json!(1));
+    commit_map.insert("policyId".into(), json!(policy_id));
+    commit_map.insert("backupId".into(), json!(backup_id));
+    commit_map.insert("targetId".into(), json!(target_id));
+    commit_map.insert("receiptDigest".into(), json!(receipt_digest));
+    commit_map.insert("objectSetDigest".into(), json!(&osd));
+    commit_map.insert("committedAt".into(), json!("2026-11-01T00:00:00Z"));
+    let commit_hash = hex_sha256(dumps_compact(&Value::Object(commit_map.clone())).as_bytes());
+    commit_map.insert("commitHash".into(), json!(commit_hash));
+    let commits_dir = target_dir.join("commits").join(policy_id);
+    fs::create_dir_all(&commits_dir).unwrap();
+    fs::write(
+        commits_dir.join(format!("{backup_id}.json")),
+        serde_json::to_vec_pretty(&Value::Object(commit_map)).unwrap(),
+    )
+    .unwrap();
+
+    let cat_dir = target_dir.join("catalog");
+    fs::create_dir_all(&cat_dir).unwrap();
+    let cat_line = format!(
+        "{}\n",
+        serde_json::to_string(&json!({"type": "receipt", "payload": receipt})).unwrap()
+    );
+    let cat_path = cat_dir.join("catalog-v1.jsonl");
+    let mut existing = fs::read_to_string(&cat_path).unwrap_or_default();
+    existing.push_str(&cat_line);
+    fs::write(cat_path, existing).unwrap();
+    osd
+}
+
+#[test]
+fn backup_worker_tick_enforces_retirement_safety_and_hold_guards() {
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let ext = tempfile::tempdir().unwrap();
+    let target_a_dir = ext.path().join("target_a");
+    let target_b_dir = ext.path().join("target_b");
+    seed_registered_fs_target(root.path(), &target_a_dir, "target_a", "fd-a", "active");
+    seed_registered_fs_target(root.path(), &target_b_dir, "target_b", "fd-b", "active");
+
+    fs::create_dir_all(root.path().join(".backup-policies")).unwrap();
+    fs::write(
+        root.path().join(".backup-policies/pol_ret.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "policyId": "pol_ret",
+            "enabled": false,
+            "targetId": "target_a",
+            "minCopies": 1,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let d_shared = hex_sha256(b"shared-blob");
+    let d_unique = hex_sha256(b"unique-blob");
+    let d_solo = hex_sha256(b"solo-blob");
+    let d_held = hex_sha256(b"held-blob");
+
+    let osd_gc = seed_formal_copy_on_target(
+        &target_a_dir,
+        "target_a",
+        "pol_ret",
+        "bak_gc",
+        &[(&d_shared, b"shared-blob"), (&d_unique, b"unique-blob")],
+    );
+    let osd_keep = seed_formal_copy_on_target(
+        &target_a_dir,
+        "target_a",
+        "pol_ret",
+        "bak_keep",
+        &[(&d_shared, b"shared-blob")],
+    );
+    let osd_solo = seed_formal_copy_on_target(
+        &target_a_dir,
+        "target_a",
+        "pol_ret",
+        "bak_solo",
+        &[(&d_solo, b"solo-blob")],
+    );
+    let osd_hold = seed_formal_copy_on_target(
+        &target_a_dir,
+        "target_a",
+        "pol_ret",
+        "bak_hold",
+        &[(&d_held, b"held-blob")],
+    );
+    seed_formal_copy_on_target(
+        &target_b_dir,
+        "target_b",
+        "pol_ret",
+        "bak_gc",
+        &[(&d_shared, b"shared-blob")],
+    );
+    seed_formal_copy_on_target(
+        &target_b_dir,
+        "target_b",
+        "pol_ret",
+        "bak_hold",
+        &[(&d_held, b"held-blob")],
+    );
+
+    let dr_conn = seed_dr_evidence_schema(root.path());
+    for (bid, osd) in [
+        ("bak_gc", &osd_gc),
+        ("bak_keep", &osd_keep),
+        ("bak_solo", &osd_solo),
+        ("bak_hold", &osd_hold),
+    ] {
+        dr_conn
+            .execute(
+                "INSERT INTO logical_recovery_points(logical_id, policy_id, backup_id, object_set_digest, committed_at)
+                 VALUES (?1, 'pol_ret', ?2, ?3, '2026-11-01T00:00:00Z')",
+                rusqlite::params![format!("lrp_{bid}"), bid, osd],
+            )
+            .unwrap();
+    }
+    for (tid, bid, osd, role) in [
+        ("target_a", "bak_gc", &osd_gc, "primary"),
+        ("target_b", "bak_gc", &osd_gc, "replica"),
+        ("target_a", "bak_keep", &osd_keep, "primary"),
+        ("target_a", "bak_solo", &osd_solo, "primary"),
+        ("target_a", "bak_hold", &osd_hold, "primary"),
+        ("target_b", "bak_hold", &osd_hold, "replica"),
+    ] {
+        dr_conn
+            .execute(
+                "INSERT INTO recovery_point_copies(target_id, policy_id, backup_id, logical_id, object_set_digest, committed_at, recoverable, role, mode, state)
+                 VALUES (?1, 'pol_ret', ?2, ?3, ?4, '2026-11-01T00:00:00Z', 1, ?5, 'required', 'healthy')",
+                rusqlite::params![tid, bid, format!("lrp_{bid}"), osd, role],
+            )
+            .unwrap();
+    }
+    drop(dr_conn);
+
+    // Seed an active hold protecting `bak_hold` on `target_a`.
+    let holds_dir = root.path().join(".backup-replication/holds");
+    fs::create_dir_all(&holds_dir).unwrap();
+    fs::write(
+        holds_dir.join("hold_1.json"),
+        serde_json::to_vec(&json!({
+            "holdId": "hold_1",
+            "targetId": "target_a",
+            "backupId": "bak_hold",
+            "expiresAt": "2099-01-01T00:00:00Z",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    // Seed three retirement jobs covering topology-reject, hold-reject, and shared-blob GC.
+    let ret_dir = root.path().join(".backup-retirements");
+    fs::create_dir_all(&ret_dir).unwrap();
+    let ret_conn = Connection::open(ret_dir.join("retirements.sqlite3")).unwrap();
+    ret_conn
+        .execute_batch(
+            "CREATE TABLE copy_retirement_jobs (
+                job_id TEXT PRIMARY KEY,
+                policy_id TEXT NOT NULL,
+                backup_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                error TEXT,
+                reason TEXT,
+                bytes_reclaimed INTEGER NOT NULL DEFAULT 0,
+                sim_metadata TEXT NOT NULL DEFAULT '{}'
+            );
+            INSERT INTO copy_retirement_jobs VALUES
+                ('ret_solo', 'pol_ret', 'bak_solo', 'target_a', 'requested', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', NULL, 'test', 0, '{}'),
+                ('ret_hold', 'pol_ret', 'bak_hold', 'target_a', 'requested', '2026-11-01T00:00:01Z', '2026-11-01T00:00:01Z', NULL, 'test', 0, '{}'),
+                ('ret_gc',   'pol_ret', 'bak_gc',   'target_a', 'requested', '2026-11-01T00:00:02Z', '2026-11-01T00:00:02Z', NULL, 'test', 0, '{}');",
+        )
+        .unwrap();
+    drop(ret_conn);
+
+    let _env = EnvGuard::set(&[
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled".into()),
+    ]);
+
+    let tick = backup_worker_tick(root.path(), Some("worker-test"), Some(1_795_867_200)).unwrap();
+    assert_eq!(tick["retirementsProcessed"], json!(3));
+
+    let ret_check = Connection::open(ret_dir.join("retirements.sqlite3")).unwrap();
+    let phase_of = |jid: &str| -> (String, Option<String>) {
+        ret_check
+            .query_row(
+                "SELECT phase, error FROM copy_retirement_jobs WHERE job_id = ?1",
+                [jid],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    };
+    let (solo_phase, solo_err) = phase_of("ret_solo");
+    assert_eq!(solo_phase, "rejected");
+    assert!(
+        solo_err
+            .unwrap_or_default()
+            .contains("topology-safety-constraint")
+    );
+
+    let (hold_phase, hold_err) = phase_of("ret_hold");
+    assert_eq!(hold_phase, "rejected");
+    assert!(
+        hold_err
+            .unwrap_or_default()
+            .contains("copy-protected-by-hold")
+    );
+
+    let (gc_phase, _) = phase_of("ret_gc");
+    assert_eq!(gc_phase, "reclaimed");
+
+    let shared_path = target_a_dir
+        .join("objects/sha256")
+        .join(&d_shared[..2])
+        .join(format!("{d_shared}.age"));
+    let unique_path = target_a_dir
+        .join("objects/sha256")
+        .join(&d_unique[..2])
+        .join(format!("{d_unique}.age"));
+    assert!(
+        shared_path.is_file(),
+        "shared blob referenced by bak_keep must remain"
+    );
+    assert!(
+        !unique_path.is_file(),
+        "unreferenced unique blob must be reclaimed"
+    );
+    assert!(
+        target_a_dir
+            .join("retirements/pol_ret/bak_gc.json")
+            .is_file()
+    );
+    assert!(target_a_dir.join("receipts/bak_gc.json").is_file());
+    assert!(target_a_dir.join("commits/pol_ret/bak_gc.json").is_file());
+
+    let dr_check = Connection::open(root.path().join(".backup-dr/evidence.sqlite3")).unwrap();
+    let (rec, st): (i64, String) = dr_check
+        .query_row(
+            "SELECT recoverable, state FROM recovery_point_copies WHERE target_id = 'target_a' AND backup_id = 'bak_gc'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(rec, 0);
+    assert_eq!(st, "retired");
+}
+
+#[test]
+fn backup_worker_tick_advances_drains_retirements_and_capacity_sampling() {
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let ext = tempfile::tempdir().unwrap();
+    let src_dir = ext.path().join("drain_src");
+    let dst_dir = ext.path().join("drain_dst");
+    seed_registered_fs_target(root.path(), &src_dir, "drain_src", "fd-src", "draining");
+    seed_registered_fs_target(root.path(), &dst_dir, "drain_dst", "fd-dst", "active");
+
+    fs::create_dir_all(root.path().join(".backup-policies")).unwrap();
+    fs::write(
+        root.path().join(".backup-policies/pol_drain.json"),
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "policyId": "pol_drain",
+            "enabled": false,
+            "targetId": "drain_src",
+            "minCopies": 1,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let d_obj = hex_sha256(b"evacuate-me-blob");
+    let osd = seed_formal_copy_on_target(
+        &src_dir,
+        "drain_src",
+        "pol_drain",
+        "bak_drain_1",
+        &[(&d_obj, b"evacuate-me-blob")],
+    );
+
+    let dr_conn = seed_dr_evidence_schema(root.path());
+    dr_conn
+        .execute(
+            "INSERT INTO logical_recovery_points(logical_id, policy_id, backup_id, object_set_digest, committed_at)
+             VALUES ('lrp_drain_1', 'pol_drain', 'bak_drain_1', ?1, '2026-11-01T00:00:00Z')",
+            [&osd],
+        )
+        .unwrap();
+    dr_conn
+        .execute(
+            "INSERT INTO recovery_point_copies(target_id, policy_id, backup_id, logical_id, object_set_digest, committed_at, recoverable, role, mode, state)
+             VALUES ('drain_src', 'pol_drain', 'bak_drain_1', 'lrp_drain_1', ?1, '2026-11-01T00:00:00Z', 1, 'primary', 'required', 'healthy')",
+            [&osd],
+        )
+        .unwrap();
+    drop(dr_conn);
+
+    let drain_dir = root.path().join(".backup-drains");
+    fs::create_dir_all(&drain_dir).unwrap();
+    let drain_conn = Connection::open(drain_dir.join("drains.sqlite3")).unwrap();
+    drain_conn
+        .execute_batch(
+            "CREATE TABLE target_drain_jobs (
+                drain_id TEXT PRIMARY KEY,
+                target_id TEXT NOT NULL UNIQUE,
+                phase TEXT NOT NULL,
+                reason TEXT,
+                started_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                protected_recovery_points INTEGER DEFAULT 0,
+                remaining_required_copies INTEGER DEFAULT 0,
+                active_rebalances INTEGER DEFAULT 0,
+                bytes_remaining INTEGER DEFAULT 0,
+                error TEXT
+            );
+            INSERT INTO target_drain_jobs VALUES
+                ('drain_1', 'drain_src', 'draining', 'test-drain', '2026-11-01T00:00:00Z', '2026-11-01T00:00:00Z', 1, 1, 0, 16, NULL);",
+        )
+        .unwrap();
+    drop(drain_conn);
+
+    let _env = EnvGuard::set(&[
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled".into()),
+    ]);
+
+    let tick1 = backup_worker_tick(root.path(), Some("worker-test"), Some(1_795_867_200)).unwrap();
+    assert!(tick1["drainsProcessed"].as_u64().unwrap_or(0) >= 1);
+    assert!(tick1["retirementsProcessed"].as_u64().unwrap_or(0) >= 1);
+    assert!(tick1["capacitySamplesRecorded"].as_u64().unwrap_or(0) >= 2);
+
+    // Tick 2 observes 0 remaining live copies and 0 blockers on drain_src -> drained.
+    let tick2 = backup_worker_tick(root.path(), Some("worker-test"), Some(1_795_867_260)).unwrap();
+    assert!(tick2["drainsProcessed"].as_u64().unwrap_or(0) >= 1);
+
+    let drain_check = Connection::open(drain_dir.join("drains.sqlite3")).unwrap();
+    let phase: String = drain_check
+        .query_row(
+            "SELECT phase FROM target_drain_jobs WHERE target_id = 'drain_src'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(phase, "drained");
+
+    let target_meta: Value = serde_json::from_slice(
+        &fs::read(root.path().join(".backup-targets/drain_src.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(target_meta["drainState"], json!("drained"));
+
+    let cap_conn =
+        Connection::open(root.path().join(".resilience-capacity/capacity.sqlite3")).unwrap();
+    let obs_count: i64 = cap_conn
+        .query_row(
+            "SELECT COUNT(*) FROM resilience_capacity_observations WHERE observation_digest != ''",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(obs_count >= 2);
 }

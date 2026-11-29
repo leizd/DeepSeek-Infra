@@ -106,7 +106,7 @@ fn object_key(digest: &str) -> String {
     format!("objects/sha256/{prefix}/{digest}.age")
 }
 
-fn compute_hash_without_field(obj: &Map<String, Value>, omit_key: &str) -> String {
+pub(crate) fn compute_hash_without_field(obj: &Map<String, Value>, omit_key: &str) -> String {
     let mut body = Map::new();
     for (key, value) in obj {
         if key != omit_key {
@@ -124,7 +124,7 @@ pub fn commit_marker_valid(commit: &Map<String, Value>) -> bool {
     commit_hash == compute_hash_without_field(commit, "commitHash")
 }
 
-fn retirement_marker_valid(
+pub(crate) fn retirement_marker_valid(
     marker: &Map<String, Value>,
     receipt_bytes: &[u8],
     commit: &Map<String, Value>,

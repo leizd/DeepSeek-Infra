@@ -1102,7 +1102,7 @@ fn validate_action_admission(root: &Path, action: &Value) -> Result<(), String> 
     Ok(())
 }
 
-fn read_json_dir_records(dir: &Path) -> Vec<Value> {
+pub(crate) fn read_json_dir_records(dir: &Path) -> Vec<Value> {
     if !dir.is_dir() {
         return Vec::new();
     }
@@ -1503,7 +1503,7 @@ fn simulate_action_db(root: &Path, action: &Value) -> Result<(), String> {
     Err(format!("unsupported-simulation-type:{act_type}"))
 }
 
-fn find_receipt_and_commit(
+pub(crate) fn find_receipt_and_commit(
     target_store: &crate::backup_target_store::TargetStore,
     policy_id: &str,
     backup_id: &str,
@@ -1736,18 +1736,18 @@ fn copy_verified_ciphertext_store(
         }
         dst_store.put_bytes_if_match(
             rel_key,
-            bytes,
+            &bytes,
             &meta.etag,
             Some(expected_digest),
-            Some("application/octet-stream"),
+            "application/octet-stream",
         )?;
         return Ok(total);
     }
     dst_store.put_bytes_if_absent(
         rel_key,
-        bytes,
+        &bytes,
         Some(expected_digest),
-        Some("application/octet-stream"),
+        "application/octet-stream",
     )?;
     Ok(total)
 }
@@ -2319,9 +2319,9 @@ fn execute_replica_repair_native(
         let rp_key = crate::backup_target_store::receipt_rel_key(&backup_id);
         let _ = dest_store.put_bytes_if_absent(
             &rp_key,
-            dest_receipt_bytes,
+            &dest_receipt_bytes,
             Some(&dest_receipt_digest),
-            Some("application/json"),
+            "application/json",
         )?;
 
         let prev_marker = crate::backup_target_store::latest_commit_store(&dest_store);

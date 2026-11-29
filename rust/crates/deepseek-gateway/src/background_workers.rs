@@ -27,7 +27,7 @@ use deepseek_policy::backup_retention::chrono::{
 use deepseek_policy::core_utils::python_truthy;
 use deepseek_policy::entropy::{Entropy, SystemEntropy};
 use deepseek_policy::file_upload::cleanup_file_cache;
-use deepseek_policy::python_json::value_str;
+use deepseek_policy::python_json::{dumps_compact, value_str};
 use deepseek_policy::search::cleanup_search_cache;
 use deepseek_policy::tzif::load_iana_timezone;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -1133,6 +1133,9 @@ pub fn backup_worker_tick(
 
     let _ = reconcile_durable_recovery_leases(root, Some(current), DEFAULT_KEEPER_RENEW_SECS, None);
     let maintenance_processed = run_autonomous_resilience_pending(root, &inst, 5);
+    let drains_processed = crate::backup_drain_routes::process_pending_drains(root, 5);
+    let retirements_processed = crate::backup_retirement_routes::process_pending_retirements(5);
+    let capacity_samples_recorded = sample_fleet_capacity_tick(root, 10, Some(current));
 
     Ok(json!({
         "reclaimed": reclaimed_count,
@@ -1141,7 +1144,326 @@ pub fn backup_worker_tick(
         "executed": executed,
         "drillsExecuted": drills_executed,
         "maintenanceProcessed": maintenance_processed,
+        "drainsProcessed": drains_processed,
+        "retirementsProcessed": retirements_processed,
+        "capacitySamplesRecorded": capacity_samples_recorded,
     }))
+}
+
+fn sha256_compact_digest(value: &Value) -> String {
+    let encoded = dumps_compact(value);
+    let mut hasher = Sha256::new();
+    hasher.update(encoded.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn ensure_capacity_observations_schema(conn: &Connection) -> Result<(), AppError> {
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA busy_timeout=5000;
+         CREATE TABLE IF NOT EXISTS resilience_capacity_observations (
+             observation_key TEXT PRIMARY KEY,
+             target_id TEXT NOT NULL,
+             observed_at TEXT NOT NULL,
+             used_bytes INTEGER NOT NULL,
+             free_bytes INTEGER NOT NULL,
+             total_bytes INTEGER NOT NULL,
+             backup_bytes_written INTEGER NOT NULL DEFAULT 0,
+             replication_bytes_in INTEGER NOT NULL DEFAULT 0,
+             replication_bytes_out INTEGER NOT NULL DEFAULT 0,
+             rebalance_bytes_in INTEGER NOT NULL DEFAULT 0,
+             rebalance_bytes_out INTEGER NOT NULL DEFAULT 0,
+             active_policies INTEGER NOT NULL DEFAULT 0,
+             source TEXT NOT NULL DEFAULT 'manual',
+             probe_source TEXT NOT NULL DEFAULT 'caller',
+             target_incarnation TEXT NOT NULL DEFAULT '',
+             capacity_revision TEXT NOT NULL DEFAULT '',
+             provenance_json TEXT NOT NULL DEFAULT '{}',
+             observation_digest TEXT NOT NULL DEFAULT ''
+         );
+         CREATE INDEX IF NOT EXISTS idx_resilience_capacity_target_time
+         ON resilience_capacity_observations(target_id, observed_at);",
+    )
+    .map_err(|_| route_support::unhandled_error())?;
+    Ok(())
+}
+
+fn read_target_identity_for_capacity(
+    target: &Value,
+    target_id: &str,
+) -> Option<(String, String, String, Value, i64, String, String)> {
+    let kind = target
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("filesystem")
+        .to_string();
+    let provider = target
+        .get("provider")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&kind)
+        .to_string();
+    let quota_val = target.get("quotaBytes").cloned().unwrap_or(Value::Null);
+
+    let (identity, head) = if kind == "filesystem" {
+        let path_str = target.get("path").and_then(Value::as_str)?;
+        let marker_path = Path::new(path_str).join(".deepseek-infra-backup-target.json");
+        let raw = fs::read_to_string(&marker_path).ok()?;
+        let parsed: Value = serde_json::from_str(&raw).ok()?;
+        (parsed.clone(), parsed)
+    } else if kind == "s3" {
+        let store = open_target_store(target_id, false).ok()?;
+        let identity = store.read_json("control/identity.json").ok().flatten()?;
+        let head = store
+            .read_json("control/head.json")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| json!({}));
+        (identity, head)
+    } else {
+        return None;
+    };
+
+    if identity.get("targetId").and_then(Value::as_str) != Some(target_id) {
+        return None;
+    }
+    let incarnation = identity
+        .get("incarnationId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let target_gen = head
+        .get("targetGeneration")
+        .or_else(|| identity.get("targetGeneration"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let latest_commit = head
+        .get("latestCommitHash")
+        .or_else(|| identity.get("latestCommitHash"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("0000000000000000000000000000000000000000000000000000000000000000")
+        .to_string();
+    let identity_payload = json!({
+        "targetId": target_id,
+        "targetIncarnation": incarnation,
+        "kind": kind,
+        "provider": provider,
+        "quotaBytes": quota_val,
+        "targetGeneration": target_gen,
+        "latestCommitHash": latest_commit,
+    });
+    let identity_digest = sha256_compact_digest(&identity_payload);
+    Some((
+        kind,
+        provider,
+        incarnation,
+        quota_val,
+        target_gen,
+        identity_digest,
+        latest_commit,
+    ))
+}
+
+/// Probe registered backup targets and append durable capacity observations under `python_disabled`.
+pub(crate) fn sample_fleet_capacity_tick(
+    root: &Path,
+    limit: usize,
+    now_unix: Option<i64>,
+) -> usize {
+    if !crate::python_is_de_authorised() {
+        return 0;
+    }
+    let Ok(targets) = crate::backup_catalog_routes::list_registered_targets() else {
+        return 0;
+    };
+    if targets.is_empty() {
+        return 0;
+    }
+
+    let control_conn = open_readonly_sqlite(&root.join(".backup-control").join("control.sqlite3"))
+        .ok()
+        .flatten();
+    let dr_conn = open_readonly_sqlite(&root.join(".backup-dr").join("evidence.sqlite3"))
+        .ok()
+        .flatten();
+    let policies = list_policies_readonly(root).unwrap_or_default();
+
+    let cap_dir = root.join(".resilience-capacity");
+    if fs::create_dir_all(&cap_dir).is_err() {
+        return 0;
+    }
+    let Ok(cap_conn) = Connection::open(cap_dir.join("capacity.sqlite3")) else {
+        return 0;
+    };
+    let _ = cap_conn.busy_timeout(Duration::from_secs(5));
+    if ensure_capacity_observations_schema(&cap_conn).is_err() {
+        return 0;
+    }
+
+    let mut recorded = 0usize;
+    let fallback_ts = utc_iso_from_unix(now_unix.unwrap_or_else(|| unix_secs_plus(0)));
+
+    for target in targets.into_iter().take(limit.clamp(1, 50)) {
+        let Some(tid) = target
+            .get("targetId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Ok(probe) = crate::backup_capacity_routes::probe_target_capacity_with_probe(
+            &target,
+            tid,
+            control_conn.as_ref(),
+            dr_conn.as_ref(),
+            true,
+        ) else {
+            continue;
+        };
+        let probe_source = probe
+            .get("source")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if probe_source.is_empty() || probe_source == "unknown" {
+            continue;
+        }
+        let (Some(total), Some(used), Some(free)) = (
+            probe.get("totalBytes").and_then(Value::as_u64),
+            probe.get("usedBytes").and_then(Value::as_u64),
+            probe.get("freeBytes").and_then(Value::as_u64),
+        ) else {
+            continue;
+        };
+        if total == 0 || used > total || free > total || used.saturating_add(free) > total {
+            continue;
+        }
+        let Some((kind, provider, incarnation, quota_val, _, identity_digest, _)) =
+            read_target_identity_for_capacity(&target, tid)
+        else {
+            continue;
+        };
+
+        let observed_at = now_unix
+            .map(utc_iso_from_unix)
+            .or_else(|| {
+                probe
+                    .get("observedAt")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| fallback_ts.clone());
+        let source = format!("{}-probe", provider.trim().to_ascii_lowercase());
+        let revision_binding = json!({
+            "targetId": tid,
+            "targetIncarnation": incarnation,
+            "kind": kind,
+            "provider": provider.trim().to_ascii_lowercase(),
+            "quotaBytes": quota_val,
+            "totalBytes": total,
+            "probeSource": probe_source,
+        });
+        let capacity_revision = sha256_compact_digest(&revision_binding);
+        let probe_digest = sha256_compact_digest(&probe);
+        let provenance = json!({
+            "source": source,
+            "probeSource": probe_source,
+            "targetIncarnation": incarnation,
+            "capacityRevision": capacity_revision,
+            "observedAt": observed_at,
+            "identityDigest": identity_digest,
+            "probeDigest": probe_digest,
+            "flowCounterSource": "not-exposed-by-target-capacity-probe",
+        });
+
+        let active_policies = policies
+            .iter()
+            .filter(|p| {
+                if !p.get("enabled").and_then(Value::as_bool).unwrap_or(true) {
+                    return false;
+                }
+                let primary = p
+                    .get("primaryTargetId")
+                    .or_else(|| p.get("targetId"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("managed-local");
+                if primary == tid {
+                    return true;
+                }
+                p.get("replication")
+                    .and_then(|r| r.get("targets"))
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .any(|item| item.get("targetId").and_then(Value::as_str) == Some(tid))
+                    })
+                    .unwrap_or(false)
+            })
+            .count() as i64;
+
+        let observation_key = format!("capacity:{tid}:{incarnation}:{observed_at}");
+        let obs_payload = json!({
+            "observationKey": observation_key,
+            "targetId": tid,
+            "observedAt": observed_at,
+            "usedBytes": used,
+            "freeBytes": free,
+            "totalBytes": total,
+            "backupBytesWritten": 0,
+            "replicationBytesIn": 0,
+            "replicationBytesOut": 0,
+            "rebalanceBytesIn": 0,
+            "rebalanceBytesOut": 0,
+            "activePolicies": active_policies,
+            "source": source,
+            "probeSource": probe_source,
+            "targetIncarnation": incarnation,
+            "capacityRevision": capacity_revision,
+            "provenance": provenance,
+        });
+        let obs_digest = sha256_compact_digest(&obs_payload);
+        let provenance_json = dumps_compact(&provenance);
+        let inserted = cap_conn
+            .execute(
+                "INSERT OR IGNORE INTO resilience_capacity_observations (
+                    observation_key, target_id, observed_at, used_bytes, free_bytes, total_bytes,
+                    backup_bytes_written, replication_bytes_in, replication_bytes_out,
+                    rebalance_bytes_in, rebalance_bytes_out, active_policies,
+                    source, probe_source, target_incarnation, capacity_revision,
+                    provenance_json, observation_digest
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0, 0, 0, 0, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    observation_key,
+                    tid,
+                    observed_at,
+                    i64::try_from(used).unwrap_or(i64::MAX),
+                    i64::try_from(free).unwrap_or(i64::MAX),
+                    i64::try_from(total).unwrap_or(i64::MAX),
+                    active_policies,
+                    source,
+                    probe_source,
+                    incarnation,
+                    capacity_revision,
+                    provenance_json,
+                    obs_digest,
+                ],
+            )
+            .unwrap_or(0);
+        if inserted > 0 {
+            recorded += 1;
+        }
+    }
+    recorded
 }
 
 // --- Process-Wide Background Worker Supervisor ------------------------------

@@ -419,7 +419,7 @@ fn copy_store_object(src: &TargetStore, dst: &TargetStore, rel_key: &str) -> Res
         }
         return Ok(len);
     }
-    dst.put_bytes_if_absent(rel_key, bytes, digest, Some("application/octet-stream"))?;
+    dst.put_bytes_if_absent(rel_key, &bytes, digest, "application/octet-stream")?;
     Ok(len)
 }
 
@@ -806,4 +806,68 @@ fn handle_trigger_rebalance(headers: &HeaderMap, body: &[u8]) -> Result<Value, A
         "status": "completed",
         "jobsCreated": jobs_created,
     }))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evacuate_copy_for_drain(
+    root: &Path,
+    policy_id: &str,
+    backup_id: &str,
+    src_target_id: &str,
+    dst_target_id: &str,
+    logical_id: &str,
+    object_set_digest: &str,
+    committed_at: &str,
+    metadata: serde_json::Map<String, Value>,
+) -> Result<Value, AppError> {
+    route_support::require_native_store(
+        "backup_catalog_store",
+        "NATIVE_BACKUP_CATALOG_WRITE_NOT_OWNED",
+    )?;
+    route_support::require_native_store(
+        "backup_dr_ledger_store",
+        "NATIVE_BACKUP_DR_LEDGER_WRITE_NOT_OWNED",
+    )?;
+    let source_copy = CopyRecord {
+        target_id: src_target_id.to_string(),
+        backup_id: backup_id.to_string(),
+        logical_id: logical_id.to_string(),
+        object_set_digest: object_set_digest.to_string(),
+        committed_at: committed_at.to_string(),
+        recoverable: true,
+        state: "healthy".to_string(),
+        metadata,
+    };
+    let now_str = utc_iso_from_unix(unix_seconds());
+    let job_id = format!("rebalance_{}", SystemEntropy.new_id()?);
+    let transferred = transfer_local_replica_copy(&RebalanceCopyInput {
+        policy_id,
+        backup_id,
+        src_target_id,
+        dst_target_id,
+        source_copy: &source_copy,
+        now: &now_str,
+    })?;
+    let job_doc = json!({
+        "schemaVersion": 1,
+        "jobId": job_id,
+        "resilienceActionId": Value::Null,
+        "policyId": policy_id,
+        "backupId": backup_id,
+        "sourceTargetId": src_target_id,
+        "destTargetId": dst_target_id,
+        "reason": "autonomous-drain-evacuation",
+        "pruneSourceAfter": true,
+        "phase": "complete",
+        "bytesTransferred": transferred,
+        "createdAt": now_str,
+        "updatedAt": utc_iso_from_unix(unix_seconds()),
+    });
+    route_support::write_json_atomic(
+        &root
+            .join(".backup-rebalance")
+            .join(format!("{job_id}.json")),
+        &job_doc,
+    )?;
+    Ok(job_doc)
 }

@@ -1294,10 +1294,10 @@ fn read_existing_commit(
     let rkey = receipt_rel_key(&package.backup_id);
     let ckey = commit_marker_rel_key(&package.policy_id, schedule_slot);
     let rbytes_opt = store
-        .get_bytes(&rkey)
+        .get_bytes(&rkey, 0, None)
         .map_err(|e| app_error_to_domain(&e, "FEDERATION_REPLICA_REMOTE_COMMIT_FAILED"))?;
     let cbytes_opt = store
-        .get_bytes(&ckey)
+        .get_bytes(&ckey, 0, None)
         .map_err(|e| app_error_to_domain(&e, "FEDERATION_REPLICA_REMOTE_COMMIT_FAILED"))?;
     let (Some(rbytes), Some(cbytes)) = (rbytes_opt, cbytes_opt) else {
         return Ok(None);

@@ -1422,6 +1422,21 @@ fn execute_allowed(
                     "skipped"
                 };
                 let finished_ms = timestamp_ms(now, elapsed_millis(started));
+                record_automation_trace(
+                    automation,
+                    &run_id,
+                    trigger,
+                    if status == "success" {
+                        "completed"
+                    } else {
+                        status
+                    },
+                    started_ms,
+                    finished_ms,
+                    event,
+                    &outputs,
+                    &skipped_reason,
+                );
                 return record_with_memory(
                     automation,
                     &run_record(RunRecordInput {
@@ -1468,6 +1483,17 @@ fn execute_allowed(
         }
     }
     let finished_ms = timestamp_ms(now, elapsed_millis(started));
+    record_automation_trace(
+        automation,
+        &run_id,
+        trigger,
+        "failed",
+        started_ms,
+        finished_ms,
+        event,
+        &outputs,
+        &last_error,
+    );
     record_with_memory(
         automation,
         &run_record(RunRecordInput {
@@ -1495,6 +1521,44 @@ fn execute_allowed(
             }),
         }),
     )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_automation_trace(
+    automation: &Value,
+    run_id: &str,
+    trigger: &str,
+    status: &str,
+    started_ms: i64,
+    finished_ms: i64,
+    event: &Value,
+    outputs: &Value,
+    error: &str,
+) {
+    let _ = crate::trace_writer::record_complete_trace(
+        &crate::data_routes::workspace_root(),
+        crate::trace_writer::TraceRecordInput {
+            kind: "automation",
+            title: &python_str_or(
+                automation
+                    .get("name")
+                    .or_else(|| automation.get("automationId")),
+                "automation",
+            ),
+            status,
+            duration_ms: finished_ms.saturating_sub(started_ms),
+            metadata: &json!({
+                "automationId": text_or_empty(automation.get("automationId")),
+                "runId": run_id,
+                "trigger": trigger,
+            }),
+            span_name: "automation.run",
+            span_kind: "automation_action",
+            input: &json!({"trigger": trigger, "event": event}),
+            output: outputs,
+            error,
+        },
+    );
 }
 
 fn elapsed_millis(started: Instant) -> i64 {
