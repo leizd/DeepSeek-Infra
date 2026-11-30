@@ -831,7 +831,13 @@ fn backup_target_store_filesystem_crud_catalog_and_holds() {
     assert!(store.probe_capabilities().is_ok());
 
     // Object put/stat/get/overwrite/delete
-    let data = b"age-encryption.org/v1\n-> X25519 abc\nbody-bytes";
+    let (_secret, recipient) = deepseek_policy::backup_unlock::ephemeral_identity();
+    let encrypted = deepseek_policy::backup_unlock::encrypt_bytes_to_recipients(
+        b"age-encrypted-backup-payload",
+        &[recipient],
+    )
+    .unwrap();
+    let data = encrypted.as_slice();
     let digest = sha256_hex(data);
     assert!(
         store
@@ -877,7 +883,7 @@ fn backup_target_store_filesystem_crud_catalog_and_holds() {
     let updated = store
         .put_bytes_if_match(&obj_key, b"plain-updated", &put.etag, None, "text/plain")
         .unwrap();
-    assert!(!inspect_store_age_header(&store, &obj_key).unwrap());
+    assert!(inspect_store_age_header(&store, &obj_key).is_err());
     assert!(
         !store
             .delete_if_match(&obj_key, Some("wrong-etag"))
@@ -972,8 +978,11 @@ fn backup_target_store_filesystem_crud_catalog_and_holds() {
 
     let entries = load_store_entries(&store).unwrap();
     assert_eq!(entries.len(), 5);
-    assert!(fold_catalog_entries(&entries).unwrap().is_empty());
-    assert!(catalog_state_store(&store).unwrap().is_empty());
+    assert!(list_backups_store(&store, None).unwrap().is_empty());
+    let folded = fold_catalog_entries(&entries).unwrap();
+    assert_eq!(folded["bk_fs_1"]["deleted"], true);
+    let state = catalog_state_store(&store).unwrap();
+    assert_eq!(state["bk_fs_1"]["deleted"], true);
     assert!(!catalog_head_hash_store(&store).unwrap().is_empty());
     let _ = (
         record_remote_target_head_store(&store, 1, "abc"),
