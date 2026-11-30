@@ -45,6 +45,9 @@ class LauncherRuntime:
         return proc is not None and proc.poll() is None
 
     def start(self, credentials: LauncherCredentials) -> None:
+        from deepseek_infra.infra.native_runtime.authority import assert_production_python_allowed
+
+        assert_production_python_allowed()
         with self._lock:
             if self.is_running():
                 return

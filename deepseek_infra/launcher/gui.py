@@ -739,6 +739,9 @@ def _enable_windows_dpi_awareness() -> float:
 
 
 def main() -> None:
+    from deepseek_infra.infra.native_runtime.authority import assert_production_python_allowed
+
+    assert_production_python_allowed()
     _enable_windows_dpi_awareness()
     ctk.set_appearance_mode("dark")
     ctk.set_default_color_theme("blue")

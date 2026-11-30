@@ -67,6 +67,9 @@ def start(
     tavily_api_key: str = "",
     auth_disabled: bool = False,
 ) -> dict[str, Any]:
+    from deepseek_infra.infra.native_runtime.authority import assert_production_python_allowed
+
+    assert_production_python_allowed()
     global _HANDLE
     with _LOCK:
         if _HANDLE is not None:

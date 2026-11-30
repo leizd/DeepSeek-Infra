@@ -75,7 +75,9 @@ async def _json(request: Request) -> dict[str, Any]:
 
 def create_federation_app(*, node: Any, operator_token: str) -> FastAPI:
     """Create the dedicated Federation API without exposing local workspace auth."""
+    from deepseek_infra.infra.native_runtime.authority import assert_production_python_allowed
 
+    assert_production_python_allowed()
     if not isinstance(operator_token, str) or len(operator_token) < 16:
         raise ValueError("federation operator token must contain at least 16 characters")
     app = FastAPI(title="DeepSeek Infra Federation", version="1")

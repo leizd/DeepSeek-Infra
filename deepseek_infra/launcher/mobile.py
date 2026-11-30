@@ -111,6 +111,9 @@ def print_mobile_banner(computer_url: str, phone_url: str, opened: bool) -> None
 
 
 def main(argv: list[str] | None = None) -> int:
+    from deepseek_infra.infra.native_runtime.authority import assert_production_python_allowed
+
+    assert_production_python_allowed()
     args = parse_args(argv)
     host, port = configure_environment(args)
 
