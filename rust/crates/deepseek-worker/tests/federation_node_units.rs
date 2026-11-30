@@ -245,9 +245,15 @@ fn mod_helpers_and_validation_matrix() {
     let e3 = FederationNodeError::with_status("FEDERATION_CUSTOM", 418);
     assert_eq!(e3.http_status(), 418);
 
-    assert_eq!(domain_http_status("FEDERATION_LOOPBACK_REQUIRED"), 403);
+    assert_eq!(
+        domain_http_status("FEDERATION_OPERATOR_LOOPBACK_REQUIRED"),
+        403
+    );
+    assert_eq!(domain_http_status("FEDERATION_PEER_REVOKED"), 403);
+    assert_eq!(domain_http_status("FEDERATION_PEER_NOT_ACTIVE"), 403);
     assert_eq!(domain_http_status("FEDERATION_THING_TOO_LARGE"), 413);
-    assert_eq!(domain_http_status("FEDERATION_QUOTA_EXCEEDED"), 429);
+    assert_eq!(domain_http_status("FEDERATION_COMPONENT_TOO_LARGE"), 413);
+    assert_eq!(domain_http_status("FEDERATION_QUOTA_EXCEEDED"), 409);
     assert_eq!(domain_http_status("FEDERATION_MISSING_NOT_FOUND"), 404);
     assert_eq!(domain_http_status("FEDERATION_CONFLICT_ERROR"), 409);
 
@@ -595,22 +601,42 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
     );
     assert!(
         reg_a
-            .require_active_signer("fleet-b", cert_b_key_id, now_ts, "ERR_SIG")
+            .require_active_signer(
+                "fleet-b",
+                cert_b_key_id,
+                now_ts,
+                deepseek_federation::PURPOSE_REPLICA_ATTESTATION,
+            )
             .is_ok()
     );
     assert!(
         reg_a
-            .require_active_signer("fleet-b", cert_b_key_id, now_ts + 999_999, "ERR_SIG")
+            .require_active_signer(
+                "fleet-b",
+                cert_b_key_id,
+                now_ts + 999_999,
+                deepseek_federation::PURPOSE_REPLICA_ATTESTATION,
+            )
             .is_err()
     );
     assert!(
         reg_a
-            .require_local_signer(&signer_a, now_ts, 0, "ERR_LOC")
+            .require_local_signer(
+                &signer_a,
+                now_ts,
+                0,
+                deepseek_federation::PURPOSE_REPLICA_ATTESTATION,
+            )
             .is_ok()
     );
     assert!(
         reg_a
-            .require_local_signer(&signer_b, now_ts, 0, "ERR_LOC")
+            .require_local_signer(
+                &signer_b,
+                now_ts,
+                0,
+                deepseek_federation::PURPOSE_REPLICA_ATTESTATION,
+            )
             .is_err()
     );
 
@@ -949,7 +975,8 @@ fn receiver_declaration_streaming_assembly_and_errors() {
         json!({"controlObjectDigest": plain_sha256_hex(b"wrong-ctl")}),
         json!({"objects": []}),
         json!({"size": 999_999}),
-        json!({"snapshotKind": "incremental", "chainDepth": 1}),
+        json!({"snapshotKind": ""}),
+        json!({"chainDepth": true}),
     ] {
         let mut bad_r = receipt_val.clone();
         for (k, v) in mutate.as_object().unwrap() {
