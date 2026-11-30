@@ -1053,11 +1053,17 @@ func TestNativeAgentTaskProcess(t *testing.T) {
 	}
 	run, found, err := control.AgentRunMetadata(claim.RunId)
 	expectedCursor := int64(4)
-	if scenario == "task-success" || scenario == "synthesis-success" {
+	if scenario == "task-success" || scenario == "task-tools" || scenario == "synthesis-success" {
 		expectedCursor = 6
 	}
 	if err != nil || !found || run.NextIndex != expectedCursor || run.Status != "running" {
-		t.Fatal("task run cursor/status mismatch")
+		t.Fatalf("task run cursor/status mismatch: err=%v found=%v next=%d want=%d status=%s", err, found, run.NextIndex, expectedCursor, run.Status)
+	}
+	if scenario == "task-tools" {
+		projected, err := control.AgentRunEventsAfter(claim.RunId, 3, 10)
+		if err != nil || len(projected) != 2 || projected[0].Type != "agent_tool_request" || projected[1].Type != "agent_tool_result" {
+			t.Fatalf("task-tools did not project exactly its retained driver request and result: err=%v events=%d", err, len(projected))
+		}
 	}
 	if scenario == "task-success" || scenario == "synthesis-success" {
 		for _, node := range []string{"coder", "critic"} {
@@ -1119,7 +1125,7 @@ func TestNativeAgentTaskProcess(t *testing.T) {
 		}
 	} else {
 		incomplete := &agentv1.CompleteAgentTasksRequest{SchemaVersion: 1, OperationId: "complete-unresolved-task-phase", Actor: "operator:agent-test",
-			Fence: claim.Fence, RunId: claim.RunId, Owner: claim.Owner, ClaimToken: claim.ClaimToken, ExpectedIndex: 4}
+			Fence: claim.Fence, RunId: claim.RunId, Owner: claim.Owner, ClaimToken: claim.ClaimToken, ExpectedIndex: expectedCursor}
 		if _, err := nodes.CompleteTasks(controlRPCContext(t, testInternalBearer), incomplete); err == nil {
 			t.Fatal("unresolved task completed its phase")
 		}

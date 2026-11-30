@@ -428,7 +428,7 @@ def planner_process_cases(binary: Path, go_environment: dict[str, str], worker: 
                 write_ready(case / "worker-synthesis-restarted.json", dict(public_ready, Target=target))
             code = producer.wait(timeout=180)
             result = json.loads((case / "process-result.json").read_text(encoding="utf-8")) if code == 0 else {}
-            expected_calls = 3 if scenario == "synthesis-success" else (2 if scenario == "task-success" else 1)
+            expected_calls = 3 if scenario == "synthesis-success" else (2 if scenario in {"task-success", "task-tools"} else 1)
             if code or result.get("status") != "PASS" or result.get("scenario") != scenario or len(received) != expected_calls:
                 raise RuntimeError(f"Planner process qualification failed: {scenario}, exit={code}, HTTP requests={len(received)}")
             sent = received[0]
