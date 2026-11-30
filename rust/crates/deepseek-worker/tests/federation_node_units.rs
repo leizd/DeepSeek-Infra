@@ -239,7 +239,7 @@ fn mod_helpers_and_validation_matrix() {
     let e1 = FederationNodeError::new("FEDERATION_OPERATOR_AUTH_REQUIRED");
     assert_eq!(e1.http_status(), 401);
     assert!(e1.to_string().contains("FEDERATION_OPERATOR_AUTH_REQUIRED"));
-    let e2 = FederationNodeError::with_message("FEDERATION_NOT_FOUND_ITEM", "gone");
+    let e2 = FederationNodeError::with_message("FEDERATION_ITEM_NOT_FOUND", "gone");
     assert_eq!(e2.http_status(), 404);
     assert_eq!(e2.message, "gone");
     let e3 = FederationNodeError::with_status("FEDERATION_CUSTOM", 418);
@@ -537,19 +537,35 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
             .is_err()
     );
 
-    // Pending -> Require active error -> Activate -> Conflict on changed metadata
+    // Pending peer rejects active lookup; active peer rejects conflicting identity for same fleet
+    let (id_pending, _, _) = make_fleet("fleet-pending", &nb, &exp, &now_iso);
+    let (id_b_conflict, _, _) = make_fleet("fleet-b", &nb, &exp, &now_iso);
     reg_a
-        .pin_peer_identity(&id_b, &meta_sample("cn-b"), "actor", "pin", false, now_ts)
+        .pin_peer_identity(
+            &id_pending,
+            &meta_sample("cn-p"),
+            "actor",
+            "pin",
+            false,
+            now_ts,
+        )
         .unwrap();
-    assert!(reg_a.require_active_peer("fleet-b").is_err());
-    assert!(reg_a.get_peer("fleet-b").unwrap().is_some());
+    assert!(reg_a.require_active_peer("fleet-pending").is_err());
+    assert!(reg_a.get_peer("fleet-pending").unwrap().is_some());
     reg_a
         .pin_peer_identity(&id_b, &meta_sample("cn-b"), "actor", "act", true, now_ts)
         .unwrap();
     assert!(reg_a.require_active_peer("fleet-b").is_ok());
     assert!(
         reg_a
-            .pin_peer_identity(&id_b, &meta_sample("cn-c"), "actor", "chg", true, now_ts)
+            .pin_peer_identity(
+                &id_b_conflict,
+                &meta_sample("cn-c"),
+                "actor",
+                "chg",
+                true,
+                now_ts
+            )
             .is_err()
     );
 
@@ -570,7 +586,7 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
         .accept_online_signer("fleet-a", &bundle_a["certificate"], "actor", now_ts)
         .unwrap();
 
-    let cert_b_key_id = bundle_b["certificate"]["keyId"].as_str().unwrap();
+    let cert_b_key_id = bundle_b["certificate"]["signerKeyId"].as_str().unwrap();
     assert!(
         reg_a
             .get_online_signer("fleet-b", cert_b_key_id)
@@ -697,7 +713,7 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
                 "pol_1",
                 "bk_1",
                 &osd,
-                "pref-b/",
+                "federation/pref-b/",
                 1024,
                 now_ts
             )
@@ -705,7 +721,16 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
     );
     let grant = reg_b
         .issue_ingress_grant(
-            &signer_b, "fleet-a", ch_nonce, &tid, "pol_1", "bk_1", &osd, "pref-b/", 1024, now_ts,
+            &signer_b,
+            "fleet-a",
+            ch_nonce,
+            &tid,
+            "pol_1",
+            "bk_1",
+            &osd,
+            "federation/pref-b/",
+            1024,
+            now_ts,
         )
         .unwrap();
     let grant_id = grant["grantId"].as_str().unwrap();
@@ -742,7 +767,7 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
     // Authorize ingress write: bad write_id, bad prefix, quota exceeded, valid, idempotent, conflict
     assert!(
         reg_b
-            .authorize_ingress_write(grant_id, "bad write", "pref-b/a", 10, now_ts)
+            .authorize_ingress_write(grant_id, "bad write", "federation/pref-b/a", 10, now_ts)
             .is_err()
     );
     assert!(
@@ -752,24 +777,24 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
     );
     assert!(
         reg_b
-            .authorize_ingress_write(grant_id, "w-2", "pref-b/a", 2048, now_ts)
+            .authorize_ingress_write(grant_id, "w-2", "federation/pref-b/a", 2048, now_ts)
             .is_err()
     );
     assert!(
         reg_b
-            .authorize_ingress_write(grant_id, "w-3", "pref-b/obj1", 100, now_ts)
+            .authorize_ingress_write(grant_id, "w-3", "federation/pref-b/obj1", 100, now_ts)
             .is_ok()
     );
     // Idempotent retry
     assert!(
         reg_b
-            .authorize_ingress_write(grant_id, "w-3", "pref-b/obj1", 100, now_ts)
+            .authorize_ingress_write(grant_id, "w-3", "federation/pref-b/obj1", 100, now_ts)
             .is_ok()
     );
     // Conflicting reuse
     assert!(
         reg_b
-            .authorize_ingress_write(grant_id, "w-3", "pref-b/obj2", 100, now_ts)
+            .authorize_ingress_write(grant_id, "w-3", "federation/pref-b/obj2", 100, now_ts)
             .is_err()
     );
 
@@ -899,7 +924,7 @@ fn receiver_declaration_streaming_assembly_and_errors() {
             "pol_rx",
             "bk_rx_1",
             &fed_osd,
-            &format!("federated/fleet-a/{tid}/"),
+            &format!("federation/fleet-a/{tid}/"),
             1024 * 1024,
             now_ts,
         )
@@ -1172,7 +1197,7 @@ fn custody_durability_ledger_and_dr_errors() {
     assert_eq!(ledger.local_fleet_id(), "fleet-a");
     assert!(FederatedDurabilityLedger::open(&dur_path, id_b.clone()).is_err());
 
-    let (control_bytes, payload_bytes, receipt, receipt_val, commit, commit_bytes) =
+    let (control_bytes, payload_bytes, receipt, receipt_val, commit, _commit_bytes) =
         build_synthetic_package(&now_iso, "pol_dur", "bk_dur_1");
     let _ = (control_bytes, payload_bytes);
     let fed_osd = format!("sha256:{}", receipt.object_set_digest);
@@ -1204,13 +1229,32 @@ fn custody_durability_ledger_and_dr_errors() {
     .unwrap();
     advance_sequentially(&jb, &tid, STATE_REMOTE_COMMITTED, now_ts);
 
+    let tid_hex = tid.strip_prefix("sha256:").unwrap();
+    let mut remote_receipt = receipt.clone();
+    remote_receipt.run_id = format!("fed-replica-{tid_hex}");
+    remote_receipt.schedule_slot = format!("federation/replica/{tid}");
+    remote_receipt.validate().unwrap();
+    let remote_receipt_bytes = remote_receipt.canonical_bytes().unwrap();
+    let remote_receipt_val: Value = serde_json::from_slice(&remote_receipt_bytes).unwrap();
+    let mut remote_commit = commit.clone();
+    remote_commit.run_id = remote_receipt.run_id.clone();
+    remote_commit.schedule_slot = remote_receipt.schedule_slot.clone();
+    remote_commit.slot_digest = slot_digest(&remote_receipt.schedule_slot);
+    remote_commit.receipt_digest = remote_receipt.digest().unwrap();
+    remote_commit.commit_hash = String::new();
+    remote_commit.commit_hash = remote_commit.compute_hash().unwrap();
+    remote_commit
+        .validate_against_receipt(&remote_receipt, &remote_receipt_bytes)
+        .unwrap();
+    let remote_commit_bytes = remote_commit.canonical_bytes().unwrap();
+
     let commit_out = ReplicaCommitOutput {
         transfer_id: tid.clone(),
         target_id: "s3-b".to_string(),
-        receipt: receipt_val.clone(),
-        commit: serde_json::to_value(&commit).unwrap(),
-        receipt_bytes: receipt.canonical_bytes().unwrap(),
-        commit_bytes: commit_bytes.clone(),
+        receipt: remote_receipt_val,
+        commit: serde_json::to_value(&remote_commit).unwrap(),
+        receipt_bytes: remote_receipt_bytes,
+        commit_bytes: remote_commit_bytes.clone(),
         fencing_token: 1,
         converged: true,
         reconciled: true,
@@ -1232,7 +1276,7 @@ fn custody_durability_ledger_and_dr_errors() {
             &ja,
             &receipt_val,
             &commit_out.receipt_bytes,
-            &commit_bytes,
+            &remote_commit_bytes,
             now_ts
         )
         .is_err()
@@ -1246,7 +1290,7 @@ fn custody_durability_ledger_and_dr_errors() {
             &ja,
             &receipt_val,
             &commit_out.receipt_bytes,
-            &commit_bytes,
+            &remote_commit_bytes,
             now_ts
         )
         .is_ok()
@@ -1485,10 +1529,10 @@ fn node_state_and_load_config_errors() {
     assert!(node.verify_dr_attestation("bad-tid", &json!({})).is_err());
 
     // FederationNode::new identity mismatch check
-    let ja =
-        FederatedTransferJournal::open(&tmp.path().join("ja-m.sqlite3"), id_a.clone()).unwrap();
     let jb =
         FederatedTransferJournal::open(&tmp.path().join("jb-m.sqlite3"), id_b.clone()).unwrap();
+    let jb_mismatch =
+        FederatedTransferJournal::open(&tmp.path().join("jb-m2.sqlite3"), id_b.clone()).unwrap();
     let recv_bad = FederatedReplicaReceiver::open(
         &tmp.path().join("rb-m.sqlite3"),
         &tmp.path().join("st-m"),
@@ -1501,7 +1545,7 @@ fn node_state_and_load_config_errors() {
             id_a.clone(),
             signer_a,
             reg_a,
-            ja,
+            jb_mismatch,
             recv_bad,
             FederatedDurabilityLedger::open(&tmp.path().join("dm.sqlite3"), id_a).unwrap(),
             FederationCustodyCapabilityRegistry::open(&tmp.path().join("cm.sqlite3"), id_b)
