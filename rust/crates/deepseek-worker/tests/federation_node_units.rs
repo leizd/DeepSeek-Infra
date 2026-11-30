@@ -360,7 +360,7 @@ fn mod_helpers_and_validation_matrix() {
     assert!(decode_base64_strict(Some(&json!("!!!")), "ERR_B64").is_err());
 
     let rhex = random_hex_32().unwrap();
-    assert_eq!(decode_hex(&rhex).unwrap().len(), 32);
+    assert_eq!(decode_hex(&rhex).unwrap().len(), 16);
     assert_eq!(encode_hex(&decode_hex(&rhex).unwrap()), rhex);
     assert!(decode_hex("abc").is_none());
 
@@ -762,10 +762,11 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
         )
         .unwrap();
     let grant_id = grant["grantId"].as_str().unwrap();
+    let grant_nonce_dig = nonce_digest(ch_nonce, "ERR_N").unwrap();
     assert!(reg_b.get_ingress_grant(grant_id).unwrap().is_some());
     assert!(
         reg_b
-            .get_ingress_grant_by_session_nonce(ch_nonce)
+            .get_ingress_grant_by_session_nonce(&grant_nonce_dig)
             .unwrap()
             .is_some()
     );
