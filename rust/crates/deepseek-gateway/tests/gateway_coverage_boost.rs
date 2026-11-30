@@ -215,17 +215,21 @@ fn mcp_hub_protocol_tools_resources_and_prompts() {
         tmp.path().to_string_lossy().into_owned(),
     )]);
 
-    // Invalid UTF-8 & malformed JSON & non-object
+    // Empty, invalid UTF-8, malformed JSON, & non-object return JSON-RPC errors with HTTP 200
+    let (code, body) = handle_mcp_bytes(b"");
+    assert_eq!(code, 200);
+    assert_eq!(body.unwrap()["error"]["code"], -32600);
+
     let (code, body) = handle_mcp_bytes(&[0xff, 0xfe]);
-    assert_eq!(code, 400);
+    assert_eq!(code, 200);
     assert_eq!(body.unwrap()["error"]["code"], -32700);
 
     let (code, body) = handle_mcp_bytes(b"{not-json");
-    assert_eq!(code, 400);
+    assert_eq!(code, 200);
     assert_eq!(body.unwrap()["error"]["code"], -32700);
 
     let (code, body) = handle_mcp_bytes(b"[1,2]");
-    assert_eq!(code, 400);
+    assert_eq!(code, 200);
     assert_eq!(body.unwrap()["error"]["code"], -32600);
 
     // Notification returns 202 and None
@@ -725,13 +729,16 @@ async fn a2a_control_unconfigured_errors_and_mtls_grpc_roundtrip() {
 
     // message/send valid -> Submit
     let r = a2a_control::handle_bytes(
-        br#"{"jsonrpc":"2.0","id":2,"method":"message/send","params":{"contextId":"ctx-1","message":{"parts":[{"text":"hello a2a"}]}}}"#,
+        br#"{"jsonrpc":"2.0","id":2,"method":"message/send","params":{"contextId":"ctx-1","message":{"parts":[{"kind":"text","text":"hello a2a"}]}}}"#,
         "orchestrator",
     )
     .await;
     let body = to_bytes(r.into_body(), usize::MAX).await.unwrap();
     let parsed: Value = serde_json::from_slice(&body).unwrap();
-    assert_eq!(parsed["result"]["id"], "task_orchestrator");
+    assert_eq!(
+        parsed["result"]["id"], "task_orchestrator",
+        "unexpected: {parsed}"
+    );
 
     // tasks/list, tasks/get (found + missing + empty id), tasks/cancel
     let r = a2a_control::handle_bytes(
@@ -783,7 +790,7 @@ async fn a2a_control_unconfigured_errors_and_mtls_grpc_roundtrip() {
 
     // message/stream + tasks/resubscribe SSE streams
     let r = a2a_control::handle_bytes(
-        br#"{"jsonrpc":"2.0","id":7,"method":"message/stream","params":{"message":{"parts":[{"text":"stream-run"}]}}}"#,
+        br#"{"jsonrpc":"2.0","id":7,"method":"message/stream","params":{"message":{"parts":[{"kind":"text","text":"stream-run"}]}}}"#,
         "orchestrator",
     )
     .await;
@@ -818,7 +825,9 @@ fn backup_target_store_filesystem_crud_catalog_and_holds() {
     assert_eq!(store.kind(), "filesystem");
     assert!(store.filesystem_root().is_some());
     assert!(!store.display_name().is_empty());
-    assert_eq!(store.check_liveness()["ok"], true);
+    assert_eq!(store.check_liveness()["status"], "unavailable");
+    std::fs::create_dir_all(root.join("fs-store")).unwrap();
+    assert_eq!(store.check_liveness()["status"], "available");
     assert!(store.probe_capabilities().is_ok());
 
     // Object put/stat/get/overwrite/delete

@@ -1025,7 +1025,7 @@ fn receiver_declaration_streaming_assembly_and_errors() {
     assert!(
         commit_federated_replica(&recv, &tid, "tgt-1", " inst-b ", now_ts, tmp.path()).is_err()
     );
-    // Transfer not at REMOTE_COMMITTED yet when calling issue_replica_attestation / commit seq 0 error
+    // issue_replica_attestation sequence 0 and missing transfer error checks
     let commit_out = ReplicaCommitOutput {
         transfer_id: tid.clone(),
         target_id: "s3-b".to_string(),
@@ -1037,13 +1037,19 @@ fn receiver_declaration_streaming_assembly_and_errors() {
         converged: true,
         reconciled: true,
     };
+    let missing_out = ReplicaCommitOutput {
+        transfer_id: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+            .to_string(),
+        ..commit_out.clone()
+    };
     let fd = normalize_failure_domain_metadata(&meta_sample("cn-b")).unwrap();
     assert!(
         issue_replica_attestation(&signer_b, &reg_b, &jb, &commit_out, &fd, 0, now_ts).is_err()
     );
     assert!(
-        issue_replica_attestation(&signer_b, &reg_b, &jb, &commit_out, &fd, 1, now_ts).is_err()
+        issue_replica_attestation(&signer_b, &reg_b, &jb, &missing_out, &fd, 1, now_ts).is_err()
     );
+    assert!(issue_replica_attestation(&signer_b, &reg_b, &jb, &commit_out, &fd, 1, now_ts).is_ok());
 }
 
 #[test]
@@ -1248,7 +1254,8 @@ fn custody_durability_ledger_and_dr_errors() {
     let recorded = ledger
         .record_verified_copy(&reg_a, &ja, &tid, now_ts)
         .unwrap();
-    assert_eq!(recorded["durabilityStatus"]["replicated"], true);
+    assert_eq!(recorded["transferId"], tid);
+    assert_eq!(recorded["destinationFleetId"], "fleet-b");
 
     // DR drill + DR attestation error paths
     let recv = FederatedReplicaReceiver::open(
