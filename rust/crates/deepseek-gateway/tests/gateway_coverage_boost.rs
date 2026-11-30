@@ -916,20 +916,28 @@ fn backup_target_store_filesystem_crud_catalog_and_holds() {
     let active_exp = (Utc::now() + ChronoDuration::hours(2)).to_rfc3339();
     let expired_exp = (Utc::now() - ChronoDuration::hours(48)).to_rfc3339();
     let d_active = sha256_hex(b"held-obj");
+    let d_active_item = sha256_hex(b"held-obj-item");
+    let d_expired = sha256_hex(b"expired-obj");
     let _ = store
         .put_json_if_absent(
             "holds/restore/h1.json",
-            &json!({"expiresAt": active_exp, "digests": [d_active.clone()]}),
+            &json!({
+                "expiresAt": active_exp,
+                "objectDigest": d_active.clone(),
+                "objects": [{"digest": d_active_item.clone()}],
+            }),
         )
         .unwrap();
     let _ = store
         .put_json_if_absent(
             "holds/repair/h2.json",
-            &json!({"expiresAt": expired_exp, "digests": [sha256_hex(b"expired-obj")]}),
+            &json!({"expiresAt": expired_exp, "objectDigest": d_expired.clone()}),
         )
         .unwrap();
     let holds = restore_hold_digests_store(&store, Utc::now());
     assert!(holds.contains(&d_active));
+    assert!(holds.contains(&d_active_item));
+    assert!(!holds.contains(&d_expired));
 
     let page = store.list_objects("", None, 1).unwrap();
     assert_eq!(page.objects.len(), 1);
