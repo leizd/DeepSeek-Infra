@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -33,11 +33,13 @@ use deepseek_worker::federation_node::NODE_CONFIG_SCHEMA;
 use deepseek_worker::federation_node::custody_dr::FEDERATED_DURABILITY_STATUS_SCHEMA;
 use deepseek_worker::federation_node::http::{
     MAX_FEDERATION_COMPONENT_BYTES, OPERATOR_TOKEN_HEADER, create_federation_router,
+    load_tls_acceptor, serve_federation_listener,
 };
 use deepseek_worker::federation_node::load_federation_node;
 use deepseek_worker::federation_node::trust::PeerTrustRegistry;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 const GW_TOKEN: &str = "federation-test-gateway-token";
 const OP_TOKEN_A: &str = "operator-token-fleet-a-480";
@@ -751,11 +753,49 @@ async fn http_operator_guards_and_component_checks_fail_closed() {
     const _: () = assert!(MAX_FEDERATION_COMPONENT_BYTES == 512 * 1024 * 1024);
 }
 
+struct TmpView<'a>(&'a Path);
+
+impl TmpView<'_> {
+    fn path(&self) -> &Path {
+        self.0
+    }
+}
+
+struct TaskAbortGuard(Option<tokio::task::JoinHandle<()>>);
+
+impl Drop for TaskAbortGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_fleet_end_to_end_http_and_tls_federation_and_dr_drill() {
+    run_two_fleet_ceremony(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_fleet_inprocess_http_tls_and_error_matrix() {
+    run_two_fleet_ceremony(true).await;
+}
+
+async fn run_two_fleet_ceremony(in_process: bool) {
     let (s3_ep, s3_state, _s3_handle) = spawn_mock_s3().await;
-    let tmp_a = tempfile::tempdir().unwrap();
-    let tmp_b = tempfile::tempdir().unwrap();
+    let shared_tmp = tempfile::tempdir().unwrap();
+    let sep_tmp_a = tempfile::tempdir().unwrap();
+    let sep_tmp_b = tempfile::tempdir().unwrap();
+    let tmp_a = TmpView(if in_process {
+        shared_tmp.path()
+    } else {
+        sep_tmp_a.path()
+    });
+    let tmp_b = TmpView(if in_process {
+        shared_tmp.path()
+    } else {
+        sep_tmp_b.path()
+    });
     let static_dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(static_dir.path().join("ui")).unwrap();
     std::fs::write(static_dir.path().join("ui/index.html"), "<!doctype html>").unwrap();
@@ -935,57 +975,108 @@ async fn two_fleet_end_to_end_http_and_tls_federation_and_dr_drill() {
     std::fs::write(&cert_path, &cert_pem).unwrap();
     std::fs::write(&key_path, key_pair.serialize_pem()).unwrap();
 
-    let port_a = free_loopback_port();
-    let port_b = free_loopback_port();
+    let mut _inproc_env: Option<EnvGuard> = None;
+    let mut _guard_a: Option<ChildGuard> = None;
+    let mut _guard_b: Option<ChildGuard> = None;
+    let mut _task_a: Option<TaskAbortGuard> = None;
+    let mut _task_b: Option<TaskAbortGuard> = None;
+    let mut inproc_router_a: Option<Router> = None;
 
-    let child_a = Command::new(fed_bin())
-        .args([
-            "--config",
-            cfg_a.to_str().unwrap(),
-            "--port",
-            &port_a.to_string(),
-        ])
-        .env("DEEPSEEK_INFRA_ROOT", tmp_a.path())
-        .env("DEEPSEEK_RUNTIME_MODE", "python_disabled")
-        .env("DEEPSEEK_FEDERATION_OPERATOR_TOKEN", OP_TOKEN_A)
-        .env("DEEPSEEK_FEDERATION_SIGNER_PASSPHRASE", SIGNER_PASS)
-        .env("AWS_ACCESS_KEY_ID", "test-ak")
-        .env("AWS_SECRET_ACCESS_KEY", "test-sk")
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _guard_a = ChildGuard(Some(child_a));
+    let (port_a, port_b) = if in_process {
+        _inproc_env = Some(EnvGuard::set(&[
+            (
+                "DEEPSEEK_INFRA_ROOT",
+                shared_tmp.path().to_string_lossy().into_owned(),
+            ),
+            ("DEEPSEEK_RUNTIME_MODE", "python_disabled".to_string()),
+            ("AWS_ACCESS_KEY_ID", "test-ak".to_string()),
+            ("AWS_SECRET_ACCESS_KEY", "test-sk".to_string()),
+        ]));
 
-    let mut cmd_b = Command::new(fed_bin());
-    cmd_b
-        .args([
-            "--config",
-            cfg_b.to_str().unwrap(),
-            "--host",
-            "127.0.0.1",
-            "--port",
-            &port_b.to_string(),
-            "--allow-non-loopback",
-            "--ssl-certfile",
-            cert_path.to_str().unwrap(),
-            "--ssl-keyfile",
-            key_path.to_str().unwrap(),
-            "--recovery-identity-stdin",
-        ])
-        .env("DEEPSEEK_INFRA_ROOT", tmp_b.path())
-        .env("DEEPSEEK_RUNTIME_MODE", "python_disabled")
-        .env("DEEPSEEK_FEDERATION_OPERATOR_TOKEN", OP_TOKEN_B)
-        .env("DEEPSEEK_FEDERATION_SIGNER_PASSPHRASE", SIGNER_PASS)
-        .env("AWS_ACCESS_KEY_ID", "test-ak")
-        .env("AWS_SECRET_ACCESS_KEY", "test-sk")
-        .stdin(Stdio::piped());
-    let mut child_b = cmd_b.spawn().unwrap();
-    {
-        let mut sin = child_b.stdin.take().unwrap();
-        sin.write_all(recovery_secret.as_bytes()).unwrap();
-        sin.write_all(b"\n").unwrap();
-    }
-    let _guard_b = ChildGuard(Some(child_b));
+        let node_a = load_federation_node(&cfg_a, SIGNER_PASS.as_bytes(), None).unwrap();
+        assert_eq!(
+            create_federation_router(
+                load_federation_node(&cfg_a, SIGNER_PASS.as_bytes(), None).unwrap(),
+                "short"
+            )
+            .unwrap_err()
+            .code,
+            "FEDERATION_OPERATOR_TOKEN_INVALID"
+        );
+        let router_a = create_federation_router(node_a, OP_TOKEN_A).unwrap();
+        inproc_router_a = Some(router_a.clone());
+
+        let rec_id = Zeroizing::new(recovery_secret.clone().into_bytes());
+        let node_b = load_federation_node(&cfg_b, SIGNER_PASS.as_bytes(), Some(&rec_id)).unwrap();
+        let router_b = create_federation_router(node_b, OP_TOKEN_B).unwrap();
+        let tls_b = load_tls_acceptor(&cert_path, &key_path).unwrap();
+
+        let listener_a = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pa = listener_a.local_addr().unwrap().port();
+        let listener_b = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pb = listener_b.local_addr().unwrap().port();
+
+        _task_a = Some(TaskAbortGuard(Some(tokio::spawn(async move {
+            let _ = serve_federation_listener(listener_a, router_a, None).await;
+        }))));
+        _task_b = Some(TaskAbortGuard(Some(tokio::spawn(async move {
+            let _ = serve_federation_listener(listener_b, router_b, Some(tls_b)).await;
+        }))));
+        (pa, pb)
+    } else {
+        let pa = free_loopback_port();
+        let pb = free_loopback_port();
+
+        let child_a = Command::new(fed_bin())
+            .args([
+                "--config",
+                cfg_a.to_str().unwrap(),
+                "--port",
+                &pa.to_string(),
+            ])
+            .env("DEEPSEEK_INFRA_ROOT", tmp_a.path())
+            .env("DEEPSEEK_RUNTIME_MODE", "python_disabled")
+            .env("DEEPSEEK_FEDERATION_OPERATOR_TOKEN", OP_TOKEN_A)
+            .env("DEEPSEEK_FEDERATION_SIGNER_PASSPHRASE", SIGNER_PASS)
+            .env("AWS_ACCESS_KEY_ID", "test-ak")
+            .env("AWS_SECRET_ACCESS_KEY", "test-sk")
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        _guard_a = Some(ChildGuard(Some(child_a)));
+
+        let mut cmd_b = Command::new(fed_bin());
+        cmd_b
+            .args([
+                "--config",
+                cfg_b.to_str().unwrap(),
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &pb.to_string(),
+                "--allow-non-loopback",
+                "--ssl-certfile",
+                cert_path.to_str().unwrap(),
+                "--ssl-keyfile",
+                key_path.to_str().unwrap(),
+                "--recovery-identity-stdin",
+            ])
+            .env("DEEPSEEK_INFRA_ROOT", tmp_b.path())
+            .env("DEEPSEEK_RUNTIME_MODE", "python_disabled")
+            .env("DEEPSEEK_FEDERATION_OPERATOR_TOKEN", OP_TOKEN_B)
+            .env("DEEPSEEK_FEDERATION_SIGNER_PASSPHRASE", SIGNER_PASS)
+            .env("AWS_ACCESS_KEY_ID", "test-ak")
+            .env("AWS_SECRET_ACCESS_KEY", "test-sk")
+            .stdin(Stdio::piped());
+        let mut child_b = cmd_b.spawn().unwrap();
+        {
+            let mut sin = child_b.stdin.take().unwrap();
+            sin.write_all(recovery_secret.as_bytes()).unwrap();
+            sin.write_all(b"\n").unwrap();
+        }
+        _guard_b = Some(ChildGuard(Some(child_b)));
+        (pa, pb)
+    };
 
     let base_a = format!("http://127.0.0.1:{port_a}");
     let base_b = format!("https://127.0.0.1:{port_b}");
@@ -1291,6 +1382,154 @@ async fn two_fleet_end_to_end_http_and_tls_federation_and_dr_drill() {
         .unwrap();
     assert_eq!(dr_ver.status(), StatusCode::OK);
     let _ = FEDERATED_DURABILITY_STATUS_SCHEMA;
+
+    if let Some(router_a) = inproc_router_a {
+        // TLS config error branches
+        assert!(load_tls_acceptor(&tmp_b.path().join("missing.pem"), &key_path).is_err());
+        let bad_cert = tmp_b.path().join("bad-cert.pem");
+        let bad_key = tmp_b.path().join("bad-key.pem");
+        std::fs::write(&bad_cert, b"not-a-cert").unwrap();
+        std::fs::write(&bad_key, b"not-a-key").unwrap();
+        assert!(load_tls_acceptor(&bad_cert, &key_path).is_err());
+        assert!(load_tls_acceptor(&cert_path, &bad_key).is_err());
+
+        // Non-loopback IPv4 -> 403, IPv6 ::1 and ::ffff:127.0.0.1 -> allowed
+        let mut req_remote = Request::builder()
+            .method("POST")
+            .uri("/federation/v1/operator/challenges")
+            .header(OPERATOR_TOKEN_HEADER, OP_TOKEN_A)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"destinationFleetId":"fleet-b","sessionPurpose":"REMOTE_CUSTODY"}"#,
+            ))
+            .unwrap();
+        req_remote
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(192, 0, 2, 10)),
+                44321,
+            )));
+        let resp_remote = router_a.clone().oneshot(req_remote).await.unwrap();
+        assert_eq!(resp_remote.status(), StatusCode::FORBIDDEN);
+
+        for loopback_ip in [
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            "::ffff:127.0.0.1".parse::<IpAddr>().unwrap(),
+        ] {
+            let mut req_v6 = Request::builder()
+                .method("POST")
+                .uri("/federation/v1/operator/challenges")
+                .header(OPERATOR_TOKEN_HEADER, OP_TOKEN_A)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"destinationFleetId":"fleet-b","sessionPurpose":"REMOTE_CUSTODY"}"#,
+                ))
+                .unwrap();
+            req_v6
+                .extensions_mut()
+                .insert(ConnectInfo(SocketAddr::new(loopback_ip, 50000)));
+            let resp_v6 = router_a.clone().oneshot(req_v6).await.unwrap();
+            assert_eq!(resp_v6.status(), StatusCode::OK);
+        }
+
+        // JSON/Content-Length validation errors on peer endpoint
+        for (hdrs, body) in [
+            (vec![(header::CONTENT_LENGTH, "notanumber")], b"{}".to_vec()),
+            (vec![(header::CONTENT_LENGTH, "2097152")], b"{}".to_vec()),
+            (vec![], Vec::new()),
+            (vec![], b"not-json".to_vec()),
+            (vec![], b"[1,2,3]".to_vec()),
+        ] {
+            let mut bld = Request::builder()
+                .method("POST")
+                .uri("/federation/v1/peer/readiness")
+                .header(header::CONTENT_TYPE, "application/json");
+            for (k, v) in hdrs {
+                bld = bld.header(k, v);
+            }
+            let r = router_a
+                .clone()
+                .oneshot(bld.body(Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            assert!(
+                r.status().is_client_error(),
+                "expected 4xx, got {}",
+                r.status()
+            );
+        }
+
+        // Query / Content-Length errors on component upload and transfer status
+        let r_bad_comp = router_a
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("PUT")
+                    .uri("/federation/v1/peer/transfers/tx-unknown/components/sha256:00?grantId=bad&writeId=w1")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(r_bad_comp.status().is_client_error());
+
+        let r_status_missing = router_a
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/federation/v1/peer/transfers/tx-unknown")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(r_status_missing.status().is_client_error());
+
+        // Exercise remaining error routes on invalid IDs/payloads
+        for (uri, op) in [
+            ("/federation/v1/peer/challenges/respond", false),
+            ("/federation/v1/peer/ingress-grants", false),
+            ("/federation/v1/peer/transfers/tx-x/declaration", false),
+            ("/federation/v1/peer/transfers/tx-x/commit", false),
+            ("/federation/v1/operator/readiness/verify", true),
+            ("/federation/v1/operator/challenges/verify", true),
+            ("/federation/v1/operator/transfers", true),
+            ("/federation/v1/operator/ingress-grants/verify", true),
+            (
+                "/federation/v1/operator/transfers/tx-x/remote-verifying",
+                true,
+            ),
+            (
+                "/federation/v1/operator/transfers/tx-x/replica-attestations/verify",
+                true,
+            ),
+            ("/federation/v1/operator/transfers/tx-x/dr-drills", true),
+            (
+                "/federation/v1/operator/transfers/tx-x/dr-attestations/verify",
+                true,
+            ),
+        ] {
+            let mut bld = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header(header::CONTENT_TYPE, "application/json");
+            if op {
+                bld = bld.header(OPERATOR_TOKEN_HEADER, OP_TOKEN_A);
+            }
+            let mut req = bld.body(Body::from("{}")).unwrap();
+            req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                50001,
+            )));
+            let r = router_a.clone().oneshot(req).await.unwrap();
+            assert!(
+                r.status().is_client_error(),
+                "expected 4xx on {uri}, got {}",
+                r.status()
+            );
+        }
+    }
 }
 
 async fn json_manual_parse(resp: reqwest::Response) -> Value {
