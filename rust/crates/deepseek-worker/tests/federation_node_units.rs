@@ -314,15 +314,17 @@ fn mod_helpers_and_validation_matrix() {
     );
     assert!(validate_plain_digest(Some(&json!("ZZZ")), "ERR_PD").is_err());
 
+    let fd_str = format!("federation-peer-domain:sha256:{plain_dig}");
     assert_eq!(
-        validate_failure_domain_str(Some(&json!("az-1")), "ERR_FD").unwrap(),
-        "az-1"
+        validate_failure_domain_str(Some(&json!(fd_str)), "ERR_FD").unwrap(),
+        fd_str
     );
     assert!(validate_failure_domain_str(Some(&json!(" az-1")), "ERR_FD").is_err());
 
+    let valid_skey = "fed-signer-0123456789abcdef01234567";
     assert_eq!(
-        validate_signer_key_id(Some(&json!("key-2026-01")), "ERR_SK").unwrap(),
-        "key-2026-01"
+        validate_signer_key_id(Some(&json!(valid_skey)), "ERR_SK").unwrap(),
+        valid_skey
     );
     assert!(validate_signer_key_id(Some(&json!("")), "ERR_SK").is_err());
 
@@ -653,10 +655,10 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
         let ch = reg_a
             .issue_challenge(&signer_a, "fleet-b", purp, now_ts)
             .unwrap();
-        let ndig = ch["nonceDigest"].as_str().unwrap();
+        let ndig = nonce_digest(ch["nonce"].as_str().unwrap(), "ERR_N").unwrap();
         assert!(
             reg_a
-                .get_challenge(CHALLENGE_DIRECTION_OUTBOUND, ndig)
+                .get_challenge(CHALLENGE_DIRECTION_OUTBOUND, &ndig)
                 .unwrap()
                 .is_some()
         );
@@ -671,10 +673,10 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
             .is_err()
     );
     let resp = reg_b.respond_challenge(&ch, &signer_b, now_ts).unwrap();
-    let ch_ndig = ch["nonceDigest"].as_str().unwrap();
+    let ch_ndig = nonce_digest(ch["nonce"].as_str().unwrap(), "ERR_N").unwrap();
     assert!(
         reg_b
-            .get_challenge(CHALLENGE_DIRECTION_INBOUND, ch_ndig)
+            .get_challenge(CHALLENGE_DIRECTION_INBOUND, &ch_ndig)
             .unwrap()
             .is_some()
     );
@@ -1021,7 +1023,7 @@ fn receiver_declaration_streaming_assembly_and_errors() {
             &grant,
             &tid,
             &control_digest,
-            "w-bad-dig",
+            "w-ctl",
             b"wrong-bytes".as_slice(),
             now_ts
         )
@@ -1050,6 +1052,17 @@ fn receiver_declaration_streaming_assembly_and_errors() {
             now_ts
         )
         .is_ok()
+    );
+    assert!(
+        recv.receive_component_reader(
+            &grant,
+            &tid,
+            &control_digest,
+            "w-replay",
+            control_bytes.as_slice(),
+            now_ts
+        )
+        .is_err()
     );
     assert!(
         recv.receive_component_reader(
