@@ -344,6 +344,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $bin | Out-Null
           Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/deepseek-worker.exe') -Destination $bin
           Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/deepseek-gateway.exe') -Destination $bin
+          Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/deepseek-federation-node.exe') -Destination $bin
           Push-Location go
           try {
             foreach ($name in @('deepseekd', 'deepseek-launch', 'deepseek-desktop')) {
@@ -355,6 +356,14 @@ jobs:
         run: |
           python scripts/verify_native_windows_cloud.py --bin (Join-Path $env:RUNNER_TEMP 'deepseek-windows-bin') --profile (Join-Path $env:RUNNER_TEMP 'deepseek-windows-disposable-profile') --out artifacts/windows-native-cloud
           if ($LASTEXITCODE -ne 0) { throw 'Windows app platform gate failed' }
+      - name: Build and verify zero-Python Windows native release bundle
+        run: |
+          python scripts/verify_native_package_bundle.py --binaries-dir (Join-Path $env:RUNNER_TEMP 'deepseek-windows-bin') --windows --out artifacts/windows-native-cloud/native-package-bundle.json
+          if ($LASTEXITCODE -ne 0) { throw 'Windows native package bundle gate failed' }
+      - name: Measure full-stack native zero invariants on Windows
+        run: |
+          python scripts/measure_native_zero_invariants.py --mode full-stack --operations 5 --binaries-dir (Join-Path $env:RUNNER_TEMP 'deepseek-windows-bin') --static-dir static --bundle-root . --windows --out artifacts/windows-native-cloud/full-stack-zero-invariants.json
+          if ($LASTEXITCODE -ne 0) { throw 'Windows full-stack zero-invariant measurement failed' }
       - name: Preserve bounded platform reports without binaries or caches
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

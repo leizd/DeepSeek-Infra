@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -41,6 +42,15 @@ func TestNativeMissingBinaryOrCancellationNeverUsesLegacyRuntime(t *testing.T) {
 	cancel()
 	if _, err := native.Start(ctx, configFixture(), io.Discard); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancelled start proceeded", err)
+	}
+	withBundle := Native{
+		BinDir:     t.TempDir(),
+		DataRoot:   t.TempDir(),
+		StaticDir:  t.TempDir(),
+		BundleRoot: filepath.Join(t.TempDir(), "missing-bundle"),
+	}
+	if _, err := withBundle.Start(context.Background(), configFixture(), io.Discard); err == nil {
+		t.Fatal("invalid explicit BundleRoot did not fail closed")
 	}
 }
 

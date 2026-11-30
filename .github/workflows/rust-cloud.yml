@@ -146,6 +146,28 @@ jobs:
             artifacts/rust-cloud/source-context.json
           if-no-files-found: ignore
           retention-days: 7
+      - name: Build and verify zero-Python Linux native release bundle
+        if: matrix.mode == 'checks'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          pkg_bin="$RUNNER_TEMP/native-package-bin"
+          mkdir -p "$pkg_bin"
+          cp "$CARGO_TARGET_DIR/debug/deepseek-worker" "$pkg_bin/deepseek-worker"
+          cp "$CARGO_TARGET_DIR/debug/deepseek-gateway" "$pkg_bin/deepseek-gateway"
+          cp "$CARGO_TARGET_DIR/debug/deepseek-federation-node" "$pkg_bin/deepseek-federation-node"
+          pushd go >/dev/null
+          for name in deepseekd deepseek-launch deepseek-desktop; do
+            CGO_ENABLED=0 go build -trimpath -o "$pkg_bin/$name" "./cmd/$name"
+          done
+          popd >/dev/null
+          python scripts/verify_native_package_bundle.py --binaries-dir "$pkg_bin" --posix --out artifacts/rust-cloud/native-package-bundle.json 2>&1 | tee artifacts/rust-cloud/native-package-bundle.log
+      - name: Measure full-stack native zero invariants on Linux
+        if: matrix.mode == 'checks'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          python scripts/measure_native_zero_invariants.py --mode full-stack --operations 5 --binaries-dir "$RUNNER_TEMP/native-package-bin" --static-dir static --bundle-root . --posix --out artifacts/rust-cloud/full-stack-zero-invariants.json 2>&1 | tee artifacts/rust-cloud/full-stack-zero-invariants.log
       - name: Verify retained Skill online request composition and HTTP lifecycle
         if: matrix.mode == 'checks'
         run: |

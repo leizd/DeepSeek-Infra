@@ -47,27 +47,38 @@ func ProductionPlan(binDir, dataRoot, staticDir string) (Plan, error) {
 // ProductionPlanWithAddress applies a parsed launch address without changing
 // the parent process environment or another concurrent native plan.
 func ProductionPlanWithAddress(binDir, dataRoot, staticDir, address string) (Plan, error) {
-	if strings.TrimSpace(dataRoot) == "" {
+	return ProductionPlanForLayout(Layout{
+		BinDir:     binDir,
+		DataRoot:   dataRoot,
+		StaticDir:  staticDir,
+		BundleRoot: os.Getenv("DEEPSEEK_INFRA_BUNDLE_ROOT"),
+	}, address)
+}
+
+// ProductionPlanForLayout builds an authoritative native plan for an explicit
+// resolved directory layout without requiring callers to mutate process env.
+func ProductionPlanForLayout(layout Layout, address string) (Plan, error) {
+	if strings.TrimSpace(layout.DataRoot) == "" {
 		return Plan{}, errors.New("data root is required")
 	}
-	if strings.TrimSpace(staticDir) == "" {
+	if strings.TrimSpace(layout.StaticDir) == "" {
 		return Plan{}, errors.New("static dir is required")
 	}
-	dataRoot, err := filepath.Abs(dataRoot)
+	dataRoot, err := filepath.Abs(layout.DataRoot)
 	if err != nil {
 		return Plan{}, fmt.Errorf("resolve data root: %w", err)
 	}
-	staticDir, err = filepath.Abs(staticDir)
+	staticDir, err := filepath.Abs(layout.StaticDir)
 	if err != nil {
 		return Plan{}, fmt.Errorf("resolve static dir: %w", err)
 	}
-	if err := validateBundledResourceRoot(os.Getenv("DEEPSEEK_INFRA_BUNDLE_ROOT")); err != nil {
+	if err := validateBundledResourceRoot(layout.BundleRoot); err != nil {
 		return Plan{}, err
 	}
 	names := []string{"deepseekd", "deepseek-worker", "deepseek-gateway"}
 	processes := make([]Process, 0, len(names))
 	for _, name := range names {
-		path, err := resolveBinary(binDir, name)
+		path, err := resolveBinary(layout.BinDir, name)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -78,7 +89,13 @@ func ProductionPlanWithAddress(binDir, dataRoot, staticDir, address string) (Pla
 	if err != nil {
 		return Plan{}, err
 	}
-	env := productionEnv(dataRoot, staticDir, controlListen, gatewayBind)
+	resolved := Layout{
+		BinDir:     layout.BinDir,
+		DataRoot:   dataRoot,
+		StaticDir:  staticDir,
+		BundleRoot: layout.BundleRoot,
+	}
+	env := productionEnvForLayout(resolved, controlListen, gatewayBind)
 	if !managedOperatorConfiguration(env) {
 		env = append(env, managedRequired+"=1")
 	}
@@ -120,11 +137,19 @@ func gatewayAddress(raw string) (string, string, error) {
 }
 
 func productionEnv(dataRoot, staticDir, controlListen, gatewayBind string) []string {
-	store := filepath.Join(dataRoot, "go-control")
+	return productionEnvForLayout(Layout{
+		DataRoot:   dataRoot,
+		StaticDir:  staticDir,
+		BundleRoot: os.Getenv("DEEPSEEK_INFRA_BUNDLE_ROOT"),
+	}, controlListen, gatewayBind)
+}
+
+func productionEnvForLayout(layout Layout, controlListen, gatewayBind string) []string {
+	store := filepath.Join(layout.DataRoot, "go-control")
 	values := map[string]string{
-		"DEEPSEEK_INFRA_ROOT":        dataRoot,
-		"DEEPSEEK_INFRA_STATIC_DIR":  staticDir,
-		"DEEPSEEK_INFRA_BUNDLE_ROOT": os.Getenv("DEEPSEEK_INFRA_BUNDLE_ROOT"),
+		"DEEPSEEK_INFRA_ROOT":        layout.DataRoot,
+		"DEEPSEEK_INFRA_STATIC_DIR":  layout.StaticDir,
+		"DEEPSEEK_INFRA_BUNDLE_ROOT": layout.BundleRoot,
 		"DEEPSEEK_RUNTIME_MODE":      runtimeMode,
 		"DEEPSEEKD_MODE":             controlMode,
 		"DEEPSEEKD_LISTEN":           controlListen,

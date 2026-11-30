@@ -110,3 +110,102 @@ def test_the_recorded_gate_notes_the_scope_of_the_measurement() -> None:
     assert "not production traffic" in recorded["whatIsStillNotProven"]
     assert recorded["artifact"]["sha256"]
     assert recorded["harness"] == "scripts/measure_native_zero_invariants.py"
+
+
+def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import sqlite3
+
+    bins = tmp_path / "bin"
+    static_dir = tmp_path / "static"
+    bins.mkdir(parents=True)
+    (static_dir / "ui").mkdir(parents=True)
+    (static_dir / "ui" / "index.html").write_text("<html><body>native</body></html>", encoding="utf-8")
+    (bins / "deepseek-launch.exe").write_bytes(b"launch")
+
+    seen: dict[str, object] = {}
+
+    class _FakeProc:
+        pid = 9876
+
+        def poll(self) -> int | None:
+            return None
+
+        def send_signal(self, sig: int) -> None:
+            seen["signal"] = sig
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def terminate(self) -> None:
+            pass
+
+        def kill(self) -> None:
+            pass
+
+    def fake_popen(cmd: list[str], *, cwd: str, env: dict[str, str], **_: object) -> _FakeProc:
+        seen["cmd"] = cmd
+        seen["env"] = dict(env)
+        root = Path(env["DEEPSEEK_INFRA_ROOT"])
+        (root / "go-control").mkdir(parents=True, exist_ok=True)
+        (root / ".auth-token").write_text("full-stack-token\n", encoding="utf-8")
+        db_path = root / "go-control" / "control.sqlite3"
+        conn = sqlite3.connect(db_path)
+        try:
+            conn.execute("CREATE TABLE control_native_origin (singleton INTEGER PRIMARY KEY, origin TEXT, state TEXT, publication TEXT)")
+            conn.execute("INSERT INTO control_native_origin VALUES (1, 'native_first_run', 'READY', 'pub-1')")
+            conn.execute("CREATE TABLE control_writer (singleton INTEGER PRIMARY KEY, owner_instance_id TEXT, fencing_token INTEGER)")
+            conn.execute("INSERT INTO control_writer VALUES (1, 'deepseekd-1', 7)")
+            conn.execute("CREATE TABLE control_cutover (domain TEXT PRIMARY KEY, owner TEXT, state TEXT)")
+            conn.execute("INSERT INTO control_cutover VALUES ('policy', 'go', 'python_disabled')")
+            conn.commit()
+        finally:
+            conn.close()
+        return _FakeProc()
+
+    def fake_http(url: str, *, method: str = "GET", headers: dict[str, str] | None = None, payload: object | None = None) -> tuple[int, str]:
+        if url.endswith("/") and method == "GET":
+            return 200, "<html><body>ok</body></html>"
+        if not headers:
+            return 401, json.dumps({"error": "Auth required"})
+        assert headers.get("Authorization") == "Bearer full-stack-token"
+        if url.endswith("/api/config"):
+            return 200, json.dumps({"ok": True, "owner": "go", "runtime": {"mode": "authoritative", "mutationAuthority": True, "productionMutation": True}})
+        if url.endswith("/api/cutover/status"):
+            return 200, json.dumps({"ok": True, "domains": ["policy"]})
+        if url.endswith("/api/skills"):
+            return 200, json.dumps({"ok": True, "skills": [{"id": "s1"}]})
+        raise AssertionError(f"unexpected http call {method} {url}")
+
+    monkeypatch.setattr(harness.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(harness, "_http_full_stack", fake_http)
+    monkeypatch.setattr(harness, "_python_processes", lambda **_: [])
+
+    out_path = tmp_path / "out" / "full-stack.json"
+    code = harness.main(
+        [
+            "--mode",
+            "full-stack",
+            "--operations",
+            "2",
+            "--binaries-dir",
+            str(bins),
+            "--static-dir",
+            str(static_dir),
+            "--bundle-root",
+            str(tmp_path),
+            "--windows",
+            "--out",
+            str(out_path),
+        ]
+    )
+    assert code == 0
+    doc = json.loads(out_path.read_text(encoding="utf-8"))
+    assert doc["topologyMode"] == "full_stack"
+    assert doc["authorityMode"] == "python_disabled"
+    assert doc["controlStore"]["fencingToken"] == 7
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["python_denials_verified"] == 6
+
+    monkeypatch.setattr(harness, "_python_processes", lambda **_: ["python.exe"])
+    with pytest.raises(harness.MeasurementError, match="unexpected Python runtime processes"):
+        harness.measure_full_stack(operations=1, binaries_dir=bins, static_dir=static_dir, windows=True)

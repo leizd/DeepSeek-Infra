@@ -21,7 +21,7 @@ import (
 
 var ErrPortConfirmation = errors.New("端口已被占用；确认后将尝试下一个可用端口")
 
-type Native struct{ BinDir, DataRoot, StaticDir string }
+type Native struct{ BinDir, DataRoot, StaticDir, BundleRoot string }
 
 func (native Native) Start(ctx context.Context, config launcherconfig.Config, output io.Writer) (Runtime, error) {
 	return native.start(ctx, config, output, launch.Run, entry.WaitControlReady)
@@ -33,7 +33,14 @@ func (native Native) start(ctx context.Context, config launcherconfig.Config, ou
 	if err := ctx.Err(); err != nil {
 		return Runtime{}, err
 	}
-	plan, err := launch.ProductionPlanWithAddress(native.BinDir, native.DataRoot, native.StaticDir, net.JoinHostPort(config.Host, strconv.Itoa(config.Port)))
+	bundleRoot := native.BundleRoot
+	if bundleRoot == "" {
+		bundleRoot = os.Getenv("DEEPSEEK_INFRA_BUNDLE_ROOT")
+	}
+	plan, err := launch.ProductionPlanForLayout(
+		launch.Layout{BinDir: native.BinDir, DataRoot: native.DataRoot, StaticDir: native.StaticDir, BundleRoot: bundleRoot},
+		net.JoinHostPort(config.Host, strconv.Itoa(config.Port)),
+	)
 	if err != nil {
 		return Runtime{}, err
 	}

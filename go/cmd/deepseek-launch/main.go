@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/leizd/DeepSeek-Infra/go/internal/launch"
@@ -58,41 +59,37 @@ func run(args []string) error {
 	if ctx.Err() != nil {
 		return nil
 	}
-	binDir := os.Getenv("DEEPSEEK_NATIVE_BIN")
-	if binDir == "" {
-		executable, err := os.Executable()
+	executable := ""
+	if strings.TrimSpace(os.Getenv("DEEPSEEK_NATIVE_BIN")) == "" {
+		var err error
+		executable, err = os.Executable()
 		if err != nil {
 			return err
 		}
-		binDir = filepath.Dir(executable)
 	}
-	dataRoot := os.Getenv("DEEPSEEK_INFRA_ROOT")
-	if dataRoot == "" {
-		dataRoot = filepath.Join(binDir, "data")
-	}
-	staticDir := os.Getenv("DEEPSEEK_INFRA_STATIC_DIR")
-	if staticDir == "" {
-		staticDir = filepath.Join(binDir, "static")
-	}
-	if options.Mode == "gui" {
-		initial := launcherconfig.Config{DeepSeekAPIKey: options.APIKey, TavilyAPIKey: options.TavilyAPIKey, Host: options.Host, Port: options.Port, AllowLAN: options.Host == "0.0.0.0", OCREnabled: options.OCR, AuthDisabled: options.AuthDisabled}
-		return launchgui.Run(ctx, launchgui.Native{BinDir: binDir, DataRoot: dataRoot, StaticDir: staticDir}, initial)
-	}
-	plan, err := launch.ProductionPlanWithAddress(binDir, dataRoot, staticDir, options.BindAddress())
+	layout, err := launch.ResolveLayout(executable, os.Getenv)
 	if err != nil {
 		return err
 	}
-	plan, err = launch.WithLocalAuth(options.Apply(plan), dataRoot)
+	if options.Mode == "gui" {
+		initial := launcherconfig.Config{DeepSeekAPIKey: options.APIKey, TavilyAPIKey: options.TavilyAPIKey, Host: options.Host, Port: options.Port, AllowLAN: options.Host == "0.0.0.0", OCREnabled: options.OCR, AuthDisabled: options.AuthDisabled}
+		return launchgui.Run(ctx, launchgui.Native{BinDir: layout.BinDir, DataRoot: layout.DataRoot, StaticDir: layout.StaticDir, BundleRoot: layout.BundleRoot}, initial)
+	}
+	plan, err := launch.ProductionPlanForLayout(layout, options.BindAddress())
+	if err != nil {
+		return err
+	}
+	plan, err = launch.WithLocalAuth(options.Apply(plan), layout.DataRoot)
 	if err != nil {
 		return err
 	}
 	if options.Mode == "app" {
-		plan, err = launch.WithDesktop(plan, binDir, dataRoot)
+		plan, err = launch.WithDesktop(plan, layout.BinDir, layout.DataRoot)
 		if err != nil {
 			return err
 		}
 	}
-	if err := os.MkdirAll(filepath.Join(dataRoot, "go-control"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(layout.DataRoot, "go-control"), 0o755); err != nil {
 		return err
 	}
 	fmt.Printf("deepseek-launch gateway %s\n", plan.GatewayURL)

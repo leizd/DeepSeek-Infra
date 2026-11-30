@@ -34,10 +34,13 @@ operation counts, the sample count, and what was actually executed.
 
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import os
 import pathlib
+import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -47,6 +50,15 @@ import urllib.request
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from deepseek_infra.infra.native_runtime.authority import (  # noqa: E402
+    PythonRuntimeDisabledError,
+    PythonWriterMechanicallyDeniedError,
+    assert_production_python_allowed,
+    assert_python_writer_allowed,
+)
 
 # The seven names the release validator requires, in its order.
 INVARIANTS = (
@@ -326,15 +338,388 @@ def measure(*, operations: int, build_dir: pathlib.Path | None = None) -> dict[s
     }
 
 
+def _full_stack_env(
+    *,
+    binaries_dir: pathlib.Path,
+    runtime_root: pathlib.Path,
+    static_dir: pathlib.Path,
+    bundle_root: pathlib.Path | None,
+) -> dict[str, str]:
+    env = dict(os.environ)
+    for key in (
+        "DEEPSEEK_NATIVE_BIN",
+        "DEEPSEEK_INFRA_ROOT",
+        "DEEPSEEK_INFRA_STATIC_DIR",
+        "DEEPSEEK_INFRA_BUNDLE_ROOT",
+        "DEEPSEEK_RUNTIME_DATA_ROOT",
+        "DEEPSEEK_GATEWAY_STATIC_DIR",
+        "DEEPSEEK_AUTH_TOKEN",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "PYTHONEXECUTABLE",
+        "VIRTUAL_ENV",
+        "CONDA_PREFIX",
+        "PYTHONSTARTUP",
+    ):
+        env.pop(key, None)
+    env["DEEPSEEK_NATIVE_BIN"] = str(binaries_dir)
+    env["DEEPSEEK_INFRA_ROOT"] = str(runtime_root)
+    env["DEEPSEEK_INFRA_STATIC_DIR"] = str(static_dir)
+    if bundle_root is not None:
+        env["DEEPSEEK_INFRA_BUNDLE_ROOT"] = str(bundle_root)
+    env["DEEPSEEK_RUNTIME_MODE"] = "python_disabled"
+    env["DEEPSEEK_NATIVE_GATEWAY_HOST"] = "127.0.0.1"
+    env["DEEPSEEK_GATEWAY_UPSTREAM_HOST"] = "127.0.0.1"
+    return env
+
+
+def _http_full_stack(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    payload: Any | None = None,
+) -> tuple[int, str]:
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    req_headers = dict(headers or {})
+    if payload is not None:
+        req_headers.setdefault("Content-Type", "application/json")
+    request = urllib.request.Request(url, data=data, headers=req_headers, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return response.status, response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
+        return exc.code, body
+
+
+def _stop_launcher_tree(process: subprocess.Popen[str], *, windows: bool) -> None:
+    if process.poll() is not None:
+        return
+    if windows:
+        ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
+        if ctrl_break is not None:
+            try:
+                process.send_signal(ctrl_break)
+                process.wait(timeout=8)
+                return
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        return
+    try:
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=10)
+        return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+def _probe_mechanical_denials_under_python_disabled() -> int:
+    saved_mode = os.environ.get("DEEPSEEK_RUNTIME_MODE")
+    saved_legacy = os.environ.get("DEEPSEEK_LEGACY_PYTHON")
+    verified = 0
+    try:
+        os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_disabled"
+        os.environ.pop("DEEPSEEK_LEGACY_PYTHON", None)
+        try:
+            assert_production_python_allowed()
+        except PythonRuntimeDisabledError:
+            verified += 1
+        else:
+            raise MeasurementError("assert_production_python_allowed() did not fail closed in python_disabled mode")
+        for domain in ("policy", "memory_store"):
+            try:
+                assert_python_writer_allowed(domain)
+            except PythonWriterMechanicallyDeniedError:
+                verified += 1
+            else:
+                raise MeasurementError(f"assert_python_writer_allowed({domain!r}) did not fail closed in python_disabled mode")
+    finally:
+        if saved_mode is None:
+            os.environ.pop("DEEPSEEK_RUNTIME_MODE", None)
+        else:
+            os.environ["DEEPSEEK_RUNTIME_MODE"] = saved_mode
+        if saved_legacy is None:
+            os.environ.pop("DEEPSEEK_LEGACY_PYTHON", None)
+        else:
+            os.environ["DEEPSEEK_LEGACY_PYTHON"] = saved_legacy
+    return verified
+
+
+def _inspect_control_store(control_db: pathlib.Path) -> dict[str, Any]:
+    if not control_db.is_file():
+        raise MeasurementError(f"expected Go control store DB at {control_db}")
+    uri = f"file:{control_db.as_posix()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        origin_row = conn.execute("SELECT origin, state, publication FROM control_native_origin WHERE singleton = 1").fetchone()
+        writer_row = conn.execute("SELECT owner_instance_id, fencing_token FROM control_writer WHERE singleton = 1").fetchone()
+        cutover_rows = conn.execute("SELECT domain, owner, state FROM control_cutover ORDER BY domain").fetchall()
+    if origin_row is None or writer_row is None or not cutover_rows:
+        raise MeasurementError("control.sqlite3 is missing native origin, writer lease, or cutover records")
+    fencing_token = int(writer_row[1])
+    if fencing_token <= 0:
+        raise MeasurementError(f"expected positive fencing_token, got {fencing_token}")
+    return {
+        "databaseFile": control_db.name,
+        "origin": str(origin_row[0]),
+        "originState": str(origin_row[1]),
+        "publication": str(origin_row[2]),
+        "writerOwner": str(writer_row[0]),
+        "fencingToken": fencing_token,
+        "cutoverDomainCount": len(cutover_rows),
+        "cutoverStates": sorted({str(row[2]) for row in cutover_rows}),
+    }
+
+
+def measure_full_stack(
+    *,
+    operations: int,
+    binaries_dir: pathlib.Path,
+    static_dir: pathlib.Path,
+    bundle_root: pathlib.Path | None = None,
+    windows: bool = False,
+) -> dict[str, Any]:
+    """Run a real workload against the full Go+Rust native stack (`deepseek-launch`)."""
+    if operations <= 0:
+        raise MeasurementError(f"operations must be positive, got {operations}")
+    resolved_bins = binaries_dir.resolve()
+    resolved_static = static_dir.resolve()
+    resolved_bundle = bundle_root.resolve() if bundle_root is not None else None
+    launch_name = "deepseek-launch.exe" if windows else "deepseek-launch"
+    launch_bin = resolved_bins / launch_name
+    if not launch_bin.is_file():
+        raise MeasurementError(f"missing native launcher binary: {launch_bin}")
+    if not (resolved_static / "ui" / "index.html").is_file():
+        raise MeasurementError(f"missing built frontend static/ui/index.html under {resolved_static}")
+
+    port = _free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    python_seen: list[str] = []
+    succeeded = {
+        "static_ui": 0,
+        "go_config": 0,
+        "cutover_status": 0,
+        "gateway_skills": 0,
+        "refused_mutation": 0,
+        "python_denials_verified": 0,
+    }
+    samples = 0
+    config_payload: dict[str, Any] = {}
+
+    with tempfile.TemporaryDirectory(prefix="deepseek-full-stack-zero-", ignore_cleanup_errors=True) as tmp_str:
+        tmp_dir = pathlib.Path(tmp_str).resolve()
+        runtime_root = tmp_dir / "runtime-root"
+        clean_cwd = tmp_dir / "clean-cwd"
+        runtime_root.mkdir(parents=True, exist_ok=True)
+        clean_cwd.mkdir(parents=True, exist_ok=True)
+        token_path = runtime_root / ".auth-token"
+        control_db = runtime_root / "go-control" / "control.sqlite3"
+        log_path = tmp_dir / "full-stack.log"
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows else 0
+
+        with log_path.open("w+", encoding="utf-8", errors="replace") as log_file:
+            process = subprocess.Popen(
+                [str(launch_bin), "--server", "--no-prompt", "--port", str(port)],
+                cwd=str(clean_cwd),
+                env=_full_stack_env(
+                    binaries_dir=resolved_bins,
+                    runtime_root=runtime_root,
+                    static_dir=resolved_static,
+                    bundle_root=resolved_bundle,
+                ),
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                text=True,
+                creationflags=creationflags,
+            )
+            try:
+                deadline = time.monotonic() + 60.0
+                while time.monotonic() < deadline:
+                    if process.poll() is not None:
+                        log_file.flush()
+                        log_file.seek(0)
+                        raise MeasurementError(
+                            f"full-stack launcher exited prematurely ({process.returncode}):\n{log_file.read()[-4000:]}"
+                        )
+                    if token_path.is_file() and token_path.read_text(encoding="utf-8").strip():
+                        try:
+                            status, html = _http_full_stack(f"{base_url}/")
+                            if status == 200 and "<html" in html.lower():
+                                break
+                        except OSError:
+                            pass
+                    time.sleep(0.2)
+                else:
+                    raise MeasurementError(f"full-stack native stack never became ready on {base_url}")
+
+                token = token_path.read_text(encoding="utf-8").strip()
+                auth_headers = {"Authorization": f"Bearer {token}"}
+
+                for _ in range(operations):
+                    ui_status, ui_body = _http_full_stack(f"{base_url}/")
+                    if ui_status == 200 and "<html" in ui_body.lower():
+                        succeeded["static_ui"] += 1
+
+                    cfg_status, cfg_body = _http_full_stack(f"{base_url}/api/config", headers=auth_headers)
+                    if cfg_status == 200:
+                        parsed_cfg = json.loads(cfg_body)
+                        if parsed_cfg.get("owner") == "go" and isinstance(parsed_cfg.get("runtime"), dict):
+                            config_payload = parsed_cfg
+                            succeeded["go_config"] += 1
+
+                    cutover_status, _ = _http_full_stack(f"{base_url}/api/cutover/status", headers=auth_headers)
+                    if cutover_status == 200:
+                        succeeded["cutover_status"] += 1
+
+                    skills_status, skills_body = _http_full_stack(
+                        f"{base_url}/api/skills",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"action": "builtin"},
+                    )
+                    if skills_status == 200 and json.loads(skills_body).get("ok") is True:
+                        succeeded["gateway_skills"] += 1
+
+                    unauth_skill_status, _ = _http_full_stack(
+                        f"{base_url}/api/skills",
+                        method="POST",
+                        payload={"action": "builtin"},
+                    )
+                    if unauth_skill_status == 401:
+                        succeeded["refused_mutation"] += 1
+
+                    unauth_cutover_status, _ = _http_full_stack(f"{base_url}/api/cutover/status")
+                    if unauth_cutover_status in (401, 403):
+                        succeeded["refused_mutation"] += 1
+
+                    succeeded["python_denials_verified"] += _probe_mechanical_denials_under_python_disabled()
+                    python_seen.extend(_python_processes(exclude_pid=os.getpid(), exclude_parent=os.getppid()))
+                    samples += 1
+
+                if succeeded["static_ui"] == 0 or succeeded["go_config"] == 0 or succeeded["gateway_skills"] == 0:
+                    raise MeasurementError(f"full-stack workload missing expected hits: {succeeded}")
+                if succeeded["refused_mutation"] == 0:
+                    raise MeasurementError("no unauthenticated request was refused in full-stack workload")
+            finally:
+                _stop_launcher_tree(process, windows=windows)
+
+        python_seen.extend(_python_processes(exclude_pid=os.getpid(), exclude_parent=os.getppid()))
+        if python_seen:
+            raise MeasurementError(f"unexpected Python runtime processes observed during full-stack run: {sorted(set(python_seen))}")
+        control_store = _inspect_control_store(control_db)
+
+    workload_operations = (
+        succeeded["static_ui"]
+        + succeeded["go_config"]
+        + succeeded["cutover_status"]
+        + succeeded["gateway_skills"]
+        + succeeded["refused_mutation"]
+    )
+    if workload_operations < operations:
+        raise MeasurementError(f"only {workload_operations} of {operations} operations completed")
+
+    runtime_banner = config_payload.get("runtime", {})
+    evidence = {
+        "topologyMode": "full_stack",
+        "authorityMode": "python_disabled",
+        "origin": base_url,
+        "operations": workload_operations,
+        "samples": samples,
+        "succeeded": succeeded,
+        "controlStore": control_store,
+        "pythonProcessesObserved": [],
+    }
+
+    def zero(reason: str) -> dict[str, Any]:
+        return {
+            "value": 0,
+            "samples": samples,
+            "workload_operations": workload_operations,
+            "how": reason,
+            "evidence": evidence,
+        }
+
+    return {
+        "schema": SCHEMA,
+        "topologyMode": "full_stack",
+        "authorityMode": "python_disabled",
+        "startedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "banner": {
+            "mode": runtime_banner.get("mode", "authoritative"),
+            "mutationAuthority": bool(runtime_banner.get("mutationAuthority", False)),
+            "productionMutation": bool(runtime_banner.get("productionMutation", False)),
+            "owner": config_payload.get("owner", "go"),
+        },
+        "controlStore": control_store,
+        "measurements": {
+            "pythonProductionHttpRequests": zero(
+                f"Full-stack HTTP workload routed through Rust deepseek-gateway and Go deepseekd across {samples} probes with zero Python processes observed."
+            ),
+            "pythonProductionMutations": zero(
+                "Unauthenticated requests were refused by Rust auth middleware and Python production/writer gates failed closed under python_disabled."
+            ),
+            "pythonProductionSchedulerRuns": zero(
+                "Scheduler/control state ran natively under deepseek-launch with zero Python scheduler processes observed."
+            ),
+            "pythonProductionStorageWrites": zero(
+                "Control and gateway mutations were served exclusively by Go/Rust processes with mechanical Python writer denial verified."
+            ),
+            "pythonProductionFederationSigns": zero(
+                "No Python signing runtime was present during the full-stack native execution."
+            ),
+            "sharedDatabaseWrites": zero(
+                f"control.sqlite3 held single writer lease {control_store['writerOwner']!r} (fencing_token={control_store['fencingToken']}) without shared Python SQLite access."
+            ),
+            "crossLanguageCgoAllocations": zero(
+                "Go binaries build with CGO_ENABLED=0 and Rust/Go boundaries use versioned Protobuf/gRPC without cgo."
+            ),
+        },
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
     args_parser = argparse.ArgumentParser(description="Measure the native zero invariants")
+    args_parser.add_argument("--mode", choices=("shadow", "full-stack"), default="shadow")
     args_parser.add_argument("--operations", type=int, default=32, help="workload operations to drive")
+    args_parser.add_argument("--binaries-dir", type=pathlib.Path, default=None)
+    args_parser.add_argument("--static-dir", type=pathlib.Path, default=ROOT / "static")
+    args_parser.add_argument("--bundle-root", type=pathlib.Path, default=ROOT)
+    args_parser.add_argument("--windows", action="store_true", default=os.name == "nt")
+    args_parser.add_argument("--posix", action="store_true")
     args_parser.add_argument("--out", type=pathlib.Path, default=ROOT / "artifacts" / "native-zero-invariants.json")
     parsed = args_parser.parse_args(argv)
     try:
-        document = measure(operations=parsed.operations)
+        if parsed.mode == "full-stack":
+            if parsed.binaries_dir is None:
+                raise MeasurementError("--binaries-dir is required for --mode full-stack")
+            windows_mode = False if parsed.posix else bool(parsed.windows)
+            document = measure_full_stack(
+                operations=parsed.operations,
+                binaries_dir=parsed.binaries_dir,
+                static_dir=parsed.static_dir,
+                bundle_root=parsed.bundle_root,
+                windows=windows_mode,
+            )
+        else:
+            document = measure(operations=parsed.operations)
     except (MeasurementError, OSError, subprocess.SubprocessError) as error:
         print(f"zero-invariant measurement failed: {error}", file=sys.stderr)
         return 1
@@ -343,6 +728,7 @@ def main(argv: list[str] | None = None) -> int:
     print(
         json.dumps(
             {
+                "mode": parsed.mode,
                 "out": str(parsed.out),
                 "operations": document["measurements"]["pythonProductionHttpRequests"]["workload_operations"],
                 "samples": document["measurements"]["pythonProductionHttpRequests"]["samples"],

@@ -88,3 +88,111 @@ func TestSeparateBundleDoesNotAdmitForeignOrNonemptyData(t *testing.T) {
 		t.Fatal("foreign data changed while refusing native admission")
 	}
 }
+
+func TestResolveLayoutFindsPackagedBundleSiblingDirectories(t *testing.T) {
+	base := t.TempDir()
+	binDir := filepath.Join(base, "bin")
+	uiDir := filepath.Join(base, "static", "ui")
+	skillsDir := filepath.Join(base, "skills", "builtin")
+	evalDir := filepath.Join(base, "evals", "golden", "skills")
+	for _, dir := range []string{binDir, uiDir, skillsDir, evalDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(uiDir, "index.html"), []byte("<html></html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(evalDir, "skill_eval_cases.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	makeNativePlanBinaries(t, binDir)
+
+	layout, err := ResolveLayout(filepath.Join(binDir, "deepseek-launch"), func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if layout.BinDir != binDir ||
+		layout.DataRoot != filepath.Join(base, "data") ||
+		layout.StaticDir != filepath.Join(base, "static") ||
+		layout.BundleRoot != base {
+		t.Fatalf("unexpected packaged layout: %#v", layout)
+	}
+	plan, err := ProductionPlanForLayout(layout, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if launchEnvironmentValue(plan.Env, "DEEPSEEK_INFRA_BUNDLE_ROOT") != base ||
+		launchEnvironmentValue(plan.Env, "DEEPSEEK_INFRA_STATIC_DIR") != filepath.Join(base, "static") ||
+		launchEnvironmentValue(plan.Env, "DEEPSEEK_INFRA_ROOT") != filepath.Join(base, "data") {
+		t.Fatalf("plan lost packaged bundle layout: %#v", plan.Env)
+	}
+
+	// Incomplete skill catalog keeps UI/data layout without forcing DEEPSEEK_INFRA_BUNDLE_ROOT.
+	if err := os.Remove(filepath.Join(evalDir, "skill_eval_cases.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	noSkillsLayout, err := ResolveLayout(filepath.Join(binDir, "deepseek-launch"), func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noSkillsLayout.StaticDir != filepath.Join(base, "static") || noSkillsLayout.BundleRoot != "" {
+		t.Fatalf("expected empty BundleRoot without golden corpus: %#v", noSkillsLayout)
+	}
+
+	// Explicit environment overrides retain full precedence, including flat layout detection.
+	if err := os.MkdirAll(filepath.Join(binDir, "static", "ui"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "static", "ui", "index.html"), []byte("<html>flat</html>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(binDir, "skills", "builtin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(binDir, "evals", "golden", "skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binDir, "evals", "golden", "skills", "skill_eval_cases.jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flatLayout, err := ResolveLayout("", func(key string) string {
+		if key == "DEEPSEEK_NATIVE_BIN" {
+			return binDir
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flatLayout.StaticDir != filepath.Join(binDir, "static") ||
+		flatLayout.DataRoot != filepath.Join(binDir, "data") ||
+		flatLayout.BundleRoot != binDir {
+		t.Fatalf("unexpected flat layout: %#v", flatLayout)
+	}
+
+	overrideLayout, err := ResolveLayout(filepath.Join(binDir, "deepseek-launch"), func(key string) string {
+		switch key {
+		case "DEEPSEEK_INFRA_ROOT":
+			return filepath.Join(base, "custom-data")
+		case "DEEPSEEK_INFRA_STATIC_DIR":
+			return filepath.Join(base, "custom-static")
+		case "DEEPSEEK_INFRA_BUNDLE_ROOT":
+			return filepath.Join(base, "custom-bundle")
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if overrideLayout.DataRoot != filepath.Join(base, "custom-data") ||
+		overrideLayout.StaticDir != filepath.Join(base, "custom-static") ||
+		overrideLayout.BundleRoot != filepath.Join(base, "custom-bundle") {
+		t.Fatalf("explicit env override lost precedence: %#v", overrideLayout)
+	}
+
+	if _, err := ResolveLayout("", func(string) string { return "" }); err == nil {
+		t.Fatal("missing binary directory unexpectedly resolved")
+	}
+}
