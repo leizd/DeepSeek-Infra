@@ -331,7 +331,8 @@ fn mod_helpers_and_validation_matrix() {
     assert!(positive_u64(Some(&json!(0)), "ERR_NUM").is_err());
     assert!(positive_u64(Some(&json!(true)), "ERR_NUM").is_err());
 
-    let map = exact_object(&json!({"k1": 1, "k2": 2}), &["k1", "k2"], "ERR_OBJ").unwrap();
+    let obj_val = json!({"k1": 1, "k2": 2});
+    let map = exact_object(&obj_val, &["k1", "k2"], "ERR_OBJ").unwrap();
     assert_eq!(map.len(), 2);
     assert!(exact_object(&json!({"k1": 1}), &["k1", "k2"], "ERR_OBJ").is_err());
     assert!(require_object(&json!([1, 2]), "ERR_OBJ").is_err());
