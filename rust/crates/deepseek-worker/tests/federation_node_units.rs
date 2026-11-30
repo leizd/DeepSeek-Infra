@@ -148,6 +148,7 @@ fn build_synthetic_package(
     let total_size = obj_set.total_size().unwrap();
     let receipt = ReceiptV4 {
         backup_id: backup_id.to_string(),
+        base_backup_id: None,
         chain_depth: 0,
         chunk_protocol: None,
         control_object_digest: control_digest.clone(),
@@ -165,6 +166,7 @@ fn build_synthetic_package(
         size: total_size,
         snapshot_kind: "full".to_string(),
         storage_protocol: OBJECT_SET_SCHEMA.to_string(),
+        target_id: "s3-b".to_string(),
     };
     receipt.validate().unwrap();
     let receipt_bytes = receipt.canonical_bytes().unwrap();
@@ -187,7 +189,9 @@ fn build_synthetic_package(
         target_generation: 1,
     };
     commit.commit_hash = commit.compute_hash().unwrap();
-    commit.validate_against_receipt(&receipt).unwrap();
+    commit
+        .validate_against_receipt(&receipt, &receipt_bytes)
+        .unwrap();
     let commit_bytes = commit.canonical_bytes().unwrap();
     (
         control_bytes,
@@ -340,8 +344,11 @@ fn mod_helpers_and_validation_matrix() {
 
     let raw = b"hello-fed";
     let b64 = encode_base64(raw);
-    assert_eq!(decode_base64_strict(&b64, "ERR_B64").unwrap(), raw);
-    assert!(decode_base64_strict("!!!", "ERR_B64").is_err());
+    assert_eq!(
+        decode_base64_strict(Some(&json!(b64)), "ERR_B64").unwrap(),
+        raw
+    );
+    assert!(decode_base64_strict(Some(&json!("!!!")), "ERR_B64").is_err());
 
     let rhex = random_hex_32().unwrap();
     assert_eq!(decode_hex(&rhex).unwrap().len(), 32);
@@ -677,7 +684,7 @@ fn trust_registry_challenges_readiness_grants_and_attestations() {
 
     // Ingress grant + verify + write authorization quota/prefix/conflict
     let osd = typed_sha256_str(b"grant-obj-set");
-    let tid = derive_transfer_id("fleet-a", "fleet-b", "pol_1", "bk_1", &osd);
+    let tid = derive_transfer_id("fleet-a", "fleet-b", "bk_1", &osd).unwrap();
     let ch_nonce = ch2["nonce"].as_str().unwrap();
     assert!(
         reg_b
@@ -863,7 +870,7 @@ fn receiver_declaration_streaming_assembly_and_errors() {
     let control_digest = plain_sha256_hex(&control_bytes);
     let payload_digest = plain_sha256_hex(&payload_bytes);
     let fed_osd = format!("sha256:{}", receipt.object_set_digest);
-    let tid = derive_transfer_id("fleet-a", "fleet-b", "pol_rx", "bk_rx_1", &fed_osd);
+    let tid = derive_transfer_id("fleet-a", "fleet-b", "bk_rx_1", &fed_osd).unwrap();
 
     jb.accept_or_resume_transfer(
         &TransferMetadata {
@@ -939,11 +946,7 @@ fn receiver_declaration_streaming_assembly_and_errors() {
             .is_ok()
     );
     assert_eq!(recv.list_components(&tid).unwrap().len(), 2);
-    assert!(
-        recv.component_path(&tid, &control_digest)
-            .unwrap()
-            .is_none()
-    );
+    assert!(!recv.component_path(&tid, &control_digest).unwrap().exists());
 
     // Incomplete assemble fails closed
     assert!(recv.assemble_verified_package(&tid).is_err());
@@ -1009,7 +1012,7 @@ fn receiver_declaration_streaming_assembly_and_errors() {
     assert!(
         recv.component_path(&tid, &control_digest)
             .unwrap()
-            .is_some()
+            .is_file()
     );
 
     let pkg = recv.assemble_verified_package(&tid).unwrap();
@@ -1405,12 +1408,11 @@ fn node_state_and_load_config_errors() {
     ]);
 
     // Missing remote target fails closed
-    assert_eq!(
-        load_federation_node(&cfg_path, TEST_SIGNER_PASS, None)
-            .unwrap_err()
-            .code,
-        "FEDERATION_REPLICA_TARGET_UNAVAILABLE"
-    );
+    let missing_err = match load_federation_node(&cfg_path, TEST_SIGNER_PASS, None) {
+        Ok(_) => panic!("expected target unavailable error"),
+        Err(err) => err,
+    };
+    assert_eq!(missing_err.code, "FEDERATION_REPLICA_TARGET_UNAVAILABLE");
 
     // Non-S3 (filesystem) target fails closed with PROVIDER_TARGET_REQUIRED
     let fs_cfg_path = node_dir.join("node-fs.config.json");
@@ -1418,12 +1420,11 @@ fn node_state_and_load_config_errors() {
     let mut fs_obj = fs_raw.as_object().unwrap().clone();
     fs_obj.insert("remoteTargetId".to_string(), json!("managed-local"));
     std::fs::write(&fs_cfg_path, serde_json::to_vec_pretty(&fs_obj).unwrap()).unwrap();
-    assert_eq!(
-        load_federation_node(&fs_cfg_path, TEST_SIGNER_PASS, None)
-            .unwrap_err()
-            .code,
-        "FEDERATION_REPLICA_PROVIDER_TARGET_REQUIRED"
-    );
+    let fs_err = match load_federation_node(&fs_cfg_path, TEST_SIGNER_PASS, None) {
+        Ok(_) => panic!("expected provider target required error"),
+        Err(err) => err,
+    };
+    assert_eq!(fs_err.code, "FEDERATION_REPLICA_PROVIDER_TARGET_REQUIRED");
 
     // Register S3 target record for valid load
     let tgt_dir = tmp.path().join(".backup-targets");

@@ -103,7 +103,7 @@ async fn resilience_federation_routes_and_snapshot() {
     assert!(
         build_federation_snapshot(
             "fleet-a",
-            Some(&vec!["".to_string()]),
+            Some(&["".to_string()]),
             &[],
             None,
             "standard",
@@ -114,7 +114,7 @@ async fn resilience_federation_routes_and_snapshot() {
     );
     let snap = build_federation_snapshot(
         "fleet-a",
-        Some(&vec![
+        Some(&[
             "object-set-v1".to_string(),
             "receipt-v4".to_string(),
             "commit-v4".to_string(),
@@ -136,7 +136,7 @@ async fn resilience_federation_routes_and_snapshot() {
     // Incompatible wires yield INCOMPATIBLE status
     let incompat = build_federation_snapshot(
         "fleet-b",
-        Some(&vec!["object-set-v1".to_string(), "future-v9".to_string()]),
+        Some(&["object-set-v1".to_string(), "future-v9".to_string()]),
         &["az-1".to_string()],
         None,
         "economy",
