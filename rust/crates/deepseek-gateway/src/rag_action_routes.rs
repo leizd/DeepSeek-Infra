@@ -388,7 +388,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
     out
 }
 
-fn blake2b_hex(data: &[u8], len: usize) -> String {
+pub(crate) fn blake2b_hex(data: &[u8], len: usize) -> String {
     let mut hasher = Blake2bVar::new(len).expect("valid blake2b digest size");
     hasher.update(data);
     let mut buf = vec![0u8; len];

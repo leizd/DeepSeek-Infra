@@ -1,12 +1,15 @@
 //! `GET /api/semantic-cache/status` integration tests.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use deepseek_gateway::create_production_app;
 use rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 const TEST_TOKEN: &str = "semantic-cache-test-token";
@@ -296,4 +299,255 @@ async fn semantic_cache_post_action_supports_status_and_python_disabled_clear() 
     .await;
     assert_eq!(invalid, StatusCode::BAD_REQUEST);
     assert_eq!(invalid_body["code"], "invalid_payload");
+}
+
+struct MockChatUpstream {
+    address: std::net::SocketAddr,
+    requests: Arc<AtomicUsize>,
+    handle: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for MockChatUpstream {
+    fn drop(&mut self) {
+        self.handle.abort();
+    }
+}
+
+impl MockChatUpstream {
+    async fn start(answer: &'static str) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = requests.clone();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                let counter = counter.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0_u8; 8_192];
+                    let mut header_end = None;
+                    let mut expected_total = None;
+                    loop {
+                        let n = stream.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let head_text = String::from_utf8_lossy(&buf[..pos]);
+                                let content_length = head_text
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (k, v) = line.split_once(':')?;
+                                        k.trim()
+                                            .eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(pos + 4 + content_length);
+                            }
+                        }
+                        if expected_total.is_some_and(|total| buf.len() >= total) {
+                            break;
+                        }
+                    }
+                    let split_at = header_end.unwrap_or(buf.len());
+                    let body_text = String::from_utf8_lossy(&buf[split_at..]);
+                    let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
+                    let is_stream = parsed.get("stream") == Some(&Value::Bool(true));
+                    counter.fetch_add(1, Ordering::SeqCst);
+
+                    let resp = if is_stream {
+                        let frame = json!({
+                            "id": "chat-stream-1",
+                            "model": "deepseek-chat",
+                            "choices": [{"delta": {"content": answer}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 9, "completion_tokens": 6}
+                        })
+                        .to_string();
+                        let sse = format!("data: {frame}\n\ndata: [DONE]\n\n");
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sse.len(),
+                            sse
+                        )
+                    } else {
+                        let body = json!({
+                            "id": "chat-json-1",
+                            "model": "deepseek-chat",
+                            "choices": [{"message": {"content": answer}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 9, "completion_tokens": 6}
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.shutdown().await;
+                });
+            }
+        });
+        Self {
+            address,
+            requests,
+            handle,
+        }
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/chat/completions", self.address)
+    }
+}
+
+async fn post_chat(app: &axum::Router, payload: Value) -> (StatusCode, String) {
+    let bytes = serde_json::to_vec(&payload).unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/chat")
+                .header("host", "127.0.0.1")
+                .header(header::AUTHORIZATION, format!("Bearer {TEST_TOKEN}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let raw = to_bytes(response.into_body(), 131_072).await.unwrap();
+    (status, String::from_utf8_lossy(&raw).into_owned())
+}
+
+#[tokio::test]
+async fn semantic_cache_and_trace_active_only_in_python_disabled_chat() {
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let static_root = tempfile::tempdir().unwrap();
+    let upstream = MockChatUpstream::start("Native semantic cache answer text.").await;
+    let _env = EnvGuard::set(&[
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("AUTH_TOKEN", TEST_TOKEN.to_string()),
+        ("AUTH_DISABLED", String::new()),
+        ("AUTH_ALLOWED_HOSTS", String::new()),
+        ("HOST", String::new()),
+        ("DEEPSEEK_API_URL", upstream.url()),
+        ("DEEPSEEK_API_KEY", "sk-cache-trace-test".to_string()),
+        ("SEMANTIC_CACHE_ENABLED", "1".to_string()),
+        ("SEMANTIC_CACHE_VERSION", "1".to_string()),
+        ("LOCAL_RAG_EMBEDDING_PROVIDER", "hash".to_string()),
+        ("LOCAL_RAG_EMBEDDING_DIMENSIONS", String::new()),
+        ("TRACE_ENABLED", "1".to_string()),
+        ("DEEPSEEK_RUNTIME_MODE", "shadow".to_string()),
+    ]);
+    let app = build_app(root.path(), static_root.path());
+
+    // In shadow mode, Rust must not create or mutate .semantic-cache or .traces.
+    let (shadow_status, shadow_raw) = post_chat(
+        &app,
+        json!({
+            "messages": [{"role": "user", "content": "Hello cache"}],
+            "toolsEnabled": false,
+            "stream": false
+        }),
+    )
+    .await;
+    assert_eq!(shadow_status, StatusCode::OK);
+    let shadow_json: Value = serde_json::from_str(&shadow_raw).unwrap();
+    assert_eq!(shadow_json["content"], "Native semantic cache answer text.");
+    assert_eq!(upstream.requests.load(Ordering::SeqCst), 1);
+    assert!(!root.path().join(".semantic-cache").exists());
+    assert!(!root.path().join(".traces").exists());
+
+    // In python_disabled mode, first chat populates semantic cache + trace store.
+    unsafe { std::env::set_var("DEEPSEEK_RUNTIME_MODE", "python_disabled") };
+    let (miss_status, miss_raw) = post_chat(
+        &app,
+        json!({
+            "messages": [{"role": "user", "content": "Hello native semantic cache"}],
+            "toolsEnabled": false,
+            "stream": false
+        }),
+    )
+    .await;
+    assert_eq!(miss_status, StatusCode::OK);
+    let miss_json: Value = serde_json::from_str(&miss_raw).unwrap();
+    assert_eq!(miss_json["content"], "Native semantic cache answer text.");
+    assert_eq!(miss_json["diagnostics"]["semanticCache"]["stored"], true);
+    assert!(
+        miss_json["diagnostics"]["traceId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("trace_"))
+    );
+    assert_eq!(upstream.requests.load(Ordering::SeqCst), 2);
+
+    // Second identical request (non-stream) serves directly from cache without upstream call.
+    let (hit_status, hit_raw) = post_chat(
+        &app,
+        json!({
+            "messages": [{"role": "user", "content": "Hello native semantic cache"}],
+            "toolsEnabled": false,
+            "stream": false
+        }),
+    )
+    .await;
+    assert_eq!(hit_status, StatusCode::OK);
+    let hit_json: Value = serde_json::from_str(&hit_raw).unwrap();
+    assert_eq!(hit_json["content"], "Native semantic cache answer text.");
+    assert_eq!(hit_json["diagnostics"]["semanticCache"]["hit"], true);
+    assert_eq!(upstream.requests.load(Ordering::SeqCst), 2);
+
+    // Third identical request with stream=true also hits cache and emits NDJSON without upstream.
+    let (stream_status, stream_raw) = post_chat(
+        &app,
+        json!({
+            "messages": [{"role": "user", "content": "Hello native semantic cache"}],
+            "toolsEnabled": false,
+            "stream": true
+        }),
+    )
+    .await;
+    assert_eq!(stream_status, StatusCode::OK);
+    assert_eq!(upstream.requests.load(Ordering::SeqCst), 2);
+    let events: Vec<Value> = stream_raw
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let done = events.last().expect("done event");
+    assert_eq!(done["type"], "done");
+    assert_eq!(done["content"], "Native semantic cache answer text.");
+    assert_eq!(done["diagnostics"]["semanticCache"]["hit"], true);
+    assert!(
+        done["diagnostics"]["traceId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("trace_"))
+    );
+
+    // Status reflects 1 item and 2 hits; clear resets counts back to 0.
+    let (st_code, st_body) = call_status(&app, "GET", Some(TEST_TOKEN)).await;
+    assert_eq!(st_code, StatusCode::OK);
+    assert_eq!(st_body["semanticCache"]["items"], 1);
+    assert_eq!(st_body["semanticCache"]["hits"], 2);
+    assert!(root.path().join(".traces").join("traces.sqlite3").is_file());
+
+    let (clr_code, clr_body) =
+        post_action(&app, Some(TEST_TOKEN), json!({"action": "clear"})).await;
+    assert_eq!(clr_code, StatusCode::OK);
+    assert_eq!(clr_body["semanticCache"]["items"], 0);
+    assert_eq!(clr_body["semanticCache"]["hits"], 0);
 }

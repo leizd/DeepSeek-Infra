@@ -25,6 +25,57 @@ const DEFAULT_EMBEDDING_DIMENSIONS: i64 = 128;
 const MAX_JSON_BODY_BYTES: i64 = 2_000_000;
 const WRITE_NOT_OWNED: &str = "NATIVE_SEMANTIC_CACHE_WRITE_NOT_OWNED";
 
+pub(crate) struct SemanticCacheSettings {
+    pub enabled: bool,
+    pub threshold: f64,
+    pub ttl_seconds: i64,
+    pub max_items: i64,
+    pub max_prompt_chars: usize,
+    pub max_response_chars: usize,
+    pub min_quality: f64,
+    pub cache_attachments: bool,
+    pub provider: String,
+    pub dimensions: i64,
+    pub pipeline_error: String,
+    pub cache_version: String,
+}
+
+impl SemanticCacheSettings {
+    pub(crate) fn from_env() -> Self {
+        let enabled = env_bool("SEMANTIC_CACHE_ENABLED", true);
+        let threshold = env_float_clamped("SEMANTIC_CACHE_THRESHOLD", 0.95, 0.5, 0.999);
+        let ttl_seconds = env_int_clamped(
+            "SEMANTIC_CACHE_TTL_SECONDS",
+            7 * 24 * 60 * 60,
+            60,
+            31_536_000,
+        );
+        let max_items = env_int_clamped("SEMANTIC_CACHE_MAX_ITEMS", 1_000, 10, 50_000);
+        let max_prompt_chars =
+            env_int_clamped("SEMANTIC_CACHE_MAX_PROMPT_CHARS", 80_000, 1_000, 500_000) as usize;
+        let max_response_chars =
+            env_int_clamped("SEMANTIC_CACHE_MAX_RESPONSE_CHARS", 80_000, 1_000, 500_000) as usize;
+        let min_quality = env_float_clamped("SEMANTIC_CACHE_MIN_QUALITY", 0.3, 0.0, 1.0);
+        let cache_attachments = env_bool("SEMANTIC_CACHE_ATTACHMENTS", true);
+        let (provider, dimensions, pipeline_error) = embedding_pipeline_info();
+        let cache_version = format!("{}:{}:{}", cache_version_env(), provider, dimensions);
+        Self {
+            enabled,
+            threshold,
+            ttl_seconds,
+            max_items,
+            max_prompt_chars,
+            max_response_chars,
+            min_quality,
+            cache_attachments,
+            provider,
+            dimensions,
+            pipeline_error,
+            cache_version,
+        }
+    }
+}
+
 pub fn router() -> Router {
     Router::new()
         .route("/api/semantic-cache", any(dispatch_action))
@@ -198,23 +249,13 @@ fn embedding_pipeline_info() -> (String, i64, String) {
 }
 
 pub(crate) fn semantic_cache_status_value(root: &std::path::Path) -> Value {
-    let enabled = env_bool("SEMANTIC_CACHE_ENABLED", true);
-    let threshold = env_float_clamped("SEMANTIC_CACHE_THRESHOLD", 0.95, 0.5, 0.999);
-    let ttl_seconds = env_int_clamped(
-        "SEMANTIC_CACHE_TTL_SECONDS",
-        7 * 24 * 60 * 60,
-        60,
-        31_536_000,
-    );
-    let max_items = env_int_clamped("SEMANTIC_CACHE_MAX_ITEMS", 1_000, 10, 50_000);
-    let min_quality = env_float_clamped("SEMANTIC_CACHE_MIN_QUALITY", 0.3, 0.0, 1.0);
-    let cache_attachments = env_bool("SEMANTIC_CACHE_ATTACHMENTS", true);
+    let settings = SemanticCacheSettings::from_env();
     let db_path: PathBuf = root.join(".semantic-cache").join("cache.sqlite3");
 
     let mut items: i64 = 0;
     let mut hits: i64 = 0;
     let mut cache_err = String::new();
-    if enabled && db_path.is_file() {
+    if settings.enabled && db_path.is_file() {
         match open_readonly_sqlite(&db_path) {
             Ok(Some(conn)) => {
                 match conn.query_row(
@@ -242,27 +283,25 @@ pub(crate) fn semantic_cache_status_value(root: &std::path::Path) -> Value {
         }
     }
 
-    let (provider, dimensions, pipeline_err) = embedding_pipeline_info();
-    let cache_version = format!("{}:{}:{}", cache_version_env(), provider, dimensions);
     let last_error = if !cache_err.is_empty() {
         cache_err
     } else {
-        pipeline_err
+        settings.pipeline_error
     };
 
     json!({
-        "enabled": enabled,
+        "enabled": settings.enabled,
         "databasePath": python_path_str(&db_path),
-        "similarityThreshold": threshold,
-        "ttlSeconds": ttl_seconds,
-        "maxItems": max_items,
+        "similarityThreshold": settings.threshold,
+        "ttlSeconds": settings.ttl_seconds,
+        "maxItems": settings.max_items,
         "items": items,
         "hits": hits,
-        "embeddingProvider": provider,
-        "embeddingDimensions": dimensions,
-        "cacheVersion": cache_version,
-        "minQualityScore": min_quality,
-        "cacheAttachments": cache_attachments,
+        "embeddingProvider": settings.provider,
+        "embeddingDimensions": settings.dimensions,
+        "cacheVersion": settings.cache_version,
+        "minQualityScore": settings.min_quality,
+        "cacheAttachments": settings.cache_attachments,
         "lastError": last_error,
     })
 }

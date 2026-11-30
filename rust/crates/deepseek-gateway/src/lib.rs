@@ -115,6 +115,7 @@ mod route_support;
 mod rust_status_routes;
 mod scheduler_routes;
 pub mod search_provider;
+mod semantic_cache;
 mod semantic_cache_routes;
 mod share_target_routes;
 mod skills_routes;

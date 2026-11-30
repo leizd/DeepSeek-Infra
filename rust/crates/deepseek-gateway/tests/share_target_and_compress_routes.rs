@@ -98,26 +98,24 @@ impl ScriptedUpstream {
                             break;
                         }
                         buf.extend_from_slice(&chunk[..n]);
-                        if header_end.is_none()
-                            && let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n")
-                        {
-                            header_end = Some(pos + 4);
-                            let head_text = String::from_utf8_lossy(&buf[..pos]);
-                            let content_length = head_text
-                                .lines()
-                                .find_map(|line| {
-                                    let (k, v) = line.split_once(':')?;
-                                    k.trim()
-                                        .eq_ignore_ascii_case("content-length")
-                                        .then(|| v.trim().parse::<usize>().ok())
-                                        .flatten()
-                                })
-                                .unwrap_or(0);
-                            expected_total = Some(pos + 4 + content_length);
+                        if header_end.is_none() {
+                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let head_text = String::from_utf8_lossy(&buf[..pos]);
+                                let content_length = head_text
+                                    .lines()
+                                    .find_map(|line| {
+                                        let (k, v) = line.split_once(':')?;
+                                        k.trim()
+                                            .eq_ignore_ascii_case("content-length")
+                                            .then(|| v.trim().parse::<usize>().ok())
+                                            .flatten()
+                                    })
+                                    .unwrap_or(0);
+                                expected_total = Some(pos + 4 + content_length);
+                            }
                         }
-                        if let Some(total) = expected_total
-                            && buf.len() >= total
-                        {
+                        if expected_total.is_some_and(|total| buf.len() >= total) {
                             break;
                         }
                     }
@@ -125,14 +123,15 @@ impl ScriptedUpstream {
                     let head = String::from_utf8_lossy(&buf[..split_at]).to_string();
                     let body = String::from_utf8_lossy(&buf[split_at..]).to_string();
                     let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
-                    let mut auth_header = String::new();
-                    for line in head.lines() {
-                        if let Some((k, v)) = line.split_once(':')
-                            && k.trim().eq_ignore_ascii_case("authorization")
-                        {
-                            auth_header = v.trim().to_string();
-                        }
-                    }
+                    let auth_header = head
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("authorization")
+                                .then(|| v.trim().to_string())
+                        })
+                        .unwrap_or_default();
                     counter.fetch_add(1, Ordering::SeqCst);
                     recorder
                         .lock()

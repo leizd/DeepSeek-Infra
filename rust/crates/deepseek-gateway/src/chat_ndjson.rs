@@ -29,7 +29,9 @@
 //! same `ToolRoundExecutor` the OpenAI route uses — so a `browser_*`, `search_files`,
 //! `create_document` or `reminders` call behaves identically on both routes.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::Json;
 use axum::body::{Body, Bytes};
@@ -103,6 +105,7 @@ pub async fn api_chat(
             });
         }
     };
+    let started = Instant::now();
     let PreparedChat {
         turn:
             SearchChatTurn {
@@ -138,6 +141,10 @@ pub async fn api_chat(
         .await;
     }
     if !streaming || deepseek_policy::model_router::cascade_requested(&payload, &router) {
+        let root = assembly.root().to_path_buf();
+        let req_payload = payload.clone();
+        let req_model = validated.model.clone();
+        let cascade_on = deepseek_policy::model_router::cascade_requested(&payload, &router);
         let turn = SearchChatTurn {
             payload,
             validated,
@@ -150,13 +157,66 @@ pub async fn api_chat(
                 turn, executor, query, config, prefetch, router,
             );
         }
-        return match crate::chat_cascade::complete(
-            turn, &executor, query, config, prefetch, &router,
-        )
-        .await
-        {
+        let result = if !cascade_on && !prefetch && crate::python_is_de_authorised() {
+            complete_nonstream_with_cache(turn, &executor, config, started).await
+        } else {
+            let mut answer =
+                crate::chat_cascade::complete(turn, &executor, query, config, prefetch, &router)
+                    .await;
+            if let Ok(ref mut doc) = answer {
+                let model_name = doc
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or(&req_model)
+                    .to_string();
+                let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                let out_snapshot = doc.clone();
+                let trace_root = root.clone();
+                let req_query = deepseek_policy::core_utils::latest_user_query(&req_payload);
+                if let Ok(Some(trace_id)) = tokio::task::spawn_blocking(move || {
+                    record_chat_trace(ChatTraceOutcome {
+                        root: &trace_root,
+                        model: &model_name,
+                        streaming: false,
+                        duration_ms,
+                        query: &req_query,
+                        output: &out_snapshot,
+                        error: "",
+                        cache_hit: false,
+                    })
+                })
+                .await
+                {
+                    if let Some(diag) = doc.get_mut("diagnostics").and_then(Value::as_object_mut) {
+                        diag.insert("traceId".to_string(), json!(trace_id));
+                    }
+                }
+            }
+            answer
+        };
+        return match result {
             Ok(answer) => Json(answer).into_response(),
-            Err(error) => app_error(error),
+            Err(error) => {
+                let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                let trace_root = root;
+                let err_msg = error.message.clone();
+                let req_query = deepseek_policy::core_utils::latest_user_query(&req_payload);
+                let _ = tokio::task::spawn_blocking(move || {
+                    record_chat_trace(ChatTraceOutcome {
+                        root: &trace_root,
+                        model: &req_model,
+                        streaming: false,
+                        duration_ms,
+                        query: &req_query,
+                        output: &Value::Null,
+                        error: &err_msg,
+                        cache_hit: false,
+                    })
+                })
+                .await;
+                app_error(error)
+            }
         };
     }
     if prefetch {
@@ -173,6 +233,7 @@ pub async fn api_chat(
             config,
         );
     }
+    let root = assembly.root().to_path_buf();
     let (prepared, consulted_file_index) = assembly.with_env(|env| {
         build_deepseek_request(
             &payload,
@@ -189,6 +250,52 @@ pub async fn api_chat(
         Ok(prepared) => prepared,
         Err(error) => return app_error(error),
     };
+    let semantic_lookup_diag = if crate::python_is_de_authorised() {
+        let lookup_root = root.clone();
+        let lookup_payload = payload.clone();
+        let lookup_body = prepared.body.clone();
+        match tokio::task::spawn_blocking(move || {
+            crate::semantic_cache::lookup(&lookup_root, &lookup_payload, &lookup_body)
+        })
+        .await
+        {
+            Ok(Some(outcome)) => {
+                if let Some(hit) = outcome.hit {
+                    let duration_ms =
+                        i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                    let trace_root = root.clone();
+                    let hit_model = hit.model.clone();
+                    let hit_content = hit.content.clone();
+                    let req_query = deepseek_policy::core_utils::latest_user_query(&payload);
+                    let trace_id = tokio::task::spawn_blocking(move || {
+                        record_chat_trace(ChatTraceOutcome {
+                            root: &trace_root,
+                            model: &hit_model,
+                            streaming: true,
+                            duration_ms,
+                            query: &req_query,
+                            output: &json!({"content": hit_content}),
+                            error: "",
+                            cache_hit: true,
+                        })
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    return cached_ndjson_stream_response(
+                        prepared.diagnostics,
+                        hit,
+                        outcome.diagnostics,
+                        trace_id,
+                    );
+                }
+                Some(outcome.diagnostics)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
     if !prepared.api_key.is_empty() {
         config.api_key = prepared.api_key.clone();
     }
@@ -196,7 +303,30 @@ pub async fn api_chat(
     // status surfaces as an HTTP error rather than a `200` followed by an error line.
     let upstream = match chat_execution::open_chat_stream(&config, &prepared.body).await {
         Ok(upstream) => upstream,
-        Err(error) => return execution_error(error),
+        Err(error) => {
+            let err = execution_app_error(error);
+            if crate::python_is_de_authorised() {
+                let err_msg = err.message.clone();
+                let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                let trace_root = root;
+                let model_name = validated.model;
+                let req_query = deepseek_policy::core_utils::latest_user_query(&payload);
+                let _ = tokio::task::spawn_blocking(move || {
+                    record_chat_trace(ChatTraceOutcome {
+                        root: &trace_root,
+                        model: &model_name,
+                        streaming: true,
+                        duration_ms,
+                        query: &req_query,
+                        output: &Value::Null,
+                        error: &err_msg,
+                        cache_hit: false,
+                    })
+                })
+                .await;
+            }
+            return app_error(err);
+        }
     };
     let model = prepared
         .body
@@ -204,7 +334,25 @@ pub async fn api_chat(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    ndjson_response(config, prepared.body, executor, upstream, &model, None)
+    let telemetry = NdjsonTurnTelemetry {
+        root,
+        payload,
+        body: prepared.body.clone(),
+        semantic_lookup_diag,
+        started,
+    };
+    ndjson_response_with_options(
+        config,
+        prepared.body,
+        executor,
+        upstream,
+        &model,
+        NdjsonStreamOptions {
+            initial_search: None,
+            max_tool_rounds: MAX_TOOL_ROUNDS,
+            telemetry: Some(telemetry),
+        },
+    )
 }
 
 // One preparation path for public chat and native callers such as Skills.
@@ -377,6 +525,292 @@ pub(crate) struct SearchChatTurn {
     pub memory_state: Value,
     pub assembly: NativeAssembly,
     pub(crate) streaming: bool,
+}
+
+struct ChatTraceOutcome<'a> {
+    root: &'a Path,
+    model: &'a str,
+    streaming: bool,
+    duration_ms: i64,
+    query: &'a str,
+    output: &'a Value,
+    error: &'a str,
+    cache_hit: bool,
+}
+
+fn record_chat_trace(outcome: ChatTraceOutcome<'_>) -> Option<String> {
+    let status = if outcome.error.is_empty() {
+        "completed"
+    } else {
+        "error"
+    };
+    let title = if outcome.model.is_empty() {
+        "chat".to_string()
+    } else {
+        format!("chat:{}", outcome.model)
+    };
+    let input_doc = json!({
+        "model": outcome.model,
+        "query": outcome.query,
+    });
+    crate::trace_writer::record_complete_trace(
+        outcome.root,
+        crate::trace_writer::TraceRecordInput {
+            kind: "chat",
+            title: &title,
+            status,
+            duration_ms: outcome.duration_ms,
+            metadata: &json!({
+                "model": outcome.model,
+                "stream": outcome.streaming,
+                "semanticCacheHit": outcome.cache_hit,
+            }),
+            span_name: "api.chat",
+            span_kind: "deepseek_api",
+            input: &input_doc,
+            output: outcome.output,
+            error: outcome.error,
+        },
+    )
+}
+
+#[derive(Clone)]
+struct NdjsonTurnTelemetry {
+    root: PathBuf,
+    payload: Value,
+    body: Value,
+    semantic_lookup_diag: Option<Value>,
+    started: Instant,
+}
+
+struct NdjsonStreamOptions {
+    initial_search: Option<Value>,
+    max_tool_rounds: usize,
+    telemetry: Option<NdjsonTurnTelemetry>,
+}
+
+fn cached_ndjson_stream_response(
+    prepared_diagnostics: Value,
+    hit: crate::semantic_cache::CacheHit,
+    semantic_diag: Value,
+    trace_id: Option<String>,
+) -> Response {
+    let mut accumulator = ChatStreamAccumulator::new();
+    accumulator.observe_id(Some(&json!(hit.id)));
+    accumulator.observe_model(Some(&json!(hit.model)));
+    let mut events = Vec::new();
+    if !hit.reasoning.is_empty() {
+        events.push(encode_stream_event(
+            &accumulator.reasoning_delta(&hit.reasoning),
+        ));
+    }
+    if !hit.content.is_empty() {
+        events.push(encode_stream_event(
+            &accumulator.content_delta(&hit.content),
+        ));
+    }
+    let mut diagnostics = deepseek_policy::chat_diagnostics::diagnostics_with_usage(
+        &deepseek_policy::chat_diagnostics::diagnostics_with_tools(&prepared_diagnostics, 0, &[]),
+        &hit.usage,
+    );
+    if let Some(map) = diagnostics.as_object_mut() {
+        map.insert("semanticCache".to_string(), semantic_diag);
+        if let Some(tid) = trace_id {
+            map.insert("traceId".to_string(), json!(tid));
+        }
+    }
+    events.push(encode_stream_event(&accumulator.done(diagnostics)));
+    let body_stream = futures_util::stream::iter(
+        events
+            .into_iter()
+            .map(|chunk| Ok::<Bytes, std::io::Error>(Bytes::from(chunk))),
+    );
+    (
+        [
+            (header::CONTENT_TYPE, STREAM_MEDIA_TYPE),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        Body::from_stream(body_stream),
+    )
+        .into_response()
+}
+
+async fn complete_nonstream_with_cache(
+    turn: SearchChatTurn,
+    executor: &ToolRoundExecutor,
+    mut config: UpstreamConfig,
+    started: Instant,
+) -> Result<Value, AppError> {
+    let root = turn.assembly.root().to_path_buf();
+    let (prepared, consulted) = turn.assembly.with_env(|env| {
+        build_deepseek_request(
+            &turn.payload,
+            false,
+            Some(&turn.memory_state),
+            Some(&turn.validated),
+            env,
+        )
+    });
+    if consulted {
+        return Err(deepseek_policy::file_store::vector_index_not_ready());
+    }
+    let prepared = prepared?;
+    let lookup_root = root.clone();
+    let lookup_payload = turn.payload.clone();
+    let lookup_body = prepared.body.clone();
+    let lookup_outcome = tokio::task::spawn_blocking(move || {
+        crate::semantic_cache::lookup(&lookup_root, &lookup_payload, &lookup_body)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(outcome) = lookup_outcome {
+        if let Some(hit) = outcome.hit {
+            let mut diagnostics = deepseek_policy::chat_diagnostics::diagnostics_with_usage(
+                &deepseek_policy::chat_diagnostics::diagnostics_with_tools(
+                    &prepared.diagnostics,
+                    0,
+                    &[],
+                ),
+                &hit.usage,
+            );
+            if let Some(map) = diagnostics.as_object_mut() {
+                map.insert("semanticCache".to_string(), outcome.diagnostics);
+            }
+            let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+            let req_query = deepseek_policy::core_utils::latest_user_query(&turn.payload);
+            let out_doc = json!({"content": &hit.content});
+            let trace_root = root;
+            let hit_model = hit.model.clone();
+            if let Ok(Some(trace_id)) = tokio::task::spawn_blocking(move || {
+                record_chat_trace(ChatTraceOutcome {
+                    root: &trace_root,
+                    model: &hit_model,
+                    streaming: false,
+                    duration_ms,
+                    query: &req_query,
+                    output: &out_doc,
+                    error: "",
+                    cache_hit: true,
+                })
+            })
+            .await
+            {
+                if let Some(map) = diagnostics.as_object_mut() {
+                    map.insert("traceId".to_string(), json!(trace_id));
+                }
+            }
+            return Ok(json!({
+                "id": hit.id,
+                "model": hit.model,
+                "content": hit.content,
+                "reasoning": hit.reasoning,
+                "usage": hit.usage,
+                "diagnostics": diagnostics,
+            }));
+        }
+        let lookup_diag = outcome.diagnostics;
+        if !prepared.api_key.is_empty() {
+            config.api_key = prepared.api_key.clone();
+        }
+        let completed =
+            match crate::chat_tool_loop::execute_chat_turn(&config, &prepared.body, executor).await
+            {
+                Ok(completed) => completed,
+                Err(error) => return Err(execution_app_error(error)),
+            };
+        let search = executor
+            .search_provider()
+            .and_then(|provider| provider.latest());
+        let mut diagnostics = deepseek_policy::chat_diagnostics::diagnostics_with_usage(
+            &deepseek_policy::chat_diagnostics::diagnostics_with_search(
+                &deepseek_policy::chat_diagnostics::diagnostics_with_tools(
+                    &prepared.diagnostics,
+                    completed.tool_call_count,
+                    &completed.tool_names,
+                ),
+                search.as_ref(),
+            ),
+            &completed.usage,
+        );
+        let content = completed.turn.content();
+        let reasoning = completed.turn.reasoning_content();
+        let has_side_effects = search.is_some()
+            || !completed.memory_suggestions.is_empty()
+            || completed.tool_call_count > 0;
+        let store_root = root.clone();
+        let store_payload = turn.payload.clone();
+        let store_body = prepared.body.clone();
+        let store_model = completed.turn.model.clone();
+        let store_content = content.clone();
+        let store_reasoning = reasoning.clone();
+        let store_usage = completed.usage.clone();
+        let store_diag = tokio::task::spawn_blocking(move || {
+            crate::semantic_cache::store(
+                &store_root,
+                &store_payload,
+                &store_body,
+                &store_model,
+                &store_content,
+                &store_reasoning,
+                &store_usage,
+                has_side_effects,
+            )
+        })
+        .await
+        .ok()
+        .flatten();
+        let merged_cache_diag = if let Some(stored) = store_diag {
+            crate::semantic_cache::merge_diagnostics(Some(&lookup_diag), &stored)
+        } else {
+            lookup_diag
+        };
+        if let Some(map) = diagnostics.as_object_mut() {
+            map.insert("semanticCache".to_string(), merged_cache_diag);
+        }
+        let mut answer = json!({
+            "id": completed.turn.id,
+            "model": completed.turn.model,
+            "content": content,
+            "reasoning": reasoning,
+            "usage": completed.usage,
+            "diagnostics": diagnostics,
+        });
+        if search.is_some() {
+            answer["search"] = deepseek_policy::search::search_for_client(search.as_ref());
+        }
+        if !completed.memory_suggestions.is_empty() {
+            answer["memorySuggestions"] = json!(completed.memory_suggestions);
+        }
+        let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        let req_query = deepseek_policy::core_utils::latest_user_query(&turn.payload);
+        let trace_root = root;
+        let trace_model = completed.turn.model;
+        let out_doc = answer.clone();
+        if let Ok(Some(trace_id)) = tokio::task::spawn_blocking(move || {
+            record_chat_trace(ChatTraceOutcome {
+                root: &trace_root,
+                model: &trace_model,
+                streaming: false,
+                duration_ms,
+                query: &req_query,
+                output: &out_doc,
+                error: "",
+                cache_hit: false,
+            })
+        })
+        .await
+        {
+            if let Some(map) = answer.get_mut("diagnostics").and_then(Value::as_object_mut) {
+                map.insert("traceId".to_string(), json!(trace_id));
+            }
+        }
+        return Ok(answer);
+    }
+
+    complete_nonstream(turn, executor, String::new(), config, false).await
 }
 
 pub(crate) async fn complete_nonstream(
@@ -624,14 +1058,17 @@ fn ndjson_response(
     model: &str,
     initial_search: Option<Value>,
 ) -> Response {
-    ndjson_response_with_limit(
+    ndjson_response_with_options(
         config,
         prepared,
         executor,
         upstream,
         model,
-        initial_search,
-        MAX_TOOL_ROUNDS,
+        NdjsonStreamOptions {
+            initial_search,
+            max_tool_rounds: MAX_TOOL_ROUNDS,
+            telemetry: None,
+        },
     )
 }
 
@@ -644,7 +1081,34 @@ fn ndjson_response_with_limit(
     initial_search: Option<Value>,
     max_tool_rounds: usize,
 ) -> Response {
+    ndjson_response_with_options(
+        config,
+        prepared,
+        executor,
+        upstream,
+        model,
+        NdjsonStreamOptions {
+            initial_search,
+            max_tool_rounds,
+            telemetry: None,
+        },
+    )
+}
+
+fn ndjson_response_with_options(
+    config: UpstreamConfig,
+    prepared: Value,
+    executor: ToolRoundExecutor,
+    upstream: reqwest::Response,
+    model: &str,
+    options: NdjsonStreamOptions,
+) -> Response {
     let model = model.to_string();
+    let NdjsonStreamOptions {
+        initial_search,
+        max_tool_rounds,
+        telemetry,
+    } = options;
     let body_stream = async_stream::stream! {
         let mut accumulator = ChatStreamAccumulator::new();
         accumulator.observe_model(Some(&json!(model)));
@@ -657,9 +1121,11 @@ fn ndjson_response_with_limit(
         // Set once an `error` line has gone out: the oracle `return`s from there, so
         // neither a further round nor a `done` event follows.
         let mut terminated = false;
+        let mut terminal_error = String::new();
         let local_final_content = false;
         let mut tool_call_count = 0usize;
         let mut seen_tool_names: Vec<String> = Vec::new();
+        let mut any_suggestions = false;
         let suggestions: Arc<std::sync::Mutex<Vec<Value>>> =
             Arc::new(std::sync::Mutex::new(Vec::new()));
         let on_suggestion: SuggestionCallback = Arc::new({
@@ -732,6 +1198,7 @@ fn ndjson_response_with_limit(
                             }
                             UpstreamDelta::Done => round_over = true,
                             UpstreamDelta::Error { message } => {
+                                terminal_error = message.clone();
                                 yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error {
                                     error: message,
                                     code: codes::UPSTREAM_FAILURE.to_string(),
@@ -795,6 +1262,7 @@ fn ndjson_response_with_limit(
                         guard.drain(..).collect()
                     };
                     for suggestion in collected {
+                        any_suggestions = true;
                         accumulator.push_memory_suggestion(suggestion.clone());
                         yield Ok(Bytes::from(encode_stream_event(
                             &ChatEvent::MemorySuggestion { suggestion },
@@ -818,8 +1286,9 @@ fn ndjson_response_with_limit(
             match chat_execution::open_chat_stream(&config, &body).await {
                 Ok(next) => current = next,
                 Err(_) => {
+                    terminal_error = "Upstream stream error".to_string();
                     yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error {
-                        error: "Upstream stream error".to_string(),
+                        error: terminal_error.clone(),
                         code: codes::UPSTREAM_FAILURE.to_string(),
                     })));
                     terminated = true;
@@ -836,9 +1305,8 @@ fn ndjson_response_with_limit(
             }
             // The diagnostics the oracle folds in for this path: the tool summary, the
             // search counts (absent when there was no search, which is what the oracle
-            // writes) and the cache-token block. The gateway-attempt, semantic-cache,
-            // cost and trace blocks need state this route does not have yet.
-            let diagnostics = deepseek_policy::chat_diagnostics::diagnostics_with_usage(
+            // writes) and the cache-token block.
+            let mut diagnostics = deepseek_policy::chat_diagnostics::diagnostics_with_usage(
                 &deepseek_policy::chat_diagnostics::diagnostics_with_search(
                     &deepseek_policy::chat_diagnostics::diagnostics_with_tools(
                         &json!({}),
@@ -849,7 +1317,99 @@ fn ndjson_response_with_limit(
                 ),
                 &accumulator.usage(),
             );
+            if let Some(tel) = telemetry {
+                if crate::python_is_de_authorised() {
+                    let has_side_effects =
+                        latest_search.is_some() || any_suggestions || tool_call_count > 0;
+                    if let Some(lookup_diag) = tel.semantic_lookup_diag {
+                        let store_root = tel.root.clone();
+                        let store_payload = tel.payload.clone();
+                        let store_body = tel.body.clone();
+                        let store_model = accumulator.model().to_string();
+                        let store_content = accumulator.content().to_string();
+                        let store_reasoning = accumulator.reasoning().to_string();
+                        let store_usage = accumulator.usage();
+                        let stored = tokio::task::spawn_blocking(move || {
+                            crate::semantic_cache::store(
+                                &store_root,
+                                &store_payload,
+                                &store_body,
+                                &store_model,
+                                &store_content,
+                                &store_reasoning,
+                                &store_usage,
+                                has_side_effects,
+                            )
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        let cache_diag = if let Some(store_diag) = stored {
+                            crate::semantic_cache::merge_diagnostics(Some(&lookup_diag), &store_diag)
+                        } else {
+                            lookup_diag
+                        };
+                        if let Some(map) = diagnostics.as_object_mut() {
+                            map.insert("semanticCache".to_string(), cache_diag);
+                        }
+                    }
+                    let duration_ms =
+                        i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                    let req_query = deepseek_policy::core_utils::latest_user_query(&tel.payload);
+                    let trace_root = tel.root;
+                    let trace_model = accumulator.model().to_string();
+                    let out_doc = json!({
+                        "model": &trace_model,
+                        "content": accumulator.content(),
+                        "usage": accumulator.usage(),
+                    });
+                    if let Ok(Some(trace_id)) = tokio::task::spawn_blocking(move || {
+                        record_chat_trace(ChatTraceOutcome {
+                            root: &trace_root,
+                            model: &trace_model,
+                            streaming: true,
+                            duration_ms,
+                            query: &req_query,
+                            output: &out_doc,
+                            error: "",
+                            cache_hit: false,
+                        })
+                    })
+                    .await
+                    {
+                        if let Some(map) = diagnostics.as_object_mut() {
+                            map.insert("traceId".to_string(), json!(trace_id));
+                        }
+                    }
+                }
+            }
             yield Ok(Bytes::from(encode_stream_event(&accumulator.done(diagnostics))));
+        } else if let Some(tel) = telemetry {
+            if crate::python_is_de_authorised() {
+                let duration_ms =
+                    i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                let req_query = deepseek_policy::core_utils::latest_user_query(&tel.payload);
+                let trace_root = tel.root;
+                let trace_model = accumulator.model().to_string();
+                let err_msg = if terminal_error.is_empty() {
+                    "Stream error".to_string()
+                } else {
+                    terminal_error
+                };
+                let _ = tokio::task::spawn_blocking(move || {
+                    record_chat_trace(ChatTraceOutcome {
+                        root: &trace_root,
+                        model: &trace_model,
+                        streaming: true,
+                        duration_ms,
+                        query: &req_query,
+                        output: &Value::Null,
+                        error: &err_msg,
+                        cache_hit: false,
+                    })
+                })
+                .await;
+            }
         }
     };
     (
@@ -871,12 +1431,6 @@ fn app_error(error: AppError) -> Response {
         Json(json!({"error": error.message, "code": error.code})),
     )
         .into_response()
-}
-
-/// A native execution failure, with the status distinguishing local misconfiguration
-/// from upstream trouble.
-fn execution_error(error: chat_execution::ChatExecutionError) -> Response {
-    app_error(execution_app_error(error))
 }
 
 pub(crate) fn execution_app_error(error: chat_execution::ChatExecutionError) -> AppError {
