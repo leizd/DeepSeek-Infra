@@ -1435,7 +1435,8 @@ async fn run_two_fleet_ceremony(in_process: bool) {
         // JSON/Content-Length validation errors on peer endpoint
         for (hdrs, body) in [
             (vec![(header::CONTENT_LENGTH, "notanumber")], b"{}".to_vec()),
-            (vec![(header::CONTENT_LENGTH, "2097152")], b"{}".to_vec()),
+            (vec![(header::CONTENT_LENGTH, "0")], b"{}".to_vec()),
+            (vec![(header::CONTENT_LENGTH, "8388609")], b"{}".to_vec()),
             (vec![], Vec::new()),
             (vec![], b"not-json".to_vec()),
             (vec![], b"[1,2,3]".to_vec()),
