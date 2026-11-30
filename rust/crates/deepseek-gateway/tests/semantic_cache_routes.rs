@@ -472,8 +472,9 @@ async fn semantic_cache_and_trace_active_only_in_python_disabled_chat() {
     assert_eq!(upstream.requests.load(Ordering::SeqCst), 1);
     assert!(!root.path().join(".semantic-cache").exists());
     assert!(!root.path().join(".traces").exists());
+    assert!(!root.path().join(".budget").exists());
 
-    // In python_disabled mode, first chat populates semantic cache + trace store.
+    // In python_disabled mode, first chat populates semantic cache + trace store + budget ledger.
     unsafe { std::env::set_var("DEEPSEEK_RUNTIME_MODE", "python_disabled") };
     let (miss_status, miss_raw) = post_chat(
         &app,
@@ -488,6 +489,7 @@ async fn semantic_cache_and_trace_active_only_in_python_disabled_chat() {
     let miss_json: Value = serde_json::from_str(&miss_raw).unwrap();
     assert_eq!(miss_json["content"], "Native semantic cache answer text.");
     assert_eq!(miss_json["diagnostics"]["semanticCache"]["stored"], true);
+    assert!(miss_json["diagnostics"]["costUsd"].is_f64());
     assert!(
         miss_json["diagnostics"]["traceId"]
             .as_str()
@@ -544,6 +546,26 @@ async fn semantic_cache_and_trace_active_only_in_python_disabled_chat() {
     assert_eq!(st_body["semanticCache"]["items"], 1);
     assert_eq!(st_body["semanticCache"]["hits"], 2);
     assert!(root.path().join(".traces").join("traces.sqlite3").is_file());
+    assert!(root.path().join(".budget").join("budget.db").is_file());
+
+    let budget_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/budget")
+                .header("host", "127.0.0.1")
+                .header(header::AUTHORIZATION, format!("Bearer {TEST_TOKEN}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(budget_resp.status(), StatusCode::OK);
+    let budget_json: Value =
+        serde_json::from_slice(&to_bytes(budget_resp.into_body(), 32_768).await.unwrap()).unwrap();
+    assert_eq!(budget_json["budget"]["today"]["modelCalls"], 1);
+    assert_eq!(budget_json["budget"]["today"]["totalTokens"], 15);
 
     let (clr_code, clr_body) =
         post_action(&app, Some(TEST_TOKEN), json!({"action": "clear"})).await;

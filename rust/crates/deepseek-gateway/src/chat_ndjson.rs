@@ -336,6 +336,7 @@ pub async fn api_chat(
         .to_string();
     let telemetry = NdjsonTurnTelemetry {
         root,
+        assembly,
         payload,
         body: prepared.body.clone(),
         semantic_lookup_diag,
@@ -574,9 +575,35 @@ fn record_chat_trace(outcome: ChatTraceOutcome<'_>) -> Option<String> {
     )
 }
 
+fn record_turn_spend(
+    assembly: &NativeAssembly,
+    payload: &Value,
+    model: &str,
+    usage: &Value,
+    tool_calls: i64,
+    search_calls: i64,
+) -> Option<Value> {
+    if !crate::python_is_de_authorised() {
+        return None;
+    }
+    let ((view, _err), _) = assembly.with_env(|env| {
+        deepseek_policy::budget_ledger::record_request_spend(
+            payload,
+            (!model.is_empty()).then_some(model),
+            usage,
+            tool_calls,
+            search_calls,
+            env.budget,
+            env.ledger,
+        )
+    });
+    Some(view)
+}
+
 #[derive(Clone)]
 struct NdjsonTurnTelemetry {
     root: PathBuf,
+    assembly: NativeAssembly,
     payload: Value,
     body: Value,
     semantic_lookup_diag: Option<Value>,
@@ -747,8 +774,16 @@ async fn complete_nonstream_with_cache(
         let store_content = content.clone();
         let store_reasoning = reasoning.clone();
         let store_usage = completed.usage.clone();
-        let store_diag = tokio::task::spawn_blocking(move || {
-            crate::semantic_cache::store(
+        let budget_assembly = turn.assembly.clone();
+        let budget_payload = turn.payload.clone();
+        let budget_model = completed.turn.model.clone();
+        let budget_usage = completed.usage.clone();
+        let tool_calls_i64 = completed.tool_call_count as i64;
+        let search_calls_i64 = search.as_ref().map_or(0, |s| {
+            deepseek_policy::chat_diagnostics::search_round_count(s) as i64
+        });
+        let (store_diag, spend_view) = tokio::task::spawn_blocking(move || {
+            let stored = crate::semantic_cache::store(
                 &store_root,
                 &store_payload,
                 &store_body,
@@ -757,11 +792,19 @@ async fn complete_nonstream_with_cache(
                 &store_reasoning,
                 &store_usage,
                 has_side_effects,
-            )
+            );
+            let spend = record_turn_spend(
+                &budget_assembly,
+                &budget_payload,
+                &budget_model,
+                &budget_usage,
+                tool_calls_i64,
+                search_calls_i64,
+            );
+            (stored, spend)
         })
         .await
-        .ok()
-        .flatten();
+        .unwrap_or((None, None));
         let merged_cache_diag = if let Some(stored) = store_diag {
             crate::semantic_cache::merge_diagnostics(Some(&lookup_diag), &stored)
         } else {
@@ -769,6 +812,9 @@ async fn complete_nonstream_with_cache(
         };
         if let Some(map) = diagnostics.as_object_mut() {
             map.insert("semanticCache".to_string(), merged_cache_diag);
+            if let Some(cost_val) = spend_view.and_then(|v| v.get("costUsd").cloned()) {
+                map.insert("costUsd".to_string(), cost_val);
+            }
         }
         let mut answer = json!({
             "id": completed.turn.id,
@@ -1321,51 +1367,54 @@ fn ndjson_response_with_options(
                 if crate::python_is_de_authorised() {
                     let has_side_effects =
                         latest_search.is_some() || any_suggestions || tool_call_count > 0;
-                    if let Some(lookup_diag) = tel.semantic_lookup_diag {
-                        let store_root = tel.root.clone();
-                        let store_payload = tel.payload.clone();
-                        let store_body = tel.body.clone();
-                        let store_model = accumulator.model().to_string();
-                        let store_content = accumulator.content().to_string();
-                        let store_reasoning = accumulator.reasoning().to_string();
-                        let store_usage = accumulator.usage();
-                        let stored = tokio::task::spawn_blocking(move || {
+                    let trace_model = accumulator.model().to_string();
+                    let final_content = accumulator.content().to_string();
+                    let final_reasoning = accumulator.reasoning().to_string();
+                    let final_usage = accumulator.usage();
+                    let search_calls_i64 = latest_search.as_ref().map_or(0, |s| {
+                        deepseek_policy::chat_diagnostics::search_round_count(s) as i64
+                    });
+                    let tool_calls_i64 = tool_call_count as i64;
+                    let duration_ms =
+                        i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                    let lookup_diag = tel.semantic_lookup_diag;
+                    let should_store = lookup_diag.is_some();
+                    let store_root = tel.root;
+                    let store_assembly = tel.assembly;
+                    let store_payload = tel.payload;
+                    let store_body = tel.body;
+                    let (stored, spend_view, trace_id) = tokio::task::spawn_blocking(move || {
+                        let stored = if should_store {
                             crate::semantic_cache::store(
                                 &store_root,
                                 &store_payload,
                                 &store_body,
-                                &store_model,
-                                &store_content,
-                                &store_reasoning,
-                                &store_usage,
+                                &trace_model,
+                                &final_content,
+                                &final_reasoning,
+                                &final_usage,
                                 has_side_effects,
                             )
-                        })
-                        .await
-                        .ok()
-                        .flatten();
-                        let cache_diag = if let Some(store_diag) = stored {
-                            crate::semantic_cache::merge_diagnostics(Some(&lookup_diag), &store_diag)
                         } else {
-                            lookup_diag
+                            None
                         };
-                        if let Some(map) = diagnostics.as_object_mut() {
-                            map.insert("semanticCache".to_string(), cache_diag);
-                        }
-                    }
-                    let duration_ms =
-                        i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
-                    let req_query = deepseek_policy::core_utils::latest_user_query(&tel.payload);
-                    let trace_root = tel.root;
-                    let trace_model = accumulator.model().to_string();
-                    let out_doc = json!({
-                        "model": &trace_model,
-                        "content": accumulator.content(),
-                        "usage": accumulator.usage(),
-                    });
-                    if let Ok(Some(trace_id)) = tokio::task::spawn_blocking(move || {
-                        record_chat_trace(ChatTraceOutcome {
-                            root: &trace_root,
+                        let spend = record_turn_spend(
+                            &store_assembly,
+                            &store_payload,
+                            &trace_model,
+                            &final_usage,
+                            tool_calls_i64,
+                            search_calls_i64,
+                        );
+                        let req_query =
+                            deepseek_policy::core_utils::latest_user_query(&store_payload);
+                        let out_doc = json!({
+                            "model": &trace_model,
+                            "content": &final_content,
+                            "usage": &final_usage,
+                        });
+                        let tid = record_chat_trace(ChatTraceOutcome {
+                            root: &store_root,
                             model: &trace_model,
                             streaming: true,
                             duration_ms,
@@ -1373,12 +1422,28 @@ fn ndjson_response_with_options(
                             output: &out_doc,
                             error: "",
                             cache_hit: false,
-                        })
+                        });
+                        (stored, spend, tid)
                     })
                     .await
-                    {
+                    .unwrap_or((None, None, None));
+
+                    if let Some(lookup) = lookup_diag {
+                        let cache_diag = if let Some(store_diag) = stored {
+                            crate::semantic_cache::merge_diagnostics(Some(&lookup), &store_diag)
+                        } else {
+                            lookup
+                        };
                         if let Some(map) = diagnostics.as_object_mut() {
-                            map.insert("traceId".to_string(), json!(trace_id));
+                            map.insert("semanticCache".to_string(), cache_diag);
+                        }
+                    }
+                    if let Some(map) = diagnostics.as_object_mut() {
+                        if let Some(cost_val) = spend_view.and_then(|v| v.get("costUsd").cloned()) {
+                            map.insert("costUsd".to_string(), cost_val);
+                        }
+                        if let Some(tid) = trace_id {
+                            map.insert("traceId".to_string(), json!(tid));
                         }
                     }
                 }
