@@ -19,10 +19,19 @@ ROOT = Path(__file__).resolve().parents[1]
 OWNERSHIP_PATH = ROOT / "release" / "native_runtime_ownership_v1.json"
 SNAPSHOT_PATH = ROOT / "release" / "production_runtime_inventory_v1.json"
 
-ROUTE_RE = re.compile(r'@router\.(get|post|put|patch|delete|api_route)\(\s*"([^"]+)"')
+ROUTE_RE = re.compile(r'@(?:router|api)\.(get|post|put|patch|delete|api_route)\(\s*"([^"]+)"')
 RUST_ROUTE_RE = re.compile(r'\.route\(\s*"([^"]+)"')
 GO_ROUTE_RE = re.compile(r'HandleFunc\("([^"]+)"')
 PARAM_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
+SERVER_SKIP_ROUTES = frozenset({"/api/{path:path}", "/{static_path:path}"})
+SERVER_EXPANDED_ROUTES: dict[str, tuple[str, ...]] = {
+    "/api/agent-runs/{run_id}/{action}": (
+        "/api/agent-runs/{run_id}/plan",
+        "/api/agent-runs/{run_id}/cancel",
+        "/api/agent-runs/{run_id}/resume",
+        "/api/agent-runs/{run_id}/rerun",
+    ),
+}
 
 # Method limits for dispatchers that register `any(...)` while leaving a subset
 # of HTTP verbs unported. Media write verbs (`POST /api/media`,
@@ -240,10 +249,19 @@ def _normalize(path: str) -> str:
 
 def _python_routes() -> list[dict[str, str]]:
     routes: list[dict[str, str]] = []
-    for path in sorted((ROOT / "deepseek_infra" / "web" / "routes").glob("*.py")):
+    web_files = [ROOT / "deepseek_infra" / "web" / "server.py"] + sorted(
+        (ROOT / "deepseek_infra" / "web" / "routes").glob("*.py")
+    )
+    for path in web_files:
         text = path.read_text(encoding="utf-8")
+        rel = _posix(path)
         for match in ROUTE_RE.finditer(text):
-            routes.append({"method": match.group(1), "path": match.group(2), "file": _posix(path)})
+            route_path = match.group(2)
+            if route_path in SERVER_SKIP_ROUTES:
+                continue
+            expanded = SERVER_EXPANDED_ROUTES.get(route_path, (route_path,))
+            for item in expanded:
+                routes.append({"method": match.group(1), "path": item, "file": rel})
     return routes
 
 

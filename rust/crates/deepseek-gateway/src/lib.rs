@@ -75,6 +75,7 @@ mod chat_multi_agent;
 pub mod chat_ndjson;
 pub mod chat_stream;
 pub mod chat_tool_loop;
+mod compress_context_route;
 mod control_proxy;
 pub mod control_rpc_client;
 mod conversation_search;
@@ -115,6 +116,7 @@ mod rust_status_routes;
 mod scheduler_routes;
 pub mod search_provider;
 mod semantic_cache_routes;
+mod share_target_routes;
 mod skills_routes;
 mod workspace_backup_routes;
 mod workspace_export_routes;
@@ -300,6 +302,8 @@ fn create_routes() -> Router {
         .merge(mcp_status_routes::router())
         .merge(external_mcp_routes::router())
         .merge(semantic_cache_routes::router())
+        .merge(compress_context_route::router())
+        .merge(share_target_routes::router())
         .merge(backup_capacity_routes::router())
         .route("/api/*path", any(control_proxy::proxy_api_to_go))
         // Private control handlers must not fall through to either proxy or SPA.

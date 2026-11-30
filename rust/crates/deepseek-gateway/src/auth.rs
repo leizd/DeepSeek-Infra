@@ -215,7 +215,7 @@ fn tokens_match(provided: &str, expected: &str) -> bool {
 /// A request without a `Host` header cannot occur over HTTP/1.1 (hyper rejects it)
 /// or HTTP/2 (`:authority`); in-process test requests are the only source, so that
 /// case is treated as internal rather than refused.
-fn public_host_allowed(headers: &HeaderMap) -> bool {
+pub(crate) fn public_host_allowed(headers: &HeaderMap) -> bool {
     let Some(raw) = headers
         .get(header::HOST)
         .and_then(|value| value.to_str().ok())

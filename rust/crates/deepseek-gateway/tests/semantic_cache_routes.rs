@@ -190,3 +190,110 @@ async fn semantic_cache_status_aggregates_sqlite_counts_and_onnx_fallback() {
             .contains("LOCAL_RAG_ONNX_MODEL_PATH")
     );
 }
+
+async fn post_action(
+    app: &axum::Router,
+    token: Option<&str>,
+    payload: Value,
+) -> (StatusCode, Value) {
+    let bytes = serde_json::to_vec(&payload).unwrap();
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri("/api/semantic-cache")
+        .header("host", "127.0.0.1")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_LENGTH, bytes.len().to_string());
+    if let Some(bearer) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::from(bytes)).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let raw = to_bytes(response.into_body(), 32_768).await.unwrap();
+    let body = serde_json::from_slice(&raw).unwrap_or(Value::Null);
+    (status, body)
+}
+
+#[tokio::test]
+async fn semantic_cache_post_action_supports_status_and_python_disabled_clear() {
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let static_root = tempfile::tempdir().unwrap();
+    let cache_dir = root.path().join(".semantic-cache");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let db_path = cache_dir.join("cache.sqlite3");
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute(
+            "CREATE TABLE semantic_cache_items (id TEXT PRIMARY KEY, hit_count INTEGER NOT NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO semantic_cache_items (id, hit_count) VALUES ('k1', 5)",
+            [],
+        )
+        .unwrap();
+    }
+    let _env = EnvGuard::set(&[
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("AUTH_TOKEN", TEST_TOKEN.to_string()),
+        ("AUTH_DISABLED", String::new()),
+        ("AUTH_ALLOWED_HOSTS", String::new()),
+        ("HOST", String::new()),
+        ("SEMANTIC_CACHE_ENABLED", "1".to_string()),
+        ("DEEPSEEK_RUNTIME_MODE", "shadow".to_string()),
+    ]);
+    let app = build_app(root.path(), static_root.path());
+
+    let (status_ok, status_body) = post_action(
+        &app,
+        Some(TEST_TOKEN),
+        serde_json::json!({"action": "status"}),
+    )
+    .await;
+    assert_eq!(status_ok, StatusCode::OK);
+    assert_eq!(status_body["ok"], true);
+    assert_eq!(status_body["semanticCache"]["items"], 1);
+
+    // Non-native-authoritative mode must refuse clearing Python's cache SQLite DB.
+    let (refused, refused_body) = post_action(
+        &app,
+        Some(TEST_TOKEN),
+        serde_json::json!({"action": "clear"}),
+    )
+    .await;
+    assert_eq!(refused, StatusCode::CONFLICT);
+    assert_eq!(
+        refused_body["code"],
+        "NATIVE_SEMANTIC_CACHE_WRITE_NOT_OWNED"
+    );
+
+    // In python_disabled mode, clear succeeds and empties semantic_cache_items.
+    unsafe { std::env::set_var("DEEPSEEK_RUNTIME_MODE", "python_disabled") };
+    let (cleared, cleared_body) = post_action(
+        &app,
+        Some(TEST_TOKEN),
+        serde_json::json!({"action": "clear"}),
+    )
+    .await;
+    assert_eq!(cleared, StatusCode::OK);
+    assert_eq!(cleared_body["ok"], true);
+    assert_eq!(cleared_body["semanticCache"]["items"], 0);
+    assert_eq!(cleared_body["semanticCache"]["hits"], 0);
+
+    let (invalid, invalid_body) = post_action(
+        &app,
+        Some(TEST_TOKEN),
+        serde_json::json!({"action": "bogus"}),
+    )
+    .await;
+    assert_eq!(invalid, StatusCode::BAD_REQUEST);
+    assert_eq!(invalid_body["code"], "invalid_payload");
+}

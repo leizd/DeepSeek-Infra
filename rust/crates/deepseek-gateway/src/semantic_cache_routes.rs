@@ -6,11 +6,14 @@
 
 use std::path::PathBuf;
 
-use axum::http::Method;
+use axum::body::Bytes;
+use axum::http::{HeaderMap, Method};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::{Json, Router};
 use deepseek_policy::app_error::AppError;
+use deepseek_policy::core_utils::python_truthy;
+use deepseek_policy::python_json::value_str;
 use serde_json::{Value, json};
 
 use crate::backup_catalog_routes::open_readonly_sqlite;
@@ -19,9 +22,101 @@ use crate::route_support;
 use crate::scheduler_routes::{env_bool, env_float_clamped, env_int_clamped, python_path_str};
 
 const DEFAULT_EMBEDDING_DIMENSIONS: i64 = 128;
+const MAX_JSON_BODY_BYTES: i64 = 2_000_000;
+const WRITE_NOT_OWNED: &str = "NATIVE_SEMANTIC_CACHE_WRITE_NOT_OWNED";
 
 pub fn router() -> Router {
-    Router::new().route("/api/semantic-cache/status", any(dispatch))
+    Router::new()
+        .route("/api/semantic-cache", any(dispatch_action))
+        .route("/api/semantic-cache/status", any(dispatch))
+}
+
+async fn dispatch_action(method: Method, headers: HeaderMap, body: Bytes) -> Response {
+    if method == Method::GET || method == Method::HEAD {
+        return route_support::route_not_found();
+    }
+    if method == Method::OPTIONS {
+        return route_support::options_response();
+    }
+    if method != Method::POST {
+        return route_support::method_not_allowed();
+    }
+    let joined = tokio::task::spawn_blocking(move || handle_action(&headers, &body)).await;
+    match joined {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(error)) => route_support::app_error_response(error),
+        Err(_) => route_support::app_error_response(route_support::unhandled_error()),
+    }
+}
+
+fn handle_action(headers: &HeaderMap, body: &[u8]) -> Result<Value, AppError> {
+    let payload = route_support::read_json_object(headers, body, MAX_JSON_BODY_BYTES)?;
+    let action = payload
+        .get("action")
+        .filter(|value| python_truthy(value))
+        .map(value_str)
+        .unwrap_or_else(|| "status".to_string())
+        .trim()
+        .to_ascii_lowercase();
+    let root = crate::data_routes::workspace_root();
+    match action.as_str() {
+        "status" => Ok(json!({
+            "ok": true,
+            "semanticCache": semantic_cache_status_value(&root),
+        })),
+        "clear" => clear_semantic_cache(&root),
+        _ => Err(AppError::invalid_payload(
+            "Unsupported semantic cache action",
+        )),
+    }
+}
+
+fn clear_cache_db(db_path: &std::path::Path) -> Result<(), String> {
+    if !db_path.is_file() {
+        return Ok(());
+    }
+    let conn = rusqlite::Connection::open(db_path)
+        .map_err(|err| format!("semantic cache clear failed: {err}"))?;
+    let table_exists = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'semantic_cache_items'",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok();
+    if !table_exists {
+        return Ok(());
+    }
+    conn.execute("DELETE FROM semantic_cache_items", [])
+        .map(|_| ())
+        .map_err(|err| format!("semantic cache clear failed: {err}"))
+}
+
+fn clear_semantic_cache(root: &std::path::Path) -> Result<Value, AppError> {
+    if !crate::python_is_de_authorised() {
+        return Err(AppError {
+            message: "The semantic cache is still written by the Python runtime, so this gateway refuses to clear it."
+                .to_string(),
+            code: WRITE_NOT_OWNED,
+            status: 409,
+        });
+    }
+    let db_path = root.join(".semantic-cache").join("cache.sqlite3");
+    let clear_err = clear_cache_db(&db_path).err().unwrap_or_default();
+    let mut status_value = semantic_cache_status_value(root);
+    if !clear_err.is_empty() {
+        if let Some(object) = status_value.as_object_mut() {
+            object.insert("lastError".to_string(), Value::String(clear_err));
+        }
+        return Ok(json!({
+            "ok": false,
+            "semanticCache": status_value,
+        }));
+    }
+    Ok(json!({
+        "ok": true,
+        "semanticCache": status_value,
+    }))
 }
 
 async fn dispatch(method: Method) -> Response {

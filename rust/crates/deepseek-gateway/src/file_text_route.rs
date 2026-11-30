@@ -86,12 +86,29 @@ fn parse_and_extract(
     file_upload::extract_upload_batch(root, &files, ocr_enabled, None)
 }
 
+pub(crate) struct MultipartFormData {
+    pub(crate) files: Vec<UploadedPart>,
+    pub(crate) fields: std::collections::BTreeMap<String, Vec<String>>,
+    pub(crate) ocr_enabled: bool,
+}
+
 /// The shared multipart upload reader for `/api/file-text` and `/api/project-files`.
 pub(crate) fn read_multipart_upload(
     content_type: &str,
     content_length: usize,
     body: &[u8],
 ) -> Result<(Vec<UploadedPart>, bool), AppError> {
+    let parsed = parse_multipart_form(content_type, content_length, body)?;
+    Ok((parsed.files, parsed.ocr_enabled))
+}
+
+/// Shared multipart/form-data admission + field/file extraction for `/api/file-text`,
+/// `/api/project-files`, and `/share-target`.
+pub(crate) fn parse_multipart_form(
+    content_type: &str,
+    content_length: usize,
+    body: &[u8],
+) -> Result<MultipartFormData, AppError> {
     if !content_type
         .to_ascii_lowercase()
         .contains("multipart/form-data")
@@ -106,8 +123,7 @@ pub(crate) fn read_multipart_upload(
             status: admission.status,
         });
     }
-    let (files, ocr_enabled, _api_key) = parse_multipart(content_type, body)?;
-    Ok((files, ocr_enabled))
+    parse_multipart(content_type, body)
 }
 
 /// `Content-Length` when the header is present, otherwise the buffered body length.
@@ -145,10 +161,7 @@ struct Part {
     body: Vec<u8>,
 }
 
-fn parse_multipart(
-    content_type: &str,
-    body: &[u8],
-) -> Result<(Vec<UploadedPart>, bool, String), AppError> {
+fn parse_multipart(content_type: &str, body: &[u8]) -> Result<MultipartFormData, AppError> {
     let boundary = boundary_parameter(content_type)
         .ok_or_else(|| invalid("Upload body is not multipart/form-data"))?;
     if boundary.is_empty() {
@@ -156,9 +169,9 @@ fn parse_multipart(
     }
     let parts = split_parts(body, &boundary)?;
     let mut files = Vec::new();
+    let mut fields: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
     let mut ocr_enabled = false;
-    let mut api_key = String::new();
-    let mut saw_api_key = false;
     for part in parts {
         let disposition = header_value(&part.headers, "content-disposition").unwrap_or_default();
         let filename = filename_parameter(&disposition);
@@ -207,13 +220,15 @@ fn parse_multipart(
         let value = String::from_utf8_lossy(&part.body);
         let value: String = value.chars().take(MAX_SHARE_FIELD_CHARS).collect();
         if name == "ocrEnabled" {
-            ocr_enabled = web_truthy(Some(&Value::String(value)));
-        } else if name == "apiKey" && !saw_api_key {
-            saw_api_key = true;
-            api_key = value.trim().to_string();
+            ocr_enabled = web_truthy(Some(&Value::String(value.clone())));
         }
+        fields.entry(name).or_default().push(value);
     }
-    Ok((files, ocr_enabled, api_key))
+    Ok(MultipartFormData {
+        files,
+        fields,
+        ocr_enabled,
+    })
 }
 
 /// Extract the uploaded archive part from a `multipart/form-data` request up to `max_bytes`.

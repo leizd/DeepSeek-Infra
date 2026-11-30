@@ -77,3 +77,10 @@ def test_native_media_routes_and_proxy_writes_are_complete() -> None:
     assert '"/api/media/:media_id/process"' in rust_media
     assert "control_proxy::proxy_api_to_go" in rust_media
     assert "mediaCreate(" in go_public and "mediaPatch(" in go_public and "mediaProcess(" in go_public
+
+    assert not ({
+        ("post", "/api/semantic-cache"),
+        ("post", "/api/compress-context"),
+        ("get", "/api/share-target"),
+        ("post", "/share-target"),
+    } & remaining)
