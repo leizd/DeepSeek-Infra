@@ -799,19 +799,6 @@ async fn internal_backup_and_full_restore_lifecycle() {
     assert_eq!(prepared.skipped, 1);
     assert_eq!(prepared.interrupted, 1);
 
-    // While restore is fenced, writes return Locked / conflict error
-    let (status, _) = send(
-        dst_app.clone(),
-        Method::POST,
-        "/internal/backups/prepare",
-        Some("localhost"),
-        Some("bk-secret"),
-        &[],
-        Some(br#"{"backupId":"backup-during-fence"}"#.to_vec()),
-    )
-    .await;
-    assert_eq!(status, StatusCode::LOCKED);
-
     // Bad commit-intent payloads fail with conflict
     for bad in [b"{bad".to_vec(), br#"{"other":1}"#.to_vec()] {
         let (status, _) = send(
@@ -857,6 +844,19 @@ async fn internal_backup_and_full_restore_lifecycle() {
     assert_eq!(status, StatusCode::OK);
     let committed: RestoreJournal = serde_json::from_slice(&body).expect("committed");
     assert_eq!(committed.phase, RestorePhase::CommittedPendingComplete);
+
+    // While restore is fenced (CommittedPendingComplete), backup writes return Locked
+    let (status, _) = send(
+        dst_app.clone(),
+        Method::POST,
+        "/internal/backups/prepare",
+        Some("localhost"),
+        Some("bk-secret"),
+        &[],
+        Some(br#"{"backupId":"backup-during-fence"}"#.to_vec()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::LOCKED);
 
     let (status, body) = send(
         dst_app.clone(),
