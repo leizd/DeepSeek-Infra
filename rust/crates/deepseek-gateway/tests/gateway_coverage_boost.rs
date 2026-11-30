@@ -863,10 +863,19 @@ fn backup_target_store_filesystem_crud_catalog_and_holds() {
     assert!(inspect_store_age_header(&store, &obj_key).unwrap());
     assert!(inspect_store_age_header(&store, "objects/missing.bin").is_err());
 
-    // put_bytes_if_absent conflict, put_bytes_if_match mismatch + success
+    // put_bytes_if_absent idempotency + conflict, put_bytes_if_match mismatch + success
+    let idemp = store
+        .put_bytes_if_absent(&obj_key, data, None, "application/octet-stream")
+        .unwrap();
+    assert!(!idemp.created);
     assert!(
         store
-            .put_bytes_if_absent(&obj_key, data, None, "application/octet-stream")
+            .put_bytes_if_absent(
+                &obj_key,
+                b"conflict-bytes",
+                None,
+                "application/octet-stream"
+            )
             .is_err()
     );
     assert!(
