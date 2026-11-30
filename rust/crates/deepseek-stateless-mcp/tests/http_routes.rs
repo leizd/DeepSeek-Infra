@@ -794,7 +794,10 @@ async fn internal_backup_and_full_restore_lifecycle() {
     assert_eq!(status, StatusCode::OK);
     let prepared: RestoreJournal = serde_json::from_slice(&body).expect("prepared journal");
     assert_eq!(prepared.phase, RestorePhase::Prepared);
-    assert_eq!(prepared.records, 2);
+    assert_eq!(prepared.records, 1);
+    assert_eq!(prepared.imported, 1);
+    assert_eq!(prepared.skipped, 1);
+    assert_eq!(prepared.interrupted, 1);
 
     // While restore is fenced, writes return Locked / conflict error
     let (status, _) = send(
