@@ -953,7 +953,7 @@ fn backup_target_store_filesystem_crud_catalog_and_holds() {
         "backupId": "bk_fs_1",
         "policyId": "pol_1",
         "createdAt": now_s,
-        "controlObjectDigest": d_active,
+        "objectDigest": d_active,
         "objects": [{"digest": d_active, "size": 10}],
     });
     assert!(!object_digests_for_record(&rec).is_empty());
