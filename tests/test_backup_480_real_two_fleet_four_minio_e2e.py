@@ -124,6 +124,56 @@ def test_federation_process_storage_environment_contains_only_scoped_principal(
     assert "AWS_SESSION_TOKEN" not in environment
 
 
+def _resolve_federation_node_binary() -> Path:
+    explicit = os.environ.get("DEEPSEEK_FEDERATION_NODE_BIN", "").strip()
+    if explicit:
+        candidate = Path(explicit)
+        if not candidate.is_file():
+            raise RuntimeError(f"Configured DEEPSEEK_FEDERATION_NODE_BIN does not exist: {candidate}")
+        return candidate
+    from scripts import build_exe
+
+    found = build_exe.resolve_native_binary(
+        "deepseek-federation-node",
+        build_exe.default_native_search_dirs(ROOT),
+    )
+    if found is None:
+        raise RuntimeError(
+            "Native deepseek-federation-node binary not found; set DEEPSEEK_FEDERATION_NODE_BIN "
+            "or build rust/target/{debug,release}/deepseek-federation-node"
+        )
+    return found
+
+
+def test_node_process_targets_native_federation_binary_without_python(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_bin = tmp_path / "deepseek-federation-node"
+    fake_bin.write_bytes(b"bin")
+    monkeypatch.setenv("DEEPSEEK_FEDERATION_NODE_BIN", str(fake_bin))
+
+    node = _NodeProcess(
+        config_path=tmp_path / "federation-node.json",
+        root=tmp_path,
+        port=9443,
+        operator_token="operator-token-480",
+        signer_passphrase="signer-passphrase",
+        storage_access_key="ak",
+        storage_secret_key="sk",
+        log_path=tmp_path / "node.log",
+        recovery_identity="AGE-SECRET-KEY-1DUMMY",
+    )
+    command = node.build_command()
+    assert command[0] == str(fake_bin)
+    assert "federation_app" not in " ".join(command)
+    assert "--recovery-identity-stdin" in command
+
+    monkeypatch.setenv("DEEPSEEK_FEDERATION_NODE_BIN", str(tmp_path / "missing-federation-node"))
+    with pytest.raises(RuntimeError, match="DEEPSEEK_FEDERATION_NODE_BIN"):
+        node.build_command()
+
+
 def _metadata(*, region: str) -> dict[str, str]:
     return {
         "provider": "minio",
@@ -275,8 +325,22 @@ class _NodeProcess:
     storage_secret_key: str
     log_path: Path
     recovery_identity: str | None = None
+    binary_path: Path | None = None
     process: subprocess.Popen[bytes] | None = None
     log_handle: Any = None
+
+    def build_command(self) -> list[str]:
+        executable = self.binary_path if self.binary_path is not None else _resolve_federation_node_binary()
+        command = [
+            str(executable),
+            "--config",
+            str(self.config_path),
+            "--port",
+            str(self.port),
+        ]
+        if self.recovery_identity is not None:
+            command.append("--recovery-identity-stdin")
+        return command
 
     def start(self) -> dict[str, Any]:
         assert self.process is None or self.process.poll() is not None
@@ -286,26 +350,16 @@ class _NodeProcess:
             access_key=self.storage_access_key,
             secret_key=self.storage_secret_key,
         )
+        environment.pop("PYTHONPATH", None)
         environment.update(
             {
                 "DEEPSEEK_INFRA_ROOT": str(self.root),
                 "DEEPSEEK_CONTROL_AUTHORITY_MODE": "local-only",
                 "DEEPSEEK_FEDERATION_OPERATOR_TOKEN": self.operator_token,
                 "DEEPSEEK_FEDERATION_SIGNER_PASSPHRASE": self.signer_passphrase,
-                "PYTHONPATH": str(ROOT) + (os.pathsep + environment["PYTHONPATH"] if environment.get("PYTHONPATH") else ""),
             }
         )
-        command = [
-            sys.executable,
-            "-m",
-            "deepseek_infra.federation_app",
-            "--config",
-            str(self.config_path),
-            "--port",
-            str(self.port),
-        ]
-        if self.recovery_identity is not None:
-            command.append("--recovery-identity-stdin")
+        command = self.build_command()
         creationflags = int(getattr(subprocess, "CREATE_NO_WINDOW", 0)) if os.name == "nt" else 0
         self.process = subprocess.Popen(
             command,

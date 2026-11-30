@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from urllib.request import urlopen
 
 from deepseek_infra.app import ServerHandle, prepare_and_start, shutdown_handle
+from deepseek_infra.infra.native_runtime.authority import assert_production_python_allowed
 
 APP_TITLE = "DeepSeek Infra"
 DEFAULT_WIDTH = 1180
@@ -25,6 +26,7 @@ logger = logging.getLogger("deepseek_infra.desktop_app")
 
 
 def main() -> int:
+    assert_production_python_allowed()
     edge_url = os.environ.get("DEEPSEEK_EDGE_URL") or os.environ.get("DEEPSEEK_GATEWAY_URL")
     if edge_url:
         try:

@@ -24,6 +24,9 @@ def main() -> None:
         candidate = Path(native_bin)
         if candidate.is_file():
             raise SystemExit(subprocess.call([str(candidate), *args]))
+    from deepseek_infra.infra.native_runtime.authority import assert_production_python_allowed
+
+    assert_production_python_allowed()
     if "--server" in args:
         from deepseek_infra.app import main as run_server
 

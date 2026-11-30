@@ -31,6 +31,9 @@ def _startup_control_authority_allows_workers() -> bool:
 
 def start_embedded_worker() -> backup_scheduler.BackupWorker | None:
     """Start the embedded worker when DEEPSEEK_BACKUP_WORKER=embedded."""
+    from deepseek_infra.infra.native_runtime.authority import assert_production_python_allowed
+
+    assert_production_python_allowed()
     mode = os.environ.get("DEEPSEEK_BACKUP_WORKER", "disabled").strip().lower()
     if mode != "embedded":
         return None
@@ -42,6 +45,9 @@ def start_embedded_worker() -> backup_scheduler.BackupWorker | None:
 
 
 def main() -> int:
+    from deepseek_infra.infra.native_runtime.authority import assert_production_python_allowed
+
+    assert_production_python_allowed()
     if not _startup_control_authority_allows_workers():
         return 2
     worker = create_worker()

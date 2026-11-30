@@ -173,3 +173,28 @@ def test_the_mirror_writer_is_allowed_while_python_still_owns_the_store(
     head = json.loads((tmp_settings / ".backup-mirror" / "mirror_allowed" / "HEAD.json").read_text(encoding="utf-8"))
     assert head["generationId"] == metadata["generationId"]
 
+
+def test_legacy_python_entrypoints_refuse_startup_when_python_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    import launch
+    from deepseek_infra import backup_worker, desktop_app, federation_app
+
+    monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", "python_disabled")
+    monkeypatch.delenv("DEEPSEEK_LEGACY_PYTHON", raising=False)
+    monkeypatch.setenv("DEEPSEEK_BACKUP_WORKER", "embedded")
+    monkeypatch.setattr(sys, "argv", ["launch.py", "--server"])
+
+    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
+        launch.main()
+    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
+        desktop_app.main()
+    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
+        backup_worker.start_embedded_worker()
+    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
+        backup_worker.main()
+    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
+        federation_app.main(["--config", "missing.json", "--port", "9443"])
+

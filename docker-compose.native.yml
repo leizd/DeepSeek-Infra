@@ -97,8 +97,40 @@ services:
         restart: true
     restart: unless-stopped
 
+  federation-node:
+    # Opt-in: `docker compose -f docker-compose.native.yml --profile federation up`.
+    profiles: ["federation"]
+    build:
+      context: .
+      dockerfile: rust/Dockerfile
+      target: worker
+    image: deepseek-worker:5.0.0
+    command:
+      - deepseek-federation-node
+      - --config
+      - /data/federation/federation-node.json
+      - --host
+      - 0.0.0.0
+      - --allow-non-loopback
+      - --port
+      - "9443"
+      - --ssl-certfile
+      - /data/federation/tls.crt
+      - --ssl-keyfile
+      - /data/federation/tls.key
+    environment:
+      DEEPSEEK_INFRA_ROOT: /data
+      DEEPSEEK_FEDERATION_OPERATOR_TOKEN: ${DEEPSEEK_FEDERATION_OPERATOR_TOKEN:-}
+      DEEPSEEK_FEDERATION_SIGNER_PASSPHRASE: ${DEEPSEEK_FEDERATION_SIGNER_PASSPHRASE:-}
+    volumes:
+      - deepseek-federation:/data
+    ports:
+      - "127.0.0.1:9443:9443"
+    restart: unless-stopped
+
 volumes:
   deepseek-native-data:
   deepseek-control:
   deepseek-worker-state:
   deepseek-browser:
+  deepseek-federation:

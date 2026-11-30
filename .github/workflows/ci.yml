@@ -551,6 +551,8 @@ jobs:
       - name: Build the real Age backup crypto helper
         uses: dtolnay/rust-toolchain@1.85.0
       - run: python scripts/build_backup_crypto.py
+      - name: Build native Rust Federation Node
+        run: cargo build --locked --manifest-path rust/Cargo.toml -p deepseek-worker --bin deepseek-federation-node
       - name: Start isolated Storage Control Plane MinIO harness
         run: |
           docker run --detach --name "$DEEPSEEK_TEST_MINIO_CONTAINER_A" \
@@ -599,6 +601,8 @@ jobs:
           done
           exit 1
       - name: Run real four-MinIO Storage Control Plane and Federation gates
+        env:
+          DEEPSEEK_FEDERATION_NODE_BIN: ${{ github.workspace }}/rust/target/debug/deepseek-federation-node
         run: >-
           python scripts/run_storage_control_plane_minio_e2e.py
           --out docs/evidence/storage-control-plane-minio-v$RELEASE_VERSION.json
@@ -701,6 +705,23 @@ jobs:
       - run: docker build --build-arg VCS_REF=${{ github.sha }} -t deepseek-infra:test .
       - name: Verify default native container resources, authority and restart
         run: python3 scripts/verify_native_default_image.py --image deepseek-infra:test
+      - name: Build and verify zero-Python Linux native release bundle
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/native-package-stage"
+          rm -rf "$stage"
+          mkdir -p "$stage/bin"
+          git archive HEAD | tar -x -C "$stage"
+          docker build --build-arg VCS_REF=${{ github.sha }} --target go-builder -t deepseek-go-builder:test .
+          cid="$(docker create deepseek-infra:test)"
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          for bin_name in deepseek-gateway deepseek-worker deepseek-federation-node deepseekd deepseek-launch; do
+            docker cp "$cid:/usr/local/bin/$bin_name" "$stage/bin/$bin_name"
+          done
+          docker cp "$cid:/app/static/ui" "$stage/static/ui"
+          docker run --rm -v "$stage/bin:/out" deepseek-go-builder:test sh -c "CGO_ENABLED=0 go build -ldflags='-w -s' -o /out/deepseek-desktop ./cmd/deepseek-desktop && chown $(id -u):$(id -g) /out/deepseek-desktop && chmod 0755 /out/deepseek-desktop"
+          python3 scripts/verify_native_package_bundle.py --root "$stage" --binaries-dir "$stage/bin" --posix --out artifacts/native-default-image/native-package-bundle.json
+          python3 scripts/measure_native_zero_invariants.py --mode full-stack --operations 5 --binaries-dir "$stage/bin" --static-dir "$stage/static" --bundle-root "$stage" --posix --out artifacts/native-default-image/full-stack-zero-invariants.json
       - name: Preserve native default image workload reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -711,6 +732,7 @@ jobs:
           retention-days: 7
       - run: docker build -f stateless-mcp/Dockerfile -t deepseek-infra-stateless-mcp:test .
       - run: cp .env.example .env && docker compose config
+      - run: docker compose -f docker-compose.native.yml --profile federation config
       - run: docker compose -f docker-compose.stateless-mcp.yml config
 
   stateless-mcp-failover:

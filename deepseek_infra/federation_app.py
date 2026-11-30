@@ -50,6 +50,9 @@ def _read_recovery_identity(enabled: bool) -> bytearray | None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    from deepseek_infra.infra.native_runtime.authority import assert_production_python_allowed
+
+    assert_production_python_allowed()
     arguments = _parser().parse_args(argv)
     _validate_bind(str(arguments.host), allow_non_loopback=bool(arguments.allow_non_loopback))
     if not (1 <= int(arguments.port) <= 65535):
