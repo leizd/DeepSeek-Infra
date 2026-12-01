@@ -269,6 +269,63 @@ impl RequestScheduler {
             .snapshot()
     }
 
+    fn try_enqueue(&self, priority: i64) -> Option<(i64, u64)> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.waiting + guard.in_flight >= guard.config.max_queue_depth {
+            guard.shed += 1;
+            return None;
+        }
+        guard.seq = guard.seq.saturating_add(1);
+        let ticket = (priority, guard.seq);
+        guard.waiters.push(Reverse(ticket));
+        guard.waiting += 1;
+        Some(ticket)
+    }
+
+    fn try_admit(
+        self: &Arc<Self>,
+        ticket: (i64, u64),
+        priority: i64,
+        kind: &str,
+        key: &str,
+    ) -> Result<SchedulerLease, Duration> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let at_head = guard.waiters.peek().is_some_and(|head| head.0 == ticket);
+        if at_head && guard.in_flight < guard.config.max_concurrency {
+            if guard.bucket.try_take() {
+                let _ = guard.waiters.pop();
+                guard.waiting = guard.waiting.saturating_sub(1);
+                guard.in_flight += 1;
+                guard.admitted += 1;
+                let count = guard.by_priority.entry(priority).or_insert(0);
+                *count += 1;
+                guard.peak_in_flight = guard.peak_in_flight.max(guard.in_flight);
+                let dlq_enabled = guard.config.dlq_enabled;
+                let dlq_max_rows = guard.config.dlq_max_rows;
+                return Ok(SchedulerLease {
+                    scheduler: Arc::clone(self),
+                    kind: kind.to_string(),
+                    key: key.to_string(),
+                    priority,
+                    dlq_enabled,
+                    dlq_max_rows,
+                    infra_failure: None,
+                    released: false,
+                });
+            }
+            guard.rate_waits += 1;
+            Err(guard.bucket.next_token_wait())
+        } else {
+            Err(Duration::from_millis(50))
+        }
+    }
+
     pub(crate) async fn acquire(
         self: &Arc<Self>,
         priority: i64,
@@ -291,38 +348,25 @@ impl RequestScheduler {
             return Ok(None);
         }
 
-        let ticket = {
-            let mut guard = self
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if guard.waiting + guard.in_flight >= guard.config.max_queue_depth {
-                guard.shed += 1;
-                drop(guard);
-                let root = self.root.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    record_dead_letter(
-                        &root,
-                        dlq_enabled,
-                        dlq_max_rows,
-                        DeadLetterInput {
-                            kind: "admission",
-                            key: "",
-                            reason: "backpressure_shed",
-                            attempts: 0,
-                            priority,
-                            detail: "",
-                        },
-                    );
-                })
-                .await;
-                return Err(ChatExecutionError::SchedulerOverloaded);
-            }
-            guard.seq = guard.seq.saturating_add(1);
-            let ticket = (priority, guard.seq);
-            guard.waiters.push(Reverse(ticket));
-            guard.waiting += 1;
-            ticket
+        let Some(ticket) = self.try_enqueue(priority) else {
+            let root = self.root.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                record_dead_letter(
+                    &root,
+                    dlq_enabled,
+                    dlq_max_rows,
+                    DeadLetterInput {
+                        kind: "admission",
+                        key: "",
+                        reason: "backpressure_shed",
+                        attempts: 0,
+                        priority,
+                        detail: "",
+                    },
+                );
+            })
+            .await;
+            return Err(ChatExecutionError::SchedulerOverloaded);
         };
 
         let mut waiter_guard = WaiterGuard {
@@ -343,38 +387,12 @@ impl RequestScheduler {
             // Register interest before re-checking state so a concurrent release cannot be missed.
             notified.as_mut().enable();
 
-            let next_wait = {
-                let mut guard = self
-                    .inner
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let at_head = guard.waiters.peek().is_some_and(|head| head.0 == ticket);
-                if at_head && guard.in_flight < guard.config.max_concurrency {
-                    if guard.bucket.try_take() {
-                        let _ = guard.waiters.pop();
-                        guard.waiting = guard.waiting.saturating_sub(1);
-                        guard.in_flight += 1;
-                        guard.admitted += 1;
-                        let count = guard.by_priority.entry(priority).or_insert(0);
-                        *count += 1;
-                        guard.peak_in_flight = guard.peak_in_flight.max(guard.in_flight);
-                        waiter_guard.active = false;
-                        return Ok(Some(SchedulerLease {
-                            scheduler: Arc::clone(self),
-                            kind: kind.to_string(),
-                            key: key.to_string(),
-                            priority,
-                            dlq_enabled,
-                            dlq_max_rows,
-                            infra_failure: None,
-                            released: false,
-                        }));
-                    }
-                    guard.rate_waits += 1;
-                    guard.bucket.next_token_wait()
-                } else {
-                    Duration::from_millis(50)
+            let next_wait = match self.try_admit(ticket, priority, kind, key) {
+                Ok(lease) => {
+                    waiter_guard.active = false;
+                    return Ok(Some(lease));
                 }
+                Err(delay) => delay,
             };
 
             if let Some(deadline) = deadline {
@@ -1174,11 +1192,11 @@ mod tests {
             &ChatExecutionError::SchedulerOverloaded
         ));
 
-        assert_eq!(retry_delay_seconds(1, 2.0, 10.0), 2.0);
-        assert_eq!(retry_delay_seconds(2, 2.0, 10.0), 4.0);
-        assert_eq!(retry_delay_seconds(3, 2.0, 10.0), 8.0);
-        assert_eq!(retry_delay_seconds(4, 2.0, 10.0), 10.0);
-        assert_eq!(retry_delay_seconds(1, 0.0, 10.0), 0.0);
+        assert!((retry_delay_seconds(1, 2.0, 10.0) - 2.0).abs() < 1e-9);
+        assert!((retry_delay_seconds(2, 2.0, 10.0) - 4.0).abs() < 1e-9);
+        assert!((retry_delay_seconds(3, 2.0, 10.0) - 8.0).abs() < 1e-9);
+        assert!((retry_delay_seconds(4, 2.0, 10.0) - 10.0).abs() < 1e-9);
+        assert!((retry_delay_seconds(1, 0.0, 10.0) - 0.0).abs() < 1e-9);
 
         let cred_val = format!("fixture-{}", "redacted");
         let mut req_doc = json!({

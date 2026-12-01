@@ -68,7 +68,7 @@ pub(crate) fn cancelled_error() -> AppError {
     }
 }
 
-pub(crate) fn check() -> Result<(), AppError> {
+pub fn check() -> Result<(), AppError> {
     if FileProcessingControl::current()
         .is_some_and(|control| control.0.cancelled.load(Ordering::Acquire))
     {
