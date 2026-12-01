@@ -528,8 +528,12 @@ impl Drop for SchedulerLease {
     }
 }
 
-static SCHEDULER_REGISTRY: OnceLock<Mutex<Option<(SchedulerKey, Arc<RequestScheduler>)>>> =
-    OnceLock::new();
+struct CachedScheduler {
+    key: SchedulerKey,
+    scheduler: Arc<RequestScheduler>,
+}
+
+static SCHEDULER_REGISTRY: OnceLock<Mutex<Option<CachedScheduler>>> = OnceLock::new();
 
 pub(crate) fn scheduler_for_env() -> Arc<RequestScheduler> {
     let root = runtime_root();
@@ -539,13 +543,16 @@ pub(crate) fn scheduler_for_env() -> Arc<RequestScheduler> {
     let mut guard = cell
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((existing_key, existing)) = guard.as_ref() {
-        if existing_key == &key {
-            return Arc::clone(existing);
+    if let Some(cached) = guard.as_ref() {
+        if cached.key == key {
+            return Arc::clone(&cached.scheduler);
         }
     }
     let created = RequestScheduler::new(root, config);
-    *guard = Some((key, Arc::clone(&created)));
+    *guard = Some(CachedScheduler {
+        key,
+        scheduler: Arc::clone(&created),
+    });
     created
 }
 
@@ -571,9 +578,9 @@ pub(crate) fn live_scheduler_snapshot(route_settings: &SchedulerRouteSettings) -
     let guard = cell
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((existing_key, existing)) = guard.as_ref() {
-        if existing_key == &key {
-            return existing.snapshot();
+    if let Some(cached) = guard.as_ref() {
+        if cached.key == key {
+            return cached.scheduler.snapshot();
         }
     }
     drop(guard);

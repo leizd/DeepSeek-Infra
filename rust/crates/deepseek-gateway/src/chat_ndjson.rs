@@ -1269,29 +1269,6 @@ pub(crate) async fn stream_prepared_turn(
     ))
 }
 
-/// The NDJSON response: `application/x-ndjson`, one event per line.
-fn ndjson_response(
-    config: UpstreamConfig,
-    prepared: Value,
-    executor: ToolRoundExecutor,
-    upstream: reqwest::Response,
-    model: &str,
-    initial_search: Option<Value>,
-) -> Response {
-    ndjson_response_with_options(
-        config,
-        prepared,
-        executor,
-        upstream,
-        model,
-        NdjsonStreamOptions {
-            initial_search,
-            max_tool_rounds: MAX_TOOL_ROUNDS,
-            telemetry: None,
-        },
-    )
-}
-
 fn ndjson_response_with_limit(
     config: UpstreamConfig,
     prepared: Value,

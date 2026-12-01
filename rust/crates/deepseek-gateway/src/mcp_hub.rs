@@ -495,10 +495,10 @@ fn parse_mcp_request(message: &Value) -> ParsedMcpRequest {
     }
 }
 
-fn dispatch_sync_method(
-    method: &str,
-    params: &Value,
-) -> Option<Result<Value, (i64, String, Option<Value>)>> {
+type RpcError = (i64, String, Option<Value>);
+type RpcCallOutcome = Result<Value, RpcError>;
+
+fn dispatch_sync_method(method: &str, params: &Value) -> Option<RpcCallOutcome> {
     Some(match method {
         "initialize" => Ok(initialize()),
         "ping" => Ok(json!({})),
@@ -516,7 +516,7 @@ fn finish_mcp_dispatch(
     id: &Value,
     is_notification: bool,
     method: &str,
-    outcome: Option<Result<Value, (i64, String, Option<Value>)>>,
+    outcome: Option<RpcCallOutcome>,
 ) -> Option<Value> {
     let Some(result) = outcome else {
         return if is_notification {

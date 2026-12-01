@@ -862,17 +862,21 @@ fn record_call_circuit_outcome(server: &ServerConfig, ok: bool) {
     }
 }
 
-async fn write_external_audit_async(
-    root: Option<&Path>,
-    audit_enabled: bool,
-    server: &str,
-    tool: &str,
-    bridged_tool: &str,
-    arguments: &Value,
+struct ExternalAuditEntry<'a> {
+    server: &'a str,
+    tool: &'a str,
+    bridged_tool: &'a str,
+    arguments: &'a Value,
     policy_verdict: &'static str,
     risk: &'static str,
     latency_ms: u64,
     error_type: Option<&'static str>,
+}
+
+async fn write_external_audit_async(
+    root: Option<&Path>,
+    audit_enabled: bool,
+    audit: ExternalAuditEntry<'_>,
 ) {
     let Some(root) = root else {
         return;
@@ -881,10 +885,14 @@ async fn write_external_audit_async(
         return;
     }
     let root = root.to_path_buf();
-    let server = server.to_string();
-    let tool = tool.to_string();
-    let bridged_tool = bridged_tool.to_string();
-    let args_hash = normalized_args_hash(Some(arguments));
+    let server = audit.server.to_string();
+    let tool = audit.tool.to_string();
+    let bridged_tool = audit.bridged_tool.to_string();
+    let args_hash = normalized_args_hash(Some(audit.arguments));
+    let policy_verdict = audit.policy_verdict;
+    let risk = audit.risk;
+    let latency_ms = audit.latency_ms;
+    let error_type = audit.error_type;
     let ts = now_utc_iso();
     let _ = tokio::task::spawn_blocking(move || {
         let entry = build_external_audit_entry(
@@ -954,14 +962,16 @@ pub(crate) async fn execute_bridged_tool(
             write_external_audit_async(
                 root,
                 audit_enabled,
-                &item.profile.server,
-                &item.profile.tool,
-                bridged_name,
-                arguments,
-                decision.policy_verdict(),
-                item.profile.risk,
-                0,
-                Some("policy_denied"),
+                ExternalAuditEntry {
+                    server: &item.profile.server,
+                    tool: &item.profile.tool,
+                    bridged_tool: bridged_name,
+                    arguments,
+                    policy_verdict: decision.policy_verdict(),
+                    risk: item.profile.risk,
+                    latency_ms: 0,
+                    error_type: Some("policy_denied"),
+                },
             )
             .await;
         }
@@ -1040,14 +1050,16 @@ pub(crate) async fn execute_bridged_tool(
             write_external_audit_async(
                 root,
                 audit_enabled,
-                &item.server.name,
-                tool_name,
-                bridged_name,
-                arguments,
-                decision.policy_verdict(),
-                item.profile.risk,
-                latency_ms,
-                Some(failure.error_type),
+                ExternalAuditEntry {
+                    server: &item.server.name,
+                    tool: tool_name,
+                    bridged_tool: bridged_name,
+                    arguments,
+                    policy_verdict: decision.policy_verdict(),
+                    risk: item.profile.risk,
+                    latency_ms,
+                    error_type: Some(failure.error_type),
+                },
             )
             .await;
             return json!({
@@ -1093,14 +1105,16 @@ pub(crate) async fn execute_bridged_tool(
     write_external_audit_async(
         root,
         audit_enabled,
-        &item.server.name,
-        tool_name,
-        bridged_name,
-        arguments,
-        decision.policy_verdict(),
-        item.profile.risk,
-        latency_ms,
-        error_type,
+        ExternalAuditEntry {
+            server: &item.server.name,
+            tool: tool_name,
+            bridged_tool: bridged_name,
+            arguments,
+            policy_verdict: decision.policy_verdict(),
+            risk: item.profile.risk,
+            latency_ms,
+            error_type,
+        },
     )
     .await;
     output
