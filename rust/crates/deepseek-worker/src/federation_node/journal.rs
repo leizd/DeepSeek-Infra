@@ -331,36 +331,20 @@ impl FederatedTransferJournal {
         )?;
         let timestamp = format_utc_ts(now_ts, "FEDERATION_TRANSFER_TIMESTAMP_INVALID")?;
 
-        let binding = json!({
-            "schema": TRANSFER_IDENTITY_BINDING_SCHEMA,
-            "localFleetId": self.local_fleet_id(),
-            "role": role,
-            "transferId": transfer_id,
-            "sourceFleetId": source,
-            "destinationFleetId": dest,
-            "policyId": policy,
-            "backupId": backup,
-            "objectSetDigest": digest,
-        });
-        let identity_digest =
-            canonical_digest(&binding, "FEDERATION_TRANSFER_CANONICAL_PAYLOAD_INVALID")?;
-
-        let details = json!({
-            "proposalSource": if role == ROLE_SENDER { "sender" } else { "receiver" },
-            "policyId": policy,
-            "backupId": backup,
-            "objectSetDigest": digest,
-        });
-        let state_payload = json!({
-            "schema": TRANSFER_STATE_PAYLOAD_SCHEMA,
-            "state": STATE_PROPOSED,
-            "stateDetails": details,
-        });
-        let state_payload_json = canonical_json(
-            &state_payload,
+        let identity_digest = transfer_identity_binding_digest(
+            transfer_id,
+            &source,
+            &dest,
+            &policy,
+            &backup,
+            &digest,
             "FEDERATION_TRANSFER_CANONICAL_PAYLOAD_INVALID",
         )?;
-        let state_payload_digest = typed_sha256_bytes(state_payload_json.as_bytes());
+        let details = json!({
+            "identityDigest": identity_digest,
+        });
+        let (state_payload_json, state_payload_digest) =
+            build_state_payload(transfer_id, STATE_PROPOSED, &details)?;
 
         let mut conn = self.connect()?;
         let tx = conn
@@ -478,14 +462,7 @@ impl FederatedTransferJournal {
             ));
         }
         let timestamp = format_utc_ts(now_ts, "FEDERATION_TRANSFER_TIMESTAMP_INVALID")?;
-        let payload = json!({
-            "schema": TRANSFER_STATE_PAYLOAD_SCHEMA,
-            "state": next_state,
-            "stateDetails": details,
-        });
-        let payload_json =
-            canonical_json(&payload, "FEDERATION_TRANSFER_CANONICAL_PAYLOAD_INVALID")?;
-        let payload_digest = typed_sha256_bytes(payload_json.as_bytes());
+        let (payload_json, payload_digest) = build_state_payload(&transfer, next_state, details)?;
 
         let mut conn = self.connect()?;
         let tx = conn
@@ -655,23 +632,14 @@ impl FederatedTransferJournal {
                     e.to_string(),
                 )
             })?;
-            let payload: Value = serde_json::from_str(&pjson)
-                .map_err(|_| FederationNodeError::new("FEDERATION_TRANSFER_COMMITMENT_INVALID"))?;
-            if typed_sha256_bytes(
-                canonical_json(&payload, "FEDERATION_TRANSFER_COMMITMENT_INVALID")?.as_bytes(),
-            ) != pdig
-            {
-                return Err(FederationNodeError::new(
-                    "FEDERATION_TRANSFER_COMMITMENT_INVALID",
-                ));
-            }
+            let state_details = extract_verified_state_details(&pjson, &pdig, &tid, &next)?;
             events.push(json!({
                 "schema": TRANSFER_JOURNAL_EVENT_SCHEMA,
-                "eventSequence": seq,
+                "sequence": seq,
                 "transferId": tid,
                 "previousState": prev,
                 "nextState": next,
-                "stateDetails": payload.get("stateDetails").cloned().unwrap_or(json!({})),
+                "stateDetails": state_details,
                 "statePayloadDigest": pdig,
                 "occurredAt": occ,
                 "revision": rev,
@@ -777,6 +745,78 @@ fn typed_sha256_bytes(bytes: &[u8]) -> String {
     super::typed_sha256_str(bytes)
 }
 
+fn transfer_identity_binding_digest(
+    transfer_id: &str,
+    source_fleet_id: &str,
+    destination_fleet_id: &str,
+    policy_id: &str,
+    backup_id: &str,
+    object_set_digest: &str,
+    err_code: &'static str,
+) -> Result<String, FederationNodeError> {
+    let binding = json!({
+        "schema": TRANSFER_IDENTITY_BINDING_SCHEMA,
+        "transferId": transfer_id,
+        "sourceFleetId": source_fleet_id,
+        "destinationFleetId": destination_fleet_id,
+        "policyId": policy_id,
+        "backupId": backup_id,
+        "objectSetDigest": object_set_digest,
+    });
+    canonical_digest(&binding, err_code)
+}
+
+fn build_state_payload(
+    transfer_id: &str,
+    state: &str,
+    details: &Value,
+) -> Result<(String, String), FederationNodeError> {
+    let payload = json!({
+        "schema": TRANSFER_STATE_PAYLOAD_SCHEMA,
+        "transferId": transfer_id,
+        "state": state,
+        "details": details,
+    });
+    let payload_json = canonical_json(&payload, "FEDERATION_TRANSFER_CANONICAL_PAYLOAD_INVALID")?;
+    let payload_digest = typed_sha256_bytes(payload_json.as_bytes());
+    Ok((payload_json, payload_digest))
+}
+
+fn extract_verified_state_details(
+    payload_json: &str,
+    payload_digest: &str,
+    expected_transfer_id: &str,
+    expected_state: &str,
+) -> Result<Value, FederationNodeError> {
+    let payload: Value = serde_json::from_str(payload_json)
+        .map_err(|_| FederationNodeError::new("FEDERATION_TRANSFER_COMMITMENT_INVALID"))?;
+    let obj = payload
+        .as_object()
+        .ok_or_else(|| FederationNodeError::new("FEDERATION_TRANSFER_COMMITMENT_INVALID"))?;
+    if obj.len() != 4
+        || obj.get("schema").and_then(Value::as_str) != Some(TRANSFER_STATE_PAYLOAD_SCHEMA)
+        || obj.get("transferId").and_then(Value::as_str) != Some(expected_transfer_id)
+        || obj.get("state").and_then(Value::as_str) != Some(expected_state)
+    {
+        return Err(FederationNodeError::new(
+            "FEDERATION_TRANSFER_COMMITMENT_INVALID",
+        ));
+    }
+    let details = obj
+        .get("details")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| FederationNodeError::new("FEDERATION_TRANSFER_COMMITMENT_INVALID"))?;
+    let expected_pdig = typed_sha256_bytes(
+        canonical_json(&payload, "FEDERATION_TRANSFER_COMMITMENT_INVALID")?.as_bytes(),
+    );
+    if expected_pdig != payload_digest {
+        return Err(FederationNodeError::new(
+            "FEDERATION_TRANSFER_COMMITMENT_INVALID",
+        ));
+    }
+    Ok(details.clone())
+}
+
 type TransferJournalRow = (
     String,
     String,
@@ -851,30 +891,18 @@ fn read_transfer_row(
     else {
         return Ok(None);
     };
-    let payload: Value = serde_json::from_str(&state_payload_json)
-        .map_err(|_| FederationNodeError::new("FEDERATION_TRANSFER_COMMITMENT_INVALID"))?;
-    let expected_pdig = typed_sha256_bytes(
-        canonical_json(&payload, "FEDERATION_TRANSFER_COMMITMENT_INVALID")?.as_bytes(),
-    );
-    if expected_pdig != state_payload_digest
-        || payload.get("state").and_then(Value::as_str) != Some(&state)
-    {
-        return Err(FederationNodeError::new(
-            "FEDERATION_TRANSFER_COMMITMENT_INVALID",
-        ));
-    }
-    let binding = json!({
-        "schema": TRANSFER_IDENTITY_BINDING_SCHEMA,
-        "localFleetId": local_fleet_id,
-        "role": role,
-        "transferId": tid,
-        "sourceFleetId": source_fleet_id,
-        "destinationFleetId": destination_fleet_id,
-        "policyId": policy_id,
-        "backupId": backup_id,
-        "objectSetDigest": object_set_digest,
-    });
-    if canonical_digest(&binding, "FEDERATION_TRANSFER_COMMITMENT_INVALID")? != identity_digest {
+    let state_details =
+        extract_verified_state_details(&state_payload_json, &state_payload_digest, &tid, &state)?;
+    let expected_identity_digest = transfer_identity_binding_digest(
+        &tid,
+        &source_fleet_id,
+        &destination_fleet_id,
+        &policy_id,
+        &backup_id,
+        &object_set_digest,
+        "FEDERATION_TRANSFER_COMMITMENT_INVALID",
+    )?;
+    if expected_identity_digest != identity_digest {
         return Err(FederationNodeError::new(
             "FEDERATION_TRANSFER_COMMITMENT_INVALID",
         ));
@@ -891,7 +919,7 @@ fn read_transfer_row(
         "backupId": backup_id,
         "objectSetDigest": object_set_digest,
         "state": state,
-        "stateDetails": payload.get("stateDetails").cloned().unwrap_or(json!({})),
+        "stateDetails": state_details,
         "statePayloadDigest": state_payload_digest,
         "createdAt": created_at,
         "updatedAt": updated_at,

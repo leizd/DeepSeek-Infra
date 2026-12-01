@@ -425,6 +425,26 @@ fn journal_state_machine_and_reconciliation_errors() {
     advance_sequentially(&ja, &tid, STATE_REMOTE_VERIFYING, now_ts);
     let events = ja.list_transfer_events(&tid).unwrap();
     assert!(events.len() >= 5);
+    assert!(events[0]["sequence"].as_i64().unwrap() >= 1);
+    assert!(events[0].get("eventSequence").is_none());
+    assert_eq!(
+        events[0]["stateDetails"],
+        json!({"identityDigest": proposed["identityDigest"]})
+    );
+    let sqlite_conn = open_sqlite(&ja_path, "ERR_SQL").unwrap();
+    let stored_payload_json: String = sqlite_conn
+        .query_row(
+            "SELECT state_payload_json FROM federation_transfers WHERE transfer_id = ?1",
+            rusqlite::params![&tid],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let stored_payload: Value = serde_json::from_str(&stored_payload_json).unwrap();
+    assert_eq!(stored_payload["schema"], "federated-transfer-state-v1");
+    assert_eq!(stored_payload["transferId"], tid);
+    assert_eq!(stored_payload["state"], STATE_REMOTE_VERIFYING);
+    assert!(stored_payload["details"].is_object());
+    assert!(stored_payload.get("stateDetails").is_none());
 
     // Receiver journal + accept/resume/reconcile/conflict matrix
     let jb = FederatedTransferJournal::open(&tmp.path().join("jb.sqlite3"), id_b).unwrap();
@@ -463,6 +483,7 @@ fn journal_state_machine_and_reconciliation_errors() {
 
     let accepted = jb.accept_or_resume_transfer(&meta, now_ts).unwrap();
     assert_eq!(accepted["transferId"], tid);
+    assert_eq!(accepted["identityDigest"], proposed["identityDigest"]);
     let resumed = jb.accept_or_resume_transfer(&meta, now_ts).unwrap();
     assert_eq!(resumed["transferId"], tid);
 
