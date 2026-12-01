@@ -802,7 +802,7 @@ impl FederatedDurabilityLedger {
             "committedAt": committed_at,
             "attestationAcceptedAt": acc_at,
             "status": "FEDERATED_COMMITTED",
-            "localDurabilityCredit": 0,
+            "localDurabilityCredit": false,
         });
         let record_digest = canonical_digest(
             &identity_body,
@@ -1675,7 +1675,7 @@ fn read_copy_record(
         "recordDigest": rdig,
         "revision": rev,
         "status": status,
-        "localDurabilityCredit": credit,
+        "localDurabilityCredit": credit != 0,
     })))
 }
 

@@ -61,6 +61,8 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install native backup helper toolchain
         uses: dtolnay/rust-toolchain@1.85.0
+      - name: Build native Rust Federation Node
+        run: cargo build --locked --manifest-path rust/Cargo.toml -p deepseek-worker --bin deepseek-federation-node
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -73,6 +75,8 @@ jobs:
       - run: ruff check .
       - run: mypy .
       - run: pytest --cov --cov-report=term-missing --cov-report=json:artifacts/coverage.json --cov-fail-under=95.0
+        env:
+          DEEPSEEK_FEDERATION_NODE_BIN: ${{ github.workspace }}/rust/target/debug/deepseek-federation-node
       - if: matrix.python == '3.12'
         run: python scripts/report_coverage_debt.py --coverage artifacts/coverage.json --json-out artifacts/coverage-debt.json
       - if: matrix.python == '3.12'
@@ -1682,7 +1686,7 @@ jobs:
           DEEPSEEK_TEST_RUST_WORKER_TARGET: 127.0.0.1:50053
           DEEPSEEK_TEST_RUST_WORKER_AUTHORITY: "1"
           DEEPSEEK_WORKER_STATE_ROOT: ${{ runner.temp }}/deepseek-worker-authority
-          DEEPSEEK_WORKER_AUTHORITY_SIGNER_PUBLIC_KEY: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo
+          DEEPSEEK_WORKER_AUTHORITY_SIGNER_PUBLIC_KEY: 11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo  # pragma: allowlist secret
           DEEPSEEK_WORKER_AUTHORITY_FLEET_ID: fleet-a
           DEEPSEEK_WORKER_AUTHORITY_ENVIRONMENT: test
           DEEPSEEK_WORKER_AUTHORITY_FENCING_TOKEN: "4"

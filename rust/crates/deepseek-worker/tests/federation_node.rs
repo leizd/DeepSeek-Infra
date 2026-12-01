@@ -1347,7 +1347,7 @@ async fn run_two_fleet_ceremony(in_process: bool) {
         .unwrap();
     let rep_ver: Value = json_manual_parse(r).await;
     assert_eq!(rep_ver["transfer"]["state"], "SUCCEEDED");
-    assert_eq!(rep_ver["federatedCopy"]["localDurabilityCredit"], 0);
+    assert_eq!(rep_ver["federatedCopy"]["localDurabilityCredit"], false);
     assert_eq!(rep_ver["federatedCopy"]["status"], "FEDERATED_COMMITTED");
 
     // 12. Execute real recovery-capable DR drill on Fleet B & verify DR attestation on Fleet A.
