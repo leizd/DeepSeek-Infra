@@ -304,18 +304,60 @@ impl ToolRoundExecutor {
         tool_calls: Vec<Value>,
         on_memory_suggestion: Option<SuggestionCallback>,
     ) -> Vec<Value> {
-        let workspace = self.workspace.clone();
-        let policy = self.policy.clone();
-        let engine = self.browser_engine.clone();
-        let search_provider = self.search_provider.clone();
-        // The JoinError fallback needs the selected calls too, so the truncation
-        // is computed once here and a copy is kept for it (it only runs when the
-        // blocking task died, which is not the hot path).
         let selected: Vec<Value> = tool_calls
             .iter()
             .take(MAX_TOOL_CALLS_PER_RESPONSE)
             .cloned()
             .collect();
+        let has_bridged = selected
+            .iter()
+            .any(|call| tool_dispatch::tool_call_name(call).starts_with("mcp__"));
+        if !has_bridged {
+            return self
+                .run_local_calls_blocking(selected, on_memory_suggestion)
+                .await;
+        }
+        let mut results = Vec::with_capacity(selected.len());
+        let root = self.workspace.as_deref().map(WorkspaceBundle::root);
+        for call in selected {
+            let name = tool_dispatch::tool_call_name(&call);
+            if name.starts_with("mcp__") {
+                if let Some(denied) = crate::retained_store_denial(&name) {
+                    results.push(tool_batch::tool_result_message(&call, &denied));
+                    continue;
+                }
+                let raw_args = call
+                    .get("function")
+                    .and_then(|function| function.get("arguments"))
+                    .cloned();
+                let args = Value::Object(tool_dispatch::parse_tool_arguments(raw_args.as_ref()));
+                let output = crate::external_mcp_routes::execute_bridged_tool(
+                    &name,
+                    &args,
+                    self.policy.as_deref(),
+                    root,
+                )
+                .await;
+                results.push(tool_batch::tool_result_message(&call, &output));
+            } else {
+                let single = self
+                    .run_local_calls_blocking(vec![call], on_memory_suggestion.clone())
+                    .await;
+                results.extend(single);
+            }
+        }
+        results
+    }
+
+    async fn run_local_calls_blocking(
+        &self,
+        selected: Vec<Value>,
+        on_memory_suggestion: Option<SuggestionCallback>,
+    ) -> Vec<Value> {
+        let workspace = self.workspace.clone();
+        let policy = self.policy.clone();
+        let engine = self.browser_engine.clone();
+        let search_provider = self.search_provider.clone();
         let fallback = selected.clone();
         let joined = tokio::task::spawn_blocking(move || {
             // The web-search provider is per request, like the executor: its memo and

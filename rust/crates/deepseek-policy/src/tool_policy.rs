@@ -1426,6 +1426,7 @@ pub struct ToolPolicy {
     secret_blocks: u64,
     blocked_tools: Vec<String>,
     metadata_provider: MetadataProvider,
+    external_metadata: std::collections::BTreeMap<String, ToolMetadata>,
     audit_sink: Box<dyn AuditSink>,
     now: Box<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -1514,6 +1515,7 @@ impl ToolPolicy {
             secret_blocks: 0,
             blocked_tools: Vec::new(),
             metadata_provider: Box::new(tool_metadata),
+            external_metadata: std::collections::BTreeMap::new(),
             audit_sink: Box::new(NullAuditSink),
             now: Box::new(|| {
                 std::time::SystemTime::now()
@@ -1557,6 +1559,43 @@ impl ToolPolicy {
         &self.capability
     }
 
+    pub fn audit_enabled(&self) -> bool {
+        self.audit
+    }
+
+    /// Register a dynamic security profile for a discovered `mcp__*` external tool.
+    pub fn register_external_tool(
+        &mut self,
+        bridged_name: impl Into<String>,
+        risk: &'static str,
+        network: bool,
+        filesystem: bool,
+        requires_confirm: bool,
+        sensitive_sink: bool,
+    ) {
+        self.external_metadata.insert(
+            bridged_name.into(),
+            ToolMetadata {
+                name: "external_mcp",
+                risk,
+                network,
+                filesystem,
+                requires_confirm,
+                timeout_seconds: 30,
+                max_output_chars: 16_000,
+                external_output: true,
+                sensitive_sink,
+                capability: "external",
+            },
+        );
+    }
+
+    fn resolve_metadata(&self, tool: &str) -> Option<ToolMetadata> {
+        (self.metadata_provider)(tool)
+            .cloned()
+            .or_else(|| self.external_metadata.get(tool).cloned())
+    }
+
     /// Evaluate one tool call, mirroring `ToolPolicy.evaluate`.
     ///
     /// Order is load-bearing because it decides which denial reason a call
@@ -1569,7 +1608,7 @@ impl ToolPolicy {
         schema: Option<&Value>,
     ) -> ToolPolicyDecision {
         let tool = name.trim().to_string();
-        let meta = (self.metadata_provider)(&tool);
+        let meta = self.resolve_metadata(&tool);
         let mut reasons: Vec<String> = Vec::new();
 
         let Some(meta) = meta else {
@@ -1828,7 +1867,7 @@ impl ToolPolicy {
             return output;
         }
         let trimmed = name.trim();
-        let Some(meta) = (self.metadata_provider)(trimmed) else {
+        let Some(meta) = self.resolve_metadata(trimmed) else {
             return output;
         };
         let hits = if meta.external_output {

@@ -107,9 +107,37 @@ pub async fn api_taint() -> Json<Value> {
     }))
 }
 
-/// Python `GET /api/gateway/status`: context-manager settings plus honest gaps.
+/// Python `GET /api/gateway/status`: context-manager settings plus native or unported status.
 pub async fn api_gateway_status() -> Json<Value> {
     let settings = ContextManagerSettings::from_env();
+    let (request_queue, scheduler) = if crate::python_is_de_authorised() {
+        let root = crate::scheduler_routes::runtime_root();
+        tokio::task::spawn_blocking(move || {
+            (
+                crate::gateway_resiliency::request_queue_status(&root),
+                crate::gateway_resiliency::scheduler_status(&root),
+            )
+        })
+        .await
+        .unwrap_or_else(|_| {
+            (
+                json!({"enabled": false, "available": false}),
+                json!({"enabled": false}),
+            )
+        })
+    } else {
+        (
+            json!({
+                "enabled": false,
+                "ported": false,
+                "reason": "native request queue is not ported",
+            }),
+            json!({
+                "ported": false,
+                "reason": "python job scheduler is not ported",
+            }),
+        )
+    };
     Json(json!({
         "ok": true,
         "gateway": {
@@ -119,15 +147,8 @@ pub async fn api_gateway_status() -> Json<Value> {
                 "toolOrder": "function.name",
                 "slidingWindowMessages": settings.window_messages,
             },
-            "requestQueue": {
-                "enabled": false,
-                "ported": false,
-                "reason": "native request queue is not ported",
-            },
-            "scheduler": {
-                "ported": false,
-                "reason": "python job scheduler is not ported",
-            },
+            "requestQueue": request_queue,
+            "scheduler": scheduler,
         }
     }))
 }

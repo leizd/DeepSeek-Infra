@@ -151,6 +151,29 @@ pub(crate) struct TraceRecordInput<'a> {
     pub error: &'a str,
 }
 
+/// Readiness check for tracing in `python_disabled` mode.
+/// Returns `(tracing_state, overall_status)` without mutating `.traces/`.
+pub(crate) fn readyz_tracing_check(root: &Path) -> (&'static str, &'static str) {
+    if !crate::python_is_de_authorised() || !env_bool("TRACE_ENABLED", true) {
+        return ("disabled", "ready");
+    }
+    let db_path = root.join(".traces").join("traces.sqlite3");
+    if !db_path.exists() {
+        return ("ok", "ready");
+    }
+    if db_path.is_dir() {
+        return ("degraded", "degraded");
+    }
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    match Connection::open_with_flags(&db_path, flags)
+        .and_then(|conn| conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)))
+    {
+        Ok(_) => ("ok", "ready"),
+        Err(_) => ("degraded", "degraded"),
+    }
+}
+
 /// Record one completed run and root span when native mode owns `.traces/`.
 /// Returns the written `trace_id` when persisted, or `None` when disabled or not owned.
 pub(crate) fn record_complete_trace(root: &Path, entry: TraceRecordInput<'_>) -> Option<String> {

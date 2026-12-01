@@ -115,7 +115,9 @@ fn initialize() -> Value {
     })
 }
 
-fn tools_call(params: &Value) -> Result<Value, (i64, String, Option<Value>)> {
+fn parse_tools_call_params(
+    params: &Value,
+) -> Result<(String, Value), (i64, String, Option<Value>)> {
     let name = python_str(params.get("name")).trim().to_string();
     if name.is_empty() {
         return Err((INVALID_PARAMS, "name is required".to_string(), None));
@@ -133,16 +135,59 @@ fn tools_call(params: &Value) -> Result<Value, (i64, String, Option<Value>)> {
         Some(Value::Object(_)) => params["arguments"].clone(),
         _ => json!({}),
     };
+    Ok((name, arguments))
+}
+
+fn build_hub_policy(meta: Option<&Value>) -> ToolPolicy {
+    let config = ToolPolicyConfig {
+        capability: hub_capability(),
+        scope: "mcp".to_string(),
+        approvals: approvals_from_meta(meta),
+        ..ToolPolicyConfig::default()
+    };
+    ToolPolicy::new(config)
+}
+
+fn tools_call(params: &Value) -> Result<Value, (i64, String, Option<Value>)> {
+    let (name, arguments) = parse_tools_call_params(params)?;
     if name.starts_with("mcp__") {
         let output = json!({
             "ok": false,
             "tool": name,
-            "error": "external MCP bridging is not wired on the native hub",
+            "error": "external MCP bridging requires async dispatch",
             "code": "not_implemented",
         });
         return Ok(shape_tool_result(&output));
     }
     let output = call_local_tool(&name, &arguments, params.get("_meta"));
+    Ok(shape_tool_result(&output))
+}
+
+async fn tools_call_async(params: &Value) -> Result<Value, (i64, String, Option<Value>)> {
+    let (name, arguments) = parse_tools_call_params(params)?;
+    if name.starts_with("mcp__") {
+        let policy = std::sync::Mutex::new(build_hub_policy(params.get("_meta")));
+        let root = std::env::var_os("DEEPSEEK_INFRA_ROOT").map(std::path::PathBuf::from);
+        let output = crate::external_mcp_routes::execute_bridged_tool(
+            &name,
+            &arguments,
+            Some(&policy),
+            root.as_deref(),
+        )
+        .await;
+        return Ok(shape_tool_result(&output));
+    }
+    let meta = params.get("_meta").cloned();
+    let output =
+        tokio::task::spawn_blocking(move || call_local_tool(&name, &arguments, meta.as_ref()))
+            .await
+            .unwrap_or_else(|_| {
+                json!({
+                    "ok": false,
+                    "error": "Tool execution failed",
+                    "code": "internal",
+                })
+            });
     Ok(shape_tool_result(&output))
 }
 
@@ -161,16 +206,10 @@ fn approvals_from_meta(meta: Option<&Value>) -> Vec<String> {
 }
 
 fn call_local_tool(name: &str, arguments: &Value, meta: Option<&Value>) -> Value {
-    let config = ToolPolicyConfig {
-        capability: hub_capability(),
-        scope: "mcp".to_string(),
-        approvals: approvals_from_meta(meta),
-        ..ToolPolicyConfig::default()
-    };
     let workspace = std::env::var_os("DEEPSEEK_INFRA_ROOT")
         .map(std::path::PathBuf::from)
         .map(WorkspaceBundle::new);
-    let executor = ToolRoundExecutor::new(workspace, Some(ToolPolicy::new(config)));
+    let executor = ToolRoundExecutor::new(workspace, Some(build_hub_policy(meta)));
     executor.execute_call_sync(name, arguments)
 }
 
@@ -404,20 +443,29 @@ fn prompts_get(params: &Value) -> Result<Value, (i64, String, Option<Value>)> {
     }))
 }
 
-/// Dispatch one JSON-RPC MCP message. `None` means a notification (HTTP 202).
-pub fn handle_mcp_message(message: &Value) -> Option<Value> {
+enum ParsedMcpRequest {
+    Done(Option<Value>),
+    Dispatch {
+        id: Value,
+        is_notification: bool,
+        method: String,
+        params: Value,
+    },
+}
+
+fn parse_mcp_request(message: &Value) -> ParsedMcpRequest {
     let Value::Object(fields) = message else {
-        return Some(rpc_error(
+        return ParsedMcpRequest::Done(Some(rpc_error(
             &Value::Null,
             INVALID_REQUEST,
             "Request must be a JSON object",
             None,
-        ));
+        )));
     };
     let is_notification = !fields.contains_key("id");
     let id = message.get("id").cloned().unwrap_or(Value::Null);
     if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return if is_notification {
+        return ParsedMcpRequest::Done(if is_notification {
             None
         } else {
             Some(rpc_error(
@@ -426,55 +474,107 @@ pub fn handle_mcp_message(message: &Value) -> Option<Value> {
                 "jsonrpc must be '2.0'",
                 None,
             ))
-        };
+        });
     }
     let method = python_str(message.get("method"));
     if method.is_empty() {
-        return if is_notification {
+        return ParsedMcpRequest::Done(if is_notification {
             None
         } else {
             Some(rpc_error(&id, INVALID_REQUEST, "method is required", None))
-        };
+        });
     }
     if method.starts_with("notifications/") {
-        return None;
+        return ParsedMcpRequest::Done(None);
     }
-    let params = params_object(message);
-    let result = match method.as_str() {
+    ParsedMcpRequest::Dispatch {
+        id,
+        is_notification,
+        method,
+        params: params_object(message),
+    }
+}
+
+fn dispatch_sync_method(
+    method: &str,
+    params: &Value,
+) -> Option<Result<Value, (i64, String, Option<Value>)>> {
+    Some(match method {
         "initialize" => Ok(initialize()),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": mcp_tools(&hub_capability())})),
-        "tools/call" => tools_call(&params),
+        "tools/call" => tools_call(params),
         "resources/list" => Ok(resources_list()),
-        "resources/read" => resources_read(&params),
+        "resources/read" => resources_read(params),
         "prompts/list" => Ok(prompts_list()),
-        "prompts/get" => prompts_get(&params),
-        _ => {
-            return if is_notification {
-                None
-            } else {
-                Some(rpc_error(
-                    &id,
-                    METHOD_NOT_FOUND,
-                    &format!("Method not found: {method}"),
-                    None,
-                ))
-            };
-        }
+        "prompts/get" => prompts_get(params),
+        _ => return None,
+    })
+}
+
+fn finish_mcp_dispatch(
+    id: &Value,
+    is_notification: bool,
+    method: &str,
+    outcome: Option<Result<Value, (i64, String, Option<Value>)>>,
+) -> Option<Value> {
+    let Some(result) = outcome else {
+        return if is_notification {
+            None
+        } else {
+            Some(rpc_error(
+                id,
+                METHOD_NOT_FOUND,
+                &format!("Method not found: {method}"),
+                None,
+            ))
+        };
     };
     if is_notification {
         return None;
     }
     match result {
-        Ok(value) => Some(rpc_result(&id, value)),
-        Err((code, message, data)) => Some(rpc_error(&id, code, &message, data)),
+        Ok(value) => Some(rpc_result(id, value)),
+        Err((code, message, data)) => Some(rpc_error(id, code, &message, data)),
     }
 }
 
-/// HTTP entry: parse body then dispatch. Empty body is invalid request.
-pub fn handle_mcp_bytes(body: &[u8]) -> (u16, Option<Value>) {
+/// Dispatch one JSON-RPC MCP message. `None` means a notification (HTTP 202).
+pub fn handle_mcp_message(message: &Value) -> Option<Value> {
+    let (id, is_notification, method, params) = match parse_mcp_request(message) {
+        ParsedMcpRequest::Done(res) => return res,
+        ParsedMcpRequest::Dispatch {
+            id,
+            is_notification,
+            method,
+            params,
+        } => (id, is_notification, method, params),
+    };
+    let outcome = dispatch_sync_method(&method, &params);
+    finish_mcp_dispatch(&id, is_notification, &method, outcome)
+}
+
+pub(crate) async fn handle_mcp_message_async(message: &Value) -> Option<Value> {
+    let (id, is_notification, method, params) = match parse_mcp_request(message) {
+        ParsedMcpRequest::Done(res) => return res,
+        ParsedMcpRequest::Dispatch {
+            id,
+            is_notification,
+            method,
+            params,
+        } => (id, is_notification, method, params),
+    };
+    let outcome = if method == "tools/call" {
+        Some(tools_call_async(&params).await)
+    } else {
+        dispatch_sync_method(&method, &params)
+    };
+    finish_mcp_dispatch(&id, is_notification, &method, outcome)
+}
+
+fn parse_mcp_bytes(body: &[u8]) -> Result<Value, (u16, Option<Value>)> {
     if body.is_empty() {
-        return (
+        return Err((
             200,
             Some(rpc_error(
                 &Value::Null,
@@ -482,18 +582,34 @@ pub fn handle_mcp_bytes(body: &[u8]) -> (u16, Option<Value>) {
                 "Invalid Request: empty body",
                 None,
             )),
-        );
+        ));
     }
-    let value: Value = match serde_json::from_slice(body) {
+    serde_json::from_slice(body).map_err(|_| {
+        (
+            200,
+            Some(rpc_error(&Value::Null, PARSE_ERROR, "Parse error", None)),
+        )
+    })
+}
+
+/// HTTP entry: parse body then dispatch. Empty body is invalid request.
+pub fn handle_mcp_bytes(body: &[u8]) -> (u16, Option<Value>) {
+    let value = match parse_mcp_bytes(body) {
         Ok(value) => value,
-        Err(_) => {
-            return (
-                200,
-                Some(rpc_error(&Value::Null, PARSE_ERROR, "Parse error", None)),
-            );
-        }
+        Err(err_resp) => return err_resp,
     };
     match handle_mcp_message(&value) {
+        None => (202, None),
+        Some(response) => (200, Some(response)),
+    }
+}
+
+pub(crate) async fn handle_mcp_bytes_async(body: &[u8]) -> (u16, Option<Value>) {
+    let value = match parse_mcp_bytes(body) {
+        Ok(value) => value,
+        Err(err_resp) => return err_resp,
+    };
+    match handle_mcp_message_async(&value).await {
         None => (202, None),
         Some(response) => (200, Some(response)),
     }

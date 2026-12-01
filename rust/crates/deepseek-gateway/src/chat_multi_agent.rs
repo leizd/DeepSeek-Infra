@@ -426,6 +426,40 @@ async fn worker(job: WorkerJob, sender: mpsc::Sender<Value>) -> WorkerResult {
     }
 }
 
+async fn record_agent_error_trace(
+    root: std::path::PathBuf,
+    model: &str,
+    query: &str,
+    started: Instant,
+    error: &str,
+) {
+    if !crate::python_is_de_authorised() {
+        return;
+    }
+    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let model = model.to_string();
+    let query = query.to_string();
+    let error = error.to_string();
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::trace_writer::record_complete_trace(
+            &root,
+            crate::trace_writer::TraceRecordInput {
+                kind: "agent",
+                title: if query.is_empty() { &model } else { &query },
+                status: "error",
+                duration_ms,
+                metadata: &json!({"model": &model, "stream": true, "agentMode": true}),
+                span_name: "agent.multi",
+                span_kind: "agent",
+                input: &json!({"model": &model, "query": &query}),
+                output: &Value::Null,
+                error: &error,
+            },
+        );
+    })
+    .await;
+}
+
 pub(crate) async fn response(
     turn: SearchChatTurn,
     executor: ToolRoundExecutor,
@@ -433,9 +467,20 @@ pub(crate) async fn response(
     query: String,
     router: ModelRouterSettings,
 ) -> Response {
+    let trace_started = Instant::now();
+    let trace_root = turn.assembly.root().to_path_buf();
+    let selected_model = turn.validated.model.clone();
     let mut coordinator = match Coordinator::connect().await {
         Ok(client) => client,
         Err(error) => {
+            record_agent_error_trace(
+                trace_root,
+                &selected_model,
+                &query,
+                trace_started,
+                &error.message,
+            )
+            .await;
             return (
                 axum::http::StatusCode::SERVICE_UNAVAILABLE,
                 axum::Json(json!({"error":error.message,"code":error.code})),
@@ -446,6 +491,14 @@ pub(crate) async fn response(
     let mut input = AgentChatScheduleInput::default();
     if coordinator.evaluate(&input).await.is_err() {
         let error = control_error();
+        record_agent_error_trace(
+            trace_root,
+            &selected_model,
+            &query,
+            trace_started,
+            &error.message,
+        )
+        .await;
         return (
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
             axum::Json(json!({"error":error.message,"code":error.code})),
@@ -453,10 +506,9 @@ pub(crate) async fn response(
             .into_response();
     }
     let models = role_models();
-    let selected_model = turn.validated.model.clone();
     let budget_settings = turn.assembly.with_env(|env| env.budget.clone()).0;
     let stream = async_stream::stream! {
-        let started = Instant::now();
+        let started = trace_started;
         yield encode(agent_event("leader", "running", "正在拆解问题并分配 Agent...".into(), None));
         let planner = policy::planner_payload(&turn.payload, &models["planner"]);
         let mut planning = Capture::default();
@@ -482,7 +534,19 @@ pub(crate) async fn response(
             input.revision_target = outputs.get("critic").and_then(policy::critic_target).unwrap_or_default().into();
             let schedule = match coordinator.evaluate(&input).await {
                 Ok(value) => value,
-                Err(_) => { yield encode(json!({"type":"error","error":control_error().message,"code":CONTROL_UNAVAILABLE})); return; },
+                Err(_) => {
+                    let msg = control_error().message;
+                    record_agent_error_trace(
+                        trace_root.clone(),
+                        &selected_model,
+                        &query,
+                        started,
+                        &msg,
+                    )
+                    .await;
+                    yield encode(json!({"type":"error","error":msg,"code":CONTROL_UNAVAILABLE}));
+                    return;
+                }
             };
             if !leader_done {
                 input.candidates = schedule.plan.clone();
@@ -548,17 +612,70 @@ pub(crate) async fn response(
         yield encode(agent_event("leader", "running", "正在综合多个 Agent 的结论...".into(), None));
         let synthesis_start = Instant::now();
         let payload = policy::synthesis_payload(&turn.payload, &selected_model, &query, &ordered);
-        let stage = match stage_turn(&turn, payload, &router) { Ok(stage) => stage, Err(_) => { yield encode(json!({"type":"error","error":"Agent synthesis could not be prepared","code":EXECUTION_FAILED})); return; } };
-        let response = match stream_prepared_turn(stage, executor.for_agent("synthesizer"), config, 0).await { Ok(response) => response, Err(error) => { yield encode(json!({"type":"error","error":error.message,"code":error.code})); return; } };
+        let stage = match stage_turn(&turn, payload, &router) {
+            Ok(stage) => stage,
+            Err(_) => {
+                let msg = "Agent synthesis could not be prepared";
+                record_agent_error_trace(trace_root.clone(), &selected_model, &query, started, msg)
+                    .await;
+                yield encode(json!({"type":"error","error":msg,"code":EXECUTION_FAILED}));
+                return;
+            }
+        };
+        let response = match stream_prepared_turn(stage, executor.for_agent("synthesizer"), config, 0).await {
+            Ok(response) => response,
+            Err(error) => {
+                record_agent_error_trace(
+                    trace_root.clone(),
+                    &selected_model,
+                    &query,
+                    started,
+                    &error.message,
+                )
+                .await;
+                yield encode(json!({"type":"error","error":error.message,"code":error.code}));
+                return;
+            }
+        };
         let events = local_events(response);
         tokio::pin!(events);
         let mut synthesis = Capture::default();
         while let Some(event) = events.next().await {
-            let event = match event { Ok(event) => event, Err(_) => { yield encode(json!({"type":"error","error":"Agent synthesis stream interrupted","code":EXECUTION_FAILED})); return; } };
+            let event = match event {
+                Ok(event) => event,
+                Err(_) => {
+                    let msg = "Agent synthesis stream interrupted";
+                    record_agent_error_trace(
+                        trace_root.clone(),
+                        &selected_model,
+                        &query,
+                        started,
+                        msg,
+                    )
+                    .await;
+                    yield encode(json!({"type":"error","error":msg,"code":EXECUTION_FAILED}));
+                    return;
+                }
+            };
             synthesis.observe(&event);
             match event["type"].as_str().unwrap_or_default() {
                 "content" | "reasoning" | "system_note" | "memory_suggestion" | "search" => { yield encode(event); },
-                "error" => { yield encode(event); return; },
+                "error" => {
+                    let err_msg = event
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Agent synthesis error");
+                    record_agent_error_trace(
+                        trace_root.clone(),
+                        &selected_model,
+                        &query,
+                        started,
+                        err_msg,
+                    )
+                    .await;
+                    yield encode(event);
+                    return;
+                }
                 _ => {},
             }
         }
@@ -576,13 +693,93 @@ pub(crate) async fn response(
             deepseek_policy::budget_manager::cost_from_usage(&output["usage"], Some(model), &budget_settings)
         }).sum::<f64>() + deepseek_policy::budget_manager::cost_from_usage(&synthesis.usage, Some(&selected_model), &budget_settings);
         let search_used = executor.search_provider().map(|provider|provider.for_agent().budget_used()).unwrap_or(0);
-        yield encode(json!({"type":"done","model":selected_model,"usage":{},"diagnostics":{
+        let rounded_cost = deepseek_policy::core_utils::round_six(cost);
+        let mut diagnostics = json!({
             "agentMode":true,"agentCount":ordered.len(),"agents":ordered.iter().map(|output|output["id"].clone()).collect::<Vec<_>>(),
             "agentOutputs":ordered,"agentDurations":durations,"agentCache":policy::agent_cache(&ordered,&synthesis.usage),
             "agentSearchBudgetUsed":search_used,"agentSearchBudgetLimit":36,
             "agentTokenBudgetUsed":final_schedule.used_tokens.saturating_add(synthesis_tokens),"agentTokenBudgetLimit":final_schedule.token_limit,
-            "agentTokenByAgent":token_by_agent,"agentCostUsd":deepseek_policy::core_utils::round_six(cost)
-        }}));
+            "agentTokenByAgent":token_by_agent,"agentCostUsd":rounded_cost
+        });
+        if crate::python_is_de_authorised() {
+            let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+            let spend_assembly = turn.assembly;
+            let spend_payload = turn.payload;
+            let worker_entries: Vec<(String, Value)> = ordered
+                .iter()
+                .map(|output| {
+                    let worker_model = output["id"]
+                        .as_str()
+                        .and_then(|role| models.get(role))
+                        .map(String::as_str)
+                        .unwrap_or("deepseek-v4-pro")
+                        .to_string();
+                    (worker_model, output["usage"].clone())
+                })
+                .collect();
+            let trace_model = selected_model.clone();
+            let trace_query = query.clone();
+            let synth_usage = synthesis.usage.clone();
+            let synth_content = synthesis.content.clone();
+            let agent_count = ordered.len();
+            let trace_id = tokio::task::spawn_blocking(move || {
+                for (worker_model, worker_usage) in worker_entries {
+                    crate::chat_ndjson::record_turn_spend(
+                        &spend_assembly,
+                        &spend_payload,
+                        &worker_model,
+                        &worker_usage,
+                        0,
+                        0,
+                    );
+                }
+                crate::chat_ndjson::record_turn_spend(
+                    &spend_assembly,
+                    &spend_payload,
+                    &trace_model,
+                    &synth_usage,
+                    0,
+                    search_used,
+                );
+                crate::trace_writer::record_complete_trace(
+                    &trace_root,
+                    crate::trace_writer::TraceRecordInput {
+                        kind: "agent",
+                        title: if trace_query.is_empty() {
+                            &trace_model
+                        } else {
+                            &trace_query
+                        },
+                        status: "completed",
+                        duration_ms,
+                        metadata: &json!({
+                            "model": &trace_model,
+                            "stream": true,
+                            "agentMode": true,
+                            "agentCount": agent_count,
+                        }),
+                        span_name: "agent.multi",
+                        span_kind: "agent",
+                        input: &json!({"model": &trace_model, "query": &trace_query}),
+                        output: &json!({
+                            "model": &trace_model,
+                            "content": &synth_content,
+                            "agentCostUsd": rounded_cost,
+                        }),
+                        error: "",
+                    },
+                )
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(tid) = trace_id {
+                if let Some(map) = diagnostics.as_object_mut() {
+                    map.insert("traceId".to_string(), json!(tid));
+                }
+            }
+        }
+        yield encode(json!({"type":"done","model":selected_model,"usage":{},"diagnostics":diagnostics}));
     };
     (
         [

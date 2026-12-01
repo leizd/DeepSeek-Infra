@@ -55,6 +55,10 @@ pub enum ChatExecutionError {
     /// Upstream answered without a usable choices[0].message, or with empty
     /// content.
     NoAnswer,
+    /// Local request scheduler rejected the request due to queue backpressure.
+    SchedulerOverloaded,
+    /// Local request scheduler timed out waiting for an admission slot.
+    SchedulerTimeout,
 }
 
 impl ChatExecutionError {
@@ -66,6 +70,9 @@ impl ChatExecutionError {
             Self::UpstreamStatus { .. } => "NATIVE_CHAT_UPSTREAM_STATUS",
             Self::UpstreamMalformed => "NATIVE_CHAT_UPSTREAM_MALFORMED",
             Self::NoAnswer => "NATIVE_CHAT_NO_ANSWER",
+            Self::SchedulerOverloaded | Self::SchedulerTimeout => {
+                deepseek_policy::app_error::codes::RATE_LIMITED
+            }
         }
     }
 
@@ -73,7 +80,10 @@ impl ChatExecutionError {
     /// fail over, matching the oracle's `status=502` on `AppError(...)`.
     pub fn status(&self) -> u16 {
         match self {
-            Self::MissingUpstreamCredential | Self::InvalidUpstreamUrl => 503,
+            Self::MissingUpstreamCredential
+            | Self::InvalidUpstreamUrl
+            | Self::SchedulerOverloaded
+            | Self::SchedulerTimeout => 503,
             Self::UpstreamUnreachable
             | Self::UpstreamStatus { .. }
             | Self::UpstreamMalformed
@@ -436,6 +446,17 @@ pub async fn exchange_turn(
     config: &UpstreamConfig,
     body: &Value,
 ) -> Result<UpstreamTurn, ChatExecutionError> {
+    let _ = config.validate()?;
+    crate::gateway_resiliency::execute_upstream_resilient("deepseek_json", "", body, || {
+        send_single_turn(config, body)
+    })
+    .await
+}
+
+async fn send_single_turn(
+    config: &UpstreamConfig,
+    body: &Value,
+) -> Result<UpstreamTurn, ChatExecutionError> {
     let url = config.validate()?;
     let bytes = serde_json::to_vec(body).map_err(|_| ChatExecutionError::UpstreamMalformed)?;
     let client = upstream_client(config, true)?;
@@ -632,6 +653,17 @@ async fn exchange_fenced_response(
 /// body shape is preparation's job, and duplicating it here would make the two
 /// layers able to disagree.
 pub async fn open_chat_stream(
+    config: &UpstreamConfig,
+    prepared: &Value,
+) -> Result<reqwest::Response, ChatExecutionError> {
+    let _ = config.validate()?;
+    crate::gateway_resiliency::execute_upstream_resilient("deepseek_stream", "", prepared, || {
+        send_single_stream(config, prepared)
+    })
+    .await
+}
+
+async fn send_single_stream(
     config: &UpstreamConfig,
     prepared: &Value,
 ) -> Result<reqwest::Response, ChatExecutionError> {

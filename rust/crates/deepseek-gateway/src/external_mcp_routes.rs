@@ -8,6 +8,8 @@
 //! emits collision-safe `mcp__<server>__<tool>` descriptors.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::http::Method;
@@ -16,6 +18,9 @@ use axum::routing::any;
 use axum::{Json, Router};
 use deepseek_policy::core_utils::python_truthy;
 use deepseek_policy::python_json::value_str;
+use deepseek_policy::tool_policy::{
+    AuditSink, ToolAuditPaths, ToolPolicy, build_external_audit_entry, normalized_args_hash,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -26,6 +31,7 @@ use crate::mcp_status_routes::{
 use crate::route_support;
 
 const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
+const REGISTRY_TTL_SECONDS: u64 = 60;
 
 const URL_KEYS: [&str; 6] = ["url", "uri", "endpoint", "base_url", "host", "domain"];
 const PATH_KEYS: [&str; 7] = [
@@ -88,6 +94,71 @@ struct ToolProfile {
     network: bool,
     filesystem: bool,
     requires_approval: bool,
+    sensitive_sink: bool,
+    input_schema: Value,
+}
+
+#[derive(Clone)]
+struct CachedToolEntry {
+    server: ServerConfig,
+    profile: ToolProfile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RegistryEnvKey {
+    enabled: bool,
+    servers_raw: String,
+    timeouts_raw: String,
+    default_timeout: i64,
+    max_retries: i64,
+    retry_backoff_milli: u64,
+    cb_failures: i64,
+    cb_reset_secs: i64,
+}
+
+impl RegistryEnvKey {
+    fn from_env() -> Self {
+        let default_timeout = env_int_clamped("MCP_CLIENT_TIMEOUT_SECONDS", 30, 1, 600);
+        let max_retries = env_int_clamped("MCP_CLIENT_MAX_RETRIES", 1, 0, 5);
+        let retry_backoff = env_float_clamped("MCP_CLIENT_RETRY_BACKOFF_SECONDS", 0.25, 0.0, 10.0);
+        let cb_failures = env_int_clamped("MCP_CLIENT_CIRCUIT_BREAKER_FAILURES", 3, 1, 20);
+        let cb_reset_secs =
+            env_int_clamped("MCP_CLIENT_CIRCUIT_BREAKER_RESET_SECONDS", 60, 1, 3600);
+        Self {
+            enabled: env_bool("MCP_CLIENT_ENABLED", false),
+            servers_raw: std::env::var("MCP_CLIENT_SERVERS").unwrap_or_default(),
+            timeouts_raw: std::env::var("MCP_CLIENT_SERVER_TIMEOUTS").unwrap_or_default(),
+            default_timeout,
+            max_retries,
+            retry_backoff_milli: (retry_backoff * 1000.0).round() as u64,
+            cb_failures,
+            cb_reset_secs,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct CircuitState {
+    consecutive_failures: i64,
+    circuit_open_until: Option<Instant>,
+}
+
+struct RegistryCache {
+    env_key: RegistryEnvKey,
+    refreshed_at: Option<Instant>,
+    entries: HashMap<String, CachedToolEntry>,
+    circuits: HashMap<(String, String), CircuitState>,
+}
+
+static REGISTRY_CACHE: OnceLock<Mutex<Option<RegistryCache>>> = OnceLock::new();
+
+pub(crate) fn parse_bridged_name(name: &str) -> Option<(&str, &str)> {
+    let rest = name.trim().strip_prefix("mcp__")?;
+    let (server, tool) = rest.split_once("__")?;
+    if server.is_empty() || tool.is_empty() {
+        return None;
+    }
+    Some((server, tool))
 }
 
 pub fn router() -> Router {
@@ -129,8 +200,10 @@ fn configured_server_list() -> (bool, Vec<ServerConfig>, i64, f64, i64) {
 }
 
 pub(crate) async fn build_external_tools_body() -> Value {
+    let env_key = RegistryEnvKey::from_env();
     let (enabled, servers, max_retries, retry_backoff, cb_failures) = configured_server_list();
     if !enabled || servers.is_empty() {
+        store_registry_snapshot(env_key, HashMap::new(), Vec::new());
         let server_statuses: Vec<Value> = servers
             .iter()
             .map(|server| {
@@ -165,10 +238,14 @@ pub(crate) async fn build_external_tools_body() -> Value {
     let mut server_statuses = Vec::with_capacity(servers.len());
     let mut existing_names = HashSet::new();
     let mut tools_out = Vec::new();
+    let mut cached_entries = HashMap::new();
+    let mut circuit_updates = Vec::with_capacity(servers.len());
 
     for server in &servers {
         let (health_json, fetched_tools) =
             fetch_server_tools(server, max_retries, retry_backoff, cb_failures).await;
+        let server_ok = health_json.get("available").and_then(Value::as_bool) == Some(true);
+        circuit_updates.push(((server.name.clone(), server.url.clone()), server_ok));
         server_statuses.push(health_json);
         for tool_def in fetched_tools {
             if !tool_def.is_object() {
@@ -185,8 +262,16 @@ pub(crate) async fn build_external_tools_body() -> Value {
                 "filesystem": profile.filesystem,
                 "requiresApproval": profile.requires_approval,
             }));
+            cached_entries.insert(
+                profile.bridged_name.clone(),
+                CachedToolEntry {
+                    server: server.clone(),
+                    profile,
+                },
+            );
         }
     }
+    store_registry_snapshot(env_key, cached_entries, circuit_updates);
 
     json!({
         "ok": true,
@@ -195,12 +280,102 @@ pub(crate) async fn build_external_tools_body() -> Value {
     })
 }
 
+fn store_registry_snapshot(
+    env_key: RegistryEnvKey,
+    entries: HashMap<String, CachedToolEntry>,
+    circuit_updates: Vec<((String, String), bool)>,
+) {
+    let cb_failures = env_key.cb_failures;
+    let cb_reset_secs = env_key.cb_reset_secs.max(1) as u64;
+    let cell = REGISTRY_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cell
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut circuits = match guard.take() {
+        Some(prev) if prev.env_key == env_key => prev.circuits,
+        _ => HashMap::new(),
+    };
+    for (server_key, ok) in circuit_updates {
+        let state = circuits.entry(server_key).or_default();
+        if ok {
+            state.consecutive_failures = 0;
+            state.circuit_open_until = None;
+        } else {
+            state.consecutive_failures += 1;
+            if state.consecutive_failures >= cb_failures {
+                state.circuit_open_until =
+                    Some(Instant::now() + Duration::from_secs(cb_reset_secs));
+            }
+        }
+    }
+    *guard = Some(RegistryCache {
+        env_key,
+        refreshed_at: Some(Instant::now()),
+        entries,
+        circuits,
+    });
+}
+
 fn now_utc_iso() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0);
     utc_iso_from_unix(secs)
+}
+
+async fn open_server_session(
+    client: &reqwest::Client,
+    server: &ServerConfig,
+    max_retries: i64,
+    retry_backoff: f64,
+) -> Result<(String, String), RpcFailure> {
+    let init_payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": "deepseek-infra-client",
+                "version": "1.0",
+            },
+        },
+    });
+    let init_resp = rpc_call(
+        client,
+        server,
+        &init_payload,
+        "",
+        "",
+        max_retries,
+        retry_backoff,
+    )
+    .await?;
+
+    let session_id = init_resp.session_id.unwrap_or_default();
+    let protocol_version = init_resp
+        .body
+        .get("result")
+        .and_then(|result| result.get("protocolVersion"))
+        .filter(|value| python_truthy(value))
+        .map(value_str)
+        .unwrap_or_default();
+
+    let notify_payload = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized",
+    });
+    let _ = post_once(
+        client,
+        &server.url,
+        &notify_payload,
+        &protocol_version,
+        &session_id,
+    )
+    .await;
+    Ok((protocol_version, session_id))
 }
 
 async fn fetch_server_tools(
@@ -230,60 +405,16 @@ async fn fetch_server_tools(
         }
     };
 
-    let init_payload = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {
-                "name": "deepseek-infra-client",
-                "version": "1.0",
-            },
-        },
-    });
-    let init_resp = match rpc_call(
-        &client,
-        server,
-        &init_payload,
-        "",
-        "",
-        max_retries,
-        retry_backoff,
-    )
-    .await
-    {
-        Ok(ok) => ok,
-        Err(failure) => {
-            return (
-                failure_health_json(server, &failure, cb_failures),
-                Vec::new(),
-            );
-        }
-    };
-
-    let session_id = init_resp.session_id.unwrap_or_default();
-    let protocol_version = init_resp
-        .body
-        .get("result")
-        .and_then(|result| result.get("protocolVersion"))
-        .filter(|value| python_truthy(value))
-        .map(value_str)
-        .unwrap_or_default();
-
-    let notify_payload = json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/initialized",
-    });
-    let _ = post_once(
-        &client,
-        &server.url,
-        &notify_payload,
-        &protocol_version,
-        &session_id,
-    )
-    .await;
+    let (protocol_version, session_id) =
+        match open_server_session(&client, server, max_retries, retry_backoff).await {
+            Ok(session) => session,
+            Err(failure) => {
+                return (
+                    failure_health_json(server, &failure, cb_failures),
+                    Vec::new(),
+                );
+            }
+        };
 
     let list_payload = json!({
         "jsonrpc": "2.0",
@@ -640,6 +771,8 @@ fn infer_profile(server_name: &str, tool_def: &Value) -> ToolProfile {
         network,
         filesystem,
         requires_approval,
+        sensitive_sink: has_sensitive_key,
+        input_schema: schema,
     }
 }
 
@@ -663,4 +796,312 @@ fn collision_safe_profile(mut profile: ToolProfile, existing: &mut HashSet<Strin
     existing.insert(candidate.clone());
     profile.bridged_name = candidate;
     profile
+}
+
+async fn resolve_entry_and_circuit(bridged_name: &str) -> (Option<CachedToolEntry>, bool) {
+    let env_key = RegistryEnvKey::from_env();
+    let needs_refresh = {
+        let cell = REGISTRY_CACHE.get_or_init(|| Mutex::new(None));
+        let guard = cell
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_ref() {
+            Some(cache) if cache.env_key == env_key => cache
+                .refreshed_at
+                .is_none_or(|ts| ts.elapsed() >= Duration::from_secs(REGISTRY_TTL_SECONDS)),
+            _ => true,
+        }
+    };
+    if needs_refresh {
+        let _ = build_external_tools_body().await;
+    }
+    let cell = REGISTRY_CACHE.get_or_init(|| Mutex::new(None));
+    let guard = cell
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(cache) = guard.as_ref() else {
+        return (None, false);
+    };
+    let entry = cache.entries.get(bridged_name).cloned();
+    let circuit_open = entry.as_ref().is_some_and(|item| {
+        cache
+            .circuits
+            .get(&(item.server.name.clone(), item.server.url.clone()))
+            .and_then(|state| state.circuit_open_until)
+            .is_some_and(|until| Instant::now() < until)
+    });
+    (entry, circuit_open)
+}
+
+fn record_call_circuit_outcome(server: &ServerConfig, ok: bool) {
+    let env_key = RegistryEnvKey::from_env();
+    let cb_failures = env_key.cb_failures;
+    let cb_reset_secs = env_key.cb_reset_secs.max(1) as u64;
+    let cell = REGISTRY_CACHE.get_or_init(|| Mutex::new(None));
+    let mut guard = cell
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(cache) = guard.as_mut() else {
+        return;
+    };
+    if cache.env_key != env_key {
+        return;
+    }
+    let state = cache
+        .circuits
+        .entry((server.name.clone(), server.url.clone()))
+        .or_default();
+    if ok {
+        state.consecutive_failures = 0;
+        state.circuit_open_until = None;
+    } else {
+        state.consecutive_failures += 1;
+        if state.consecutive_failures >= cb_failures {
+            state.circuit_open_until = Some(Instant::now() + Duration::from_secs(cb_reset_secs));
+        }
+    }
+}
+
+async fn write_external_audit_async(
+    root: Option<&Path>,
+    audit_enabled: bool,
+    server: &str,
+    tool: &str,
+    bridged_tool: &str,
+    arguments: &Value,
+    policy_verdict: &'static str,
+    risk: &'static str,
+    latency_ms: u64,
+    error_type: Option<&'static str>,
+) {
+    let Some(root) = root else {
+        return;
+    };
+    if !audit_enabled || !crate::python_is_de_authorised() {
+        return;
+    }
+    let root = root.to_path_buf();
+    let server = server.to_string();
+    let tool = tool.to_string();
+    let bridged_tool = bridged_tool.to_string();
+    let args_hash = normalized_args_hash(Some(arguments));
+    let ts = now_utc_iso();
+    let _ = tokio::task::spawn_blocking(move || {
+        let entry = build_external_audit_entry(
+            "mcp_external",
+            &server,
+            &tool,
+            &bridged_tool,
+            &args_hash,
+            policy_verdict,
+            risk,
+            latency_ms,
+            error_type,
+            "mcp",
+            "outbound",
+            &ts,
+        );
+        ToolAuditPaths::under(root).sink().write(&entry);
+    })
+    .await;
+}
+
+pub(crate) async fn execute_bridged_tool(
+    bridged_name: &str,
+    arguments: &Value,
+    policy: Option<&Mutex<ToolPolicy>>,
+    root: Option<&Path>,
+) -> Value {
+    let Some((server_name, original_fallback)) = parse_bridged_name(bridged_name) else {
+        return json!({
+            "ok": false,
+            "tool": if bridged_name.is_empty() { "unknown" } else { bridged_name },
+            "error": "Not a bridged external MCP tool",
+            "code": "invalid_payload",
+        });
+    };
+    let Some(policy) = policy else {
+        return json!({
+            "ok": false,
+            "tool": bridged_name,
+            "error": "External MCP tools require ToolPolicy",
+            "code": "forbidden",
+        });
+    };
+
+    let (entry, circuit_open) = resolve_entry_and_circuit(bridged_name).await;
+    let (decision, audit_enabled) = {
+        let mut guard = policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(ref item) = entry {
+            guard.register_external_tool(
+                item.profile.bridged_name.clone(),
+                item.profile.risk,
+                item.profile.network,
+                item.profile.filesystem,
+                item.profile.requires_approval,
+                item.profile.sensitive_sink,
+            );
+        }
+        let schema = entry.as_ref().map(|item| &item.profile.input_schema);
+        let decision = guard.evaluate(bridged_name, Some(arguments), schema);
+        let audit_enabled = guard.audit_enabled();
+        (decision, audit_enabled)
+    };
+    if !decision.allowed() {
+        if let Some(ref item) = entry {
+            write_external_audit_async(
+                root,
+                audit_enabled,
+                &item.profile.server,
+                &item.profile.tool,
+                bridged_name,
+                arguments,
+                decision.policy_verdict(),
+                item.profile.risk,
+                0,
+                Some("policy_denied"),
+            )
+            .await;
+        }
+        return ToolPolicy::denial_output(&decision);
+    }
+
+    let Some(item) = entry else {
+        return json!({
+            "ok": false,
+            "tool": bridged_name,
+            "error": format!("External MCP server '{server_name}' is unavailable"),
+            "code": "upstream_failure",
+        });
+    };
+    if circuit_open {
+        return json!({
+            "ok": false,
+            "tool": bridged_name,
+            "error": format!("External MCP server '{}' is unavailable", item.server.name),
+            "code": "upstream_failure",
+        });
+    }
+
+    let timeout = Duration::from_secs(item.server.timeout_seconds.max(1) as u64);
+    let client = match reqwest::Client::builder().timeout(timeout).build() {
+        Ok(client) => client,
+        Err(error) => {
+            return json!({
+                "ok": false,
+                "tool": bridged_name,
+                "error": format!("MCP server {} is unreachable: {error}", item.server.name),
+                "code": "upstream_failure",
+            });
+        }
+    };
+
+    let max_retries = env_int_clamped("MCP_CLIENT_MAX_RETRIES", 1, 0, 5);
+    let retry_backoff = env_float_clamped("MCP_CLIENT_RETRY_BACKOFF_SECONDS", 0.25, 0.0, 10.0);
+    let started = Instant::now();
+    let call_outcome = async {
+        let (protocol_version, session_id) =
+            open_server_session(&client, &item.server, max_retries, retry_backoff).await?;
+        let call_payload = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": item.profile.tool,
+                "arguments": arguments,
+            },
+        });
+        rpc_call(
+            &client,
+            &item.server,
+            &call_payload,
+            &protocol_version,
+            &session_id,
+            max_retries,
+            retry_backoff,
+        )
+        .await
+    }
+    .await;
+
+    let latency_ms = started.elapsed().as_millis() as u64;
+    let tool_name = if item.profile.tool.is_empty() {
+        original_fallback
+    } else {
+        item.profile.tool.as_str()
+    };
+
+    let rpc_success = match call_outcome {
+        Ok(ok) => ok,
+        Err(failure) => {
+            record_call_circuit_outcome(&item.server, false);
+            write_external_audit_async(
+                root,
+                audit_enabled,
+                &item.server.name,
+                tool_name,
+                bridged_name,
+                arguments,
+                decision.policy_verdict(),
+                item.profile.risk,
+                latency_ms,
+                Some(failure.error_type),
+            )
+            .await;
+            return json!({
+                "ok": false,
+                "tool": bridged_name,
+                "error": failure.message,
+                "code": "upstream_failure",
+            });
+        }
+    };
+
+    record_call_circuit_outcome(&item.server, true);
+    let result = rpc_success
+        .body
+        .get("result")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let is_error = result
+        .get("isError")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut output = json!({
+        "ok": !is_error,
+        "tool": bridged_name,
+        "result": result,
+    });
+    if is_error {
+        if let Some(fields) = output.as_object_mut() {
+            fields.insert("code".to_string(), json!("upstream_tool_error"));
+            fields.insert(
+                "error".to_string(),
+                json!("External MCP tool returned isError=true"),
+            );
+        }
+    }
+    let output = {
+        let mut guard = policy
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.sanitize_result(bridged_name, output)
+    };
+    let error_type = if is_error { Some("tool_error") } else { None };
+    write_external_audit_async(
+        root,
+        audit_enabled,
+        &item.server.name,
+        tool_name,
+        bridged_name,
+        arguments,
+        decision.policy_verdict(),
+        item.profile.risk,
+        latency_ms,
+        error_type,
+    )
+    .await;
+    output
 }

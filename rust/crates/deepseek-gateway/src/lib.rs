@@ -90,6 +90,7 @@ mod fetch_url_route;
 pub mod file_reader_route;
 pub mod file_source_route;
 pub mod file_text_route;
+mod gateway_resiliency;
 pub mod local_clock;
 pub mod mcp_hub;
 mod mcp_status_routes;
@@ -396,7 +397,7 @@ async fn a2a_agents() -> Response {
 }
 
 async fn mcp_rpc(body: Bytes) -> Response {
-    match mcp_hub::handle_mcp_bytes(&body) {
+    match mcp_hub::handle_mcp_bytes_async(&body).await {
         (202, None) => StatusCode::ACCEPTED.into_response(),
         (_, Some(response)) => Json(response).into_response(),
         (_, None) => StatusCode::ACCEPTED.into_response(),
@@ -714,11 +715,18 @@ async fn readyz() -> Json<serde_json::Value> {
         .unwrap_or_default()
         .trim()
         .is_empty();
+    let root = scheduler_routes::runtime_root();
+    let (tracing_state, overall_status) = tokio::task::spawn_blocking(move || {
+        let (tracing, status) = trace_writer::readyz_tracing_check(&root);
+        (tracing.to_string(), status.to_string())
+    })
+    .await
+    .unwrap_or_else(|_| ("disabled".to_string(), "ready".to_string()));
     Json(json!({
-        "status": "ready",
+        "status": overall_status,
         "version": gateway_version(),
         "checks": {
-            "tracing": "disabled",
+            "tracing": tracing_state,
             "model_provider": if configured { "configured" } else { "unconfigured" },
         }
     }))
@@ -967,6 +975,7 @@ async fn chat_completions(
     }
 
     let root = assembly.root().to_path_buf();
+    let request_payload = prepared.payload.clone();
     // The facade translation and the validation already ran, deliberately before the workspace
     // was bound, so this closure starts from that `prepared` rather than repeating the pair.
     let (outcome, consulted_file_index) =
@@ -1059,90 +1068,150 @@ async fn chat_completions(
         config.api_key = outcome.api_key.clone();
     }
     let model = outcome.model.clone();
+    let trace_started = std::time::Instant::now();
     if outcome.streaming {
         // The upstream turn is opened *before* the response is built so a
         // non-success upstream status can surface as an HTTP error. Once the
         // stream is open the status line is already on the wire, so any later
         // failure has to travel as an SSE error frame instead.
-        let upstream = chat_execution::open_chat_stream(&config, &outcome.body)
-            .await
-            .map_err(chat_execution_error)?;
+        let upstream = match chat_execution::open_chat_stream(&config, &outcome.body).await {
+            Ok(upstream) => upstream,
+            Err(error) => {
+                record_openai_trace(
+                    root,
+                    &model,
+                    true,
+                    trace_started,
+                    Value::Null,
+                    chat_execution_error_message(&error),
+                )
+                .await;
+                return Err(chat_execution_error(error));
+            }
+        };
         let created = now_unix_seconds();
         // Per request, exactly as on the non-streaming path: the executor's file
         // cache has to persist across this request's tool rounds, and the
         // workspace root and policy profile come from the server environment.
         let executor = chat_tool_loop::ToolRoundExecutor::from_env();
-        return Ok(chat_stream::streaming_response(
+        return Ok(chat_stream::streaming_response_with_telemetry(
             config,
             outcome.body,
             executor,
             upstream,
             &model,
             created,
+            Some(chat_stream::OpenAiStreamTelemetry {
+                root,
+                assembly,
+                payload: request_payload,
+                started: trace_started,
+            }),
         ));
     }
     // The tool executor is per request: its file cache persists across this
     // request's calls, which is the WorkspaceContext contract. The workspace
     // root and the policy profile come from the server environment.
     let executor = chat_tool_loop::ToolRoundExecutor::from_env();
-    let trace_started = std::time::Instant::now();
-    match chat_tool_loop::execute_chat_with_tool_rounds(&config, &outcome.body, &executor).await {
-        Ok(result) => {
+    let nonstream_result =
+        match chat_tool_loop::execute_chat_turn(&config, &outcome.body, &executor).await {
+            Ok(completed) => chat_execution::final_answer(&completed.turn, &completed.usage)
+                .map(|result| (result, completed)),
+            Err(error) => Err(error),
+        };
+    match nonstream_result {
+        Ok((result, completed)) => {
             let duration_ms =
                 i64::try_from(trace_started.elapsed().as_millis()).unwrap_or(i64::MAX);
             let completion =
                 chat_execution::openai_completion_response(&result, &model, now_unix_seconds());
-            let trace_root = root.clone();
-            let trace_model = model.clone();
-            let trace_in = json!({"model": trace_model});
-            let trace_out = completion.clone();
-            let _ = tokio::task::spawn_blocking(move || {
-                trace_writer::record_complete_trace(
-                    &trace_root,
-                    trace_writer::TraceRecordInput {
-                        kind: "chat",
-                        title: &format!("chat:{trace_model}"),
-                        status: "completed",
-                        duration_ms,
-                        metadata: &json!({"model": trace_model, "stream": false}),
-                        span_name: "chat.completions",
-                        span_kind: "deepseek_api",
-                        input: &trace_in,
-                        output: &trace_out,
-                        error: "",
-                    },
-                );
-            })
-            .await;
+            if python_is_de_authorised() {
+                let trace_root = root.clone();
+                let trace_model = model.clone();
+                let trace_in = json!({"model": trace_model});
+                let trace_out = completion.clone();
+                let tool_calls_i64 = completed.tool_call_count as i64;
+                let spend_usage = completed.usage;
+                let _ = tokio::task::spawn_blocking(move || {
+                    chat_ndjson::record_turn_spend(
+                        &assembly,
+                        &request_payload,
+                        &trace_model,
+                        &spend_usage,
+                        tool_calls_i64,
+                        0,
+                    );
+                    trace_writer::record_complete_trace(
+                        &trace_root,
+                        trace_writer::TraceRecordInput {
+                            kind: "chat",
+                            title: &format!("chat:{trace_model}"),
+                            status: "completed",
+                            duration_ms,
+                            metadata: &json!({"model": trace_model, "stream": false}),
+                            span_name: "chat.completions",
+                            span_kind: "deepseek_api",
+                            input: &trace_in,
+                            output: &trace_out,
+                            error: "",
+                        },
+                    );
+                })
+                .await;
+            }
             Ok(Json(completion).into_response())
         }
         Err(error) => {
-            let duration_ms =
-                i64::try_from(trace_started.elapsed().as_millis()).unwrap_or(i64::MAX);
-            let trace_root = root.clone();
-            let trace_model = model.clone();
-            let err_msg = chat_execution_error_message(&error);
-            let _ = tokio::task::spawn_blocking(move || {
-                trace_writer::record_complete_trace(
-                    &trace_root,
-                    trace_writer::TraceRecordInput {
-                        kind: "chat",
-                        title: &format!("chat:{trace_model}"),
-                        status: "error",
-                        duration_ms,
-                        metadata: &json!({"model": trace_model, "stream": false}),
-                        span_name: "chat.completions",
-                        span_kind: "deepseek_api",
-                        input: &json!({"model": trace_model}),
-                        output: &Value::Null,
-                        error: &err_msg,
-                    },
-                );
-            })
+            record_openai_trace(
+                root,
+                &model,
+                false,
+                trace_started,
+                Value::Null,
+                chat_execution_error_message(&error),
+            )
             .await;
             Err(chat_execution_error(error))
         }
     }
+}
+
+async fn record_openai_trace(
+    root: std::path::PathBuf,
+    model: &str,
+    streaming: bool,
+    started: std::time::Instant,
+    output: Value,
+    error: String,
+) {
+    if !python_is_de_authorised() {
+        return;
+    }
+    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let trace_model = model.to_string();
+    let status = if error.is_empty() {
+        "completed"
+    } else {
+        "error"
+    };
+    let _ = tokio::task::spawn_blocking(move || {
+        trace_writer::record_complete_trace(
+            &root,
+            trace_writer::TraceRecordInput {
+                kind: "chat",
+                title: &format!("chat:{trace_model}"),
+                status,
+                duration_ms,
+                metadata: &json!({"model": trace_model, "stream": streaming}),
+                span_name: "chat.completions",
+                span_kind: "deepseek_api",
+                input: &json!({"model": trace_model}),
+                output: &output,
+                error: &error,
+            },
+        );
+    })
+    .await;
 }
 
 /// Report an assembly failure in the oracle's envelope: `{"error": <message>, "code":
@@ -1174,6 +1243,12 @@ fn chat_execution_error_message(error: &chat_execution::ChatExecutionError) -> S
     match error {
         chat_execution::ChatExecutionError::UpstreamStatus { status } => {
             format!("upstream completion failed with status {status}")
+        }
+        chat_execution::ChatExecutionError::SchedulerOverloaded => {
+            "Request scheduler is overloaded; please retry shortly".to_string()
+        }
+        chat_execution::ChatExecutionError::SchedulerTimeout => {
+            "Timed out waiting for a request scheduler slot".to_string()
         }
         other => other.code().to_ascii_lowercase().replace('_', " "),
     }

@@ -145,6 +145,7 @@ pub async fn api_chat(
         let req_payload = payload.clone();
         let req_model = validated.model.clone();
         let cascade_on = deepseek_policy::model_router::cascade_requested(&payload, &router);
+        let cascade_assembly = assembly.clone();
         let turn = SearchChatTurn {
             payload,
             validated,
@@ -154,7 +155,7 @@ pub async fn api_chat(
         };
         if streaming {
             return crate::chat_cascade::stream_response(
-                turn, executor, query, config, prefetch, router,
+                turn, executor, query, config, prefetch, router, started,
             );
         }
         let result = if !cascade_on && !prefetch && crate::python_is_de_authorised() {
@@ -164,56 +165,22 @@ pub async fn api_chat(
                 crate::chat_cascade::complete(turn, &executor, query, config, prefetch, &router)
                     .await;
             if let Ok(ref mut doc) = answer {
-                let model_name = doc
-                    .get("model")
-                    .and_then(Value::as_str)
-                    .filter(|m| !m.is_empty())
-                    .unwrap_or(&req_model)
-                    .to_string();
-                let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-                let out_snapshot = doc.clone();
-                let trace_root = root.clone();
-                let req_query = deepseek_policy::core_utils::latest_user_query(&req_payload);
-                if let Ok(Some(trace_id)) = tokio::task::spawn_blocking(move || {
-                    record_chat_trace(ChatTraceOutcome {
-                        root: &trace_root,
-                        model: &model_name,
-                        streaming: false,
-                        duration_ms,
-                        query: &req_query,
-                        output: &out_snapshot,
-                        error: "",
-                        cache_hit: false,
-                    })
-                })
-                .await
-                {
-                    if let Some(diag) = doc.get_mut("diagnostics").and_then(Value::as_object_mut) {
-                        diag.insert("traceId".to_string(), json!(trace_id));
-                    }
-                }
+                ensure_answer_cost(&cascade_assembly, &req_payload, &req_model, doc).await;
+                attach_answer_trace(&root, &req_payload, &req_model, false, started, doc).await;
             }
             answer
         };
         return match result {
             Ok(answer) => Json(answer).into_response(),
             Err(error) => {
-                let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-                let trace_root = root;
-                let err_msg = error.message.clone();
-                let req_query = deepseek_policy::core_utils::latest_user_query(&req_payload);
-                let _ = tokio::task::spawn_blocking(move || {
-                    record_chat_trace(ChatTraceOutcome {
-                        root: &trace_root,
-                        model: &req_model,
-                        streaming: false,
-                        duration_ms,
-                        query: &req_query,
-                        output: &Value::Null,
-                        error: &err_msg,
-                        cache_hit: false,
-                    })
-                })
+                record_chat_error_trace(
+                    root,
+                    &req_payload,
+                    &req_model,
+                    false,
+                    started,
+                    &error.message,
+                )
                 .await;
                 app_error(error)
             }
@@ -231,6 +198,7 @@ pub async fn api_chat(
             executor,
             query,
             config,
+            started,
         );
     }
     let root = assembly.root().to_path_buf();
@@ -305,26 +273,15 @@ pub async fn api_chat(
         Ok(upstream) => upstream,
         Err(error) => {
             let err = execution_app_error(error);
-            if crate::python_is_de_authorised() {
-                let err_msg = err.message.clone();
-                let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-                let trace_root = root;
-                let model_name = validated.model;
-                let req_query = deepseek_policy::core_utils::latest_user_query(&payload);
-                let _ = tokio::task::spawn_blocking(move || {
-                    record_chat_trace(ChatTraceOutcome {
-                        root: &trace_root,
-                        model: &model_name,
-                        streaming: true,
-                        duration_ms,
-                        query: &req_query,
-                        output: &Value::Null,
-                        error: &err_msg,
-                        cache_hit: false,
-                    })
-                })
-                .await;
-            }
+            record_chat_error_trace(
+                root,
+                &payload,
+                &validated.model,
+                true,
+                started,
+                &err.message,
+            )
+            .await;
             return app_error(err);
         }
     };
@@ -528,18 +485,18 @@ pub(crate) struct SearchChatTurn {
     pub(crate) streaming: bool,
 }
 
-struct ChatTraceOutcome<'a> {
-    root: &'a Path,
-    model: &'a str,
-    streaming: bool,
-    duration_ms: i64,
-    query: &'a str,
-    output: &'a Value,
-    error: &'a str,
-    cache_hit: bool,
+pub(crate) struct ChatTraceOutcome<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) model: &'a str,
+    pub(crate) streaming: bool,
+    pub(crate) duration_ms: i64,
+    pub(crate) query: &'a str,
+    pub(crate) output: &'a Value,
+    pub(crate) error: &'a str,
+    pub(crate) cache_hit: bool,
 }
 
-fn record_chat_trace(outcome: ChatTraceOutcome<'_>) -> Option<String> {
+pub(crate) fn record_chat_trace(outcome: ChatTraceOutcome<'_>) -> Option<String> {
     let status = if outcome.error.is_empty() {
         "completed"
     } else {
@@ -575,7 +532,131 @@ fn record_chat_trace(outcome: ChatTraceOutcome<'_>) -> Option<String> {
     )
 }
 
-fn record_turn_spend(
+pub(crate) async fn ensure_answer_cost(
+    assembly: &NativeAssembly,
+    payload: &Value,
+    default_model: &str,
+    answer: &mut Value,
+) {
+    if !crate::python_is_de_authorised()
+        || answer
+            .pointer("/diagnostics/costUsd")
+            .and_then(Value::as_f64)
+            .is_some()
+    {
+        return;
+    }
+    let budget_assembly = assembly.clone();
+    let budget_payload = payload.clone();
+    let spend_model = answer
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(default_model)
+        .to_string();
+    let spend_usage = answer.get("usage").cloned().unwrap_or_else(|| json!({}));
+    let tool_calls = answer
+        .pointer("/diagnostics/toolCallCount")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let search_calls = answer
+        .pointer("/diagnostics/searchRoundCount")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    if let Ok(Some(cost_val)) = tokio::task::spawn_blocking(move || {
+        record_turn_spend(
+            &budget_assembly,
+            &budget_payload,
+            &spend_model,
+            &spend_usage,
+            tool_calls,
+            search_calls,
+        )
+        .and_then(|v| v.get("costUsd").cloned())
+    })
+    .await
+    {
+        if !answer.get("diagnostics").is_some_and(Value::is_object) {
+            answer["diagnostics"] = json!({});
+        }
+        if let Some(diag) = answer.get_mut("diagnostics").and_then(Value::as_object_mut) {
+            diag.insert("costUsd".to_string(), cost_val);
+        }
+    }
+}
+
+pub(crate) async fn attach_answer_trace(
+    root: &Path,
+    payload: &Value,
+    default_model: &str,
+    streaming: bool,
+    started: Instant,
+    answer: &mut Value,
+) {
+    if !crate::python_is_de_authorised() {
+        return;
+    }
+    let model_name = answer
+        .get("model")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+        .unwrap_or(default_model)
+        .to_string();
+    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let out_snapshot = answer.clone();
+    let trace_root = root.to_path_buf();
+    let req_query = deepseek_policy::core_utils::latest_user_query(payload);
+    if let Ok(Some(trace_id)) = tokio::task::spawn_blocking(move || {
+        record_chat_trace(ChatTraceOutcome {
+            root: &trace_root,
+            model: &model_name,
+            streaming,
+            duration_ms,
+            query: &req_query,
+            output: &out_snapshot,
+            error: "",
+            cache_hit: false,
+        })
+    })
+    .await
+    {
+        if let Some(diag) = answer.get_mut("diagnostics").and_then(Value::as_object_mut) {
+            diag.insert("traceId".to_string(), json!(trace_id));
+        }
+    }
+}
+
+pub(crate) async fn record_chat_error_trace(
+    root: PathBuf,
+    payload: &Value,
+    model: &str,
+    streaming: bool,
+    started: Instant,
+    error: &str,
+) {
+    if !crate::python_is_de_authorised() {
+        return;
+    }
+    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let req_query = deepseek_policy::core_utils::latest_user_query(payload);
+    let model_name = model.to_string();
+    let err_msg = error.to_string();
+    let _ = tokio::task::spawn_blocking(move || {
+        record_chat_trace(ChatTraceOutcome {
+            root: &root,
+            model: &model_name,
+            streaming,
+            duration_ms,
+            query: &req_query,
+            output: &Value::Null,
+            error: &err_msg,
+            cache_hit: false,
+        })
+    })
+    .await;
+}
+
+pub(crate) fn record_turn_spend(
     assembly: &NativeAssembly,
     payload: &Value,
     model: &str,
@@ -601,13 +682,13 @@ fn record_turn_spend(
 }
 
 #[derive(Clone)]
-struct NdjsonTurnTelemetry {
-    root: PathBuf,
-    assembly: NativeAssembly,
-    payload: Value,
-    body: Value,
-    semantic_lookup_diag: Option<Value>,
-    started: Instant,
+pub(crate) struct NdjsonTurnTelemetry {
+    pub(crate) root: PathBuf,
+    pub(crate) assembly: NativeAssembly,
+    pub(crate) payload: Value,
+    pub(crate) body: Value,
+    pub(crate) semantic_lookup_diag: Option<Value>,
+    pub(crate) started: Instant,
 }
 
 struct NdjsonStreamOptions {
@@ -856,7 +937,19 @@ async fn complete_nonstream_with_cache(
         return Ok(answer);
     }
 
-    complete_nonstream(turn, executor, String::new(), config, false).await
+    let trace_payload = turn.payload.clone();
+    let trace_model = turn.validated.model.clone();
+    let mut answer = complete_nonstream(turn, executor, String::new(), config, false).await?;
+    attach_answer_trace(
+        &root,
+        &trace_payload,
+        &trace_model,
+        false,
+        started,
+        &mut answer,
+    )
+    .await;
+    Ok(answer)
 }
 
 pub(crate) async fn complete_nonstream(
@@ -913,7 +1006,7 @@ pub(crate) async fn complete_nonstream(
     let search = executor
         .search_provider()
         .and_then(|provider| provider.latest());
-    let diagnostics = deepseek_policy::chat_diagnostics::diagnostics_with_usage(
+    let mut diagnostics = deepseek_policy::chat_diagnostics::diagnostics_with_usage(
         &deepseek_policy::chat_diagnostics::diagnostics_with_search(
             &deepseek_policy::chat_diagnostics::diagnostics_with_tools(
                 &prepared.diagnostics,
@@ -924,6 +1017,33 @@ pub(crate) async fn complete_nonstream(
         ),
         &completed.usage,
     );
+    if crate::python_is_de_authorised() {
+        let budget_assembly = turn.assembly.clone();
+        let budget_payload = turn.payload.clone();
+        let budget_model = completed.turn.model.clone();
+        let budget_usage = completed.usage.clone();
+        let tool_calls_i64 = completed.tool_call_count as i64;
+        let search_calls_i64 = search.as_ref().map_or(0, |s| {
+            deepseek_policy::chat_diagnostics::search_round_count(s) as i64
+        });
+        if let Ok(Some(cost_val)) = tokio::task::spawn_blocking(move || {
+            record_turn_spend(
+                &budget_assembly,
+                &budget_payload,
+                &budget_model,
+                &budget_usage,
+                tool_calls_i64,
+                search_calls_i64,
+            )
+            .and_then(|v| v.get("costUsd").cloned())
+        })
+        .await
+        {
+            if let Some(map) = diagnostics.as_object_mut() {
+                map.insert("costUsd".to_string(), cost_val);
+            }
+        }
+    }
     let mut answer = json!({
         "id": completed.turn.id,
         "model": completed.turn.model,
@@ -963,6 +1083,7 @@ fn prefetched_ndjson_response(
     executor: ToolRoundExecutor,
     query: String,
     mut config: UpstreamConfig,
+    started: Instant,
 ) -> Response {
     let body_stream = async_stream::stream! {
         if let Some(first) = deepseek_policy::search::search_queries_for(&query).first() {
@@ -970,9 +1091,20 @@ fn prefetched_ndjson_response(
                 text: format!("已为本轮预取搜索结果。第一轮方向：{first}\n后续如需补充，会通过搜索工具继续查询。\n\n"),
             })));
         }
+        let trace_root = turn.assembly.root().to_path_buf();
         let Some(provider) = executor.search_provider() else {
+            let error = "Search workspace is unavailable".to_string();
+            record_chat_error_trace(
+                trace_root,
+                &turn.payload,
+                &turn.validated.model,
+                true,
+                started,
+                &error,
+            )
+            .await;
             yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error {
-                error: "Search workspace is unavailable".into(), code: codes::INTERNAL.into(),
+                error, code: codes::INTERNAL.into(),
             })));
             return;
         };
@@ -992,6 +1124,15 @@ fn prefetched_ndjson_response(
                     Ok(Err(error)) => (error.message, error.code),
                     _ => ("Search execution failed".into(), codes::INTERNAL),
                 };
+                record_chat_error_trace(
+                    trace_root,
+                    &turn.payload,
+                    &turn.validated.model,
+                    true,
+                    started,
+                    &error,
+                )
+                .await;
                 yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error { error, code: code.into() })));
                 return;
             }
@@ -1020,6 +1161,15 @@ fn prefetched_ndjson_response(
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
+                record_chat_error_trace(
+                    trace_root,
+                    &turn.payload,
+                    &turn.validated.model,
+                    true,
+                    started,
+                    &error.message,
+                )
+                .await;
                 yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error { error: error.message, code: error.code.into() })));
                 return;
             }
@@ -1028,17 +1178,41 @@ fn prefetched_ndjson_response(
         let upstream = match chat_execution::open_chat_stream(&config, &prepared.body).await {
             Ok(upstream) => upstream,
             Err(error) => {
-                let message = match &error {
-                    chat_execution::ChatExecutionError::UpstreamStatus { status } =>
-                        format!("upstream completion failed with status {status}"),
-                    other => other.code().to_ascii_lowercase().replace('_', " "),
-                };
-                yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error { error: message, code: error.code().into() })));
+                let err = execution_app_error(error);
+                record_chat_error_trace(
+                    trace_root,
+                    &turn.payload,
+                    &turn.validated.model,
+                    true,
+                    started,
+                    &err.message,
+                )
+                .await;
+                yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error { error: err.message, code: err.code.into() })));
                 return;
             }
         };
         let model = prepared.body.get("model").and_then(Value::as_str).unwrap_or_default().to_string();
-        let response = ndjson_response(config, prepared.body, executor, upstream, &model, Some(search));
+        let telemetry = NdjsonTurnTelemetry {
+            root: trace_root,
+            assembly: turn.assembly,
+            payload: turn.payload,
+            body: prepared.body.clone(),
+            semantic_lookup_diag: None,
+            started,
+        };
+        let response = ndjson_response_with_options(
+            config,
+            prepared.body,
+            executor,
+            upstream,
+            &model,
+            NdjsonStreamOptions {
+                initial_search: Some(search),
+                max_tool_rounds: MAX_TOOL_ROUNDS,
+                telemetry: Some(telemetry),
+            },
+        );
         let mut stream = response.into_body().into_data_stream();
         while let Some(chunk) = stream.next().await {
             yield chunk.map_err(std::io::Error::other);
@@ -1502,6 +1676,12 @@ pub(crate) fn execution_app_error(error: chat_execution::ChatExecutionError) -> 
     let message = match &error {
         chat_execution::ChatExecutionError::UpstreamStatus { status } => {
             format!("upstream completion failed with status {status}")
+        }
+        chat_execution::ChatExecutionError::SchedulerOverloaded => {
+            "Request scheduler is overloaded; please retry shortly".to_string()
+        }
+        chat_execution::ChatExecutionError::SchedulerTimeout => {
+            "Timed out waiting for a request scheduler slot".to_string()
         }
         other => other.code().to_ascii_lowercase().replace('_', " "),
     };

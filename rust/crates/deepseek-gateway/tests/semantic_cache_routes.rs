@@ -304,6 +304,7 @@ async fn semantic_cache_post_action_supports_status_and_python_disabled_clear() 
 struct MockChatUpstream {
     address: std::net::SocketAddr,
     requests: Arc<AtomicUsize>,
+    first_accepted: Arc<tokio::sync::Notify>,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -315,16 +316,23 @@ impl Drop for MockChatUpstream {
 
 impl MockChatUpstream {
     async fn start(answer: &'static str) -> Self {
+        Self::start_with_behavior(answer, 0, 0).await
+    }
+
+    async fn start_with_behavior(answer: &'static str, fail_first: usize, hold_ms: u64) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let requests = Arc::new(AtomicUsize::new(0));
+        let first_accepted = Arc::new(tokio::sync::Notify::new());
         let counter = requests.clone();
+        let notify = first_accepted.clone();
         let handle = tokio::spawn(async move {
             loop {
                 let Ok((mut stream, _)) = listener.accept().await else {
                     return;
                 };
                 let counter = counter.clone();
+                let notify = notify.clone();
                 tokio::spawn(async move {
                     let mut buf = Vec::new();
                     let mut chunk = [0_u8; 8_192];
@@ -361,9 +369,21 @@ impl MockChatUpstream {
                     let body_text = String::from_utf8_lossy(&buf[split_at..]);
                     let parsed: Value = serde_json::from_str(&body_text).unwrap_or(Value::Null);
                     let is_stream = parsed.get("stream") == Some(&Value::Bool(true));
-                    counter.fetch_add(1, Ordering::SeqCst);
+                    let attempt_idx = counter.fetch_add(1, Ordering::SeqCst);
+                    notify.notify_waiters();
+                    if hold_ms > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(hold_ms)).await;
+                    }
 
-                    let resp = if is_stream {
+                    let resp = if attempt_idx < fail_first {
+                        let body =
+                            json!({"error": {"message": "transient upstream 503"}}).to_string();
+                        format!(
+                            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                    } else if is_stream {
                         let frame = json!({
                             "id": "chat-stream-1",
                             "model": "deepseek-chat",
@@ -399,6 +419,7 @@ impl MockChatUpstream {
         Self {
             address,
             requests,
+            first_accepted,
             handle,
         }
     }
@@ -572,4 +593,316 @@ async fn semantic_cache_and_trace_active_only_in_python_disabled_chat() {
     assert_eq!(clr_code, StatusCode::OK);
     assert_eq!(clr_body["semanticCache"]["items"], 0);
     assert_eq!(clr_body["semanticCache"]["hits"], 0);
+}
+
+async fn post_json(app: &axum::Router, uri: &str, payload: Value) -> (StatusCode, String) {
+    let bytes = serde_json::to_vec(&payload).unwrap();
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("host", "127.0.0.1")
+                .header(header::AUTHORIZATION, format!("Bearer {TEST_TOKEN}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .body(Body::from(bytes))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let raw = to_bytes(response.into_body(), 131_072).await.unwrap();
+    (status, String::from_utf8_lossy(&raw).into_owned())
+}
+
+async fn get_json(app: &axum::Router, uri: &str, token: Option<&str>) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header("host", "127.0.0.1");
+    if let Some(bearer) = token {
+        builder = builder.header(header::AUTHORIZATION, format!("Bearer {bearer}"));
+    }
+    let response = app
+        .clone()
+        .oneshot(builder.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let raw = to_bytes(response.into_body(), 65_536).await.unwrap();
+    (status, serde_json::from_slice(&raw).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn python_disabled_budget_and_trace_cover_cascade_and_openai_routes() {
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let static_root = tempfile::tempdir().unwrap();
+    let upstream = MockChatUpstream::start(
+        "Cascade answer text long enough to clear the minimum cascade length threshold cleanly without escalation.",
+    )
+    .await;
+    let _env = EnvGuard::set(&[
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("AUTH_TOKEN", TEST_TOKEN.to_string()),
+        ("AUTH_DISABLED", String::new()),
+        ("AUTH_ALLOWED_HOSTS", String::new()),
+        ("HOST", String::new()),
+        ("DEEPSEEK_API_URL", upstream.url()),
+        ("DEEPSEEK_API_KEY", "sk-cascade-openai-test".to_string()),
+        ("SEMANTIC_CACHE_ENABLED", "0".to_string()),
+        ("TRACE_ENABLED", "1".to_string()),
+        ("MODEL_ROUTER_ENABLED", "1".to_string()),
+        ("MODEL_ROUTER_CASCADE_ENABLED", "1".to_string()),
+        ("MODEL_ROUTER_JUDGE_ENABLED", "0".to_string()),
+        ("SCHEDULER_ENABLED", "1".to_string()),
+        ("GATEWAY_REQUEST_QUEUE_ENABLED", "1".to_string()),
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled".to_string()),
+    ]);
+    let app = build_app(root.path(), static_root.path());
+
+    // 1. Non-stream cascade /api/chat
+    let (c1_status, c1_raw) = post_chat(
+        &app,
+        json!({
+            "messages": [{"role": "user", "content": "Cascade JSON"}],
+            "cascade": true,
+            "toolsEnabled": false,
+            "stream": false
+        }),
+    )
+    .await;
+    assert_eq!(c1_status, StatusCode::OK, "{c1_raw}");
+    let c1_json: Value = serde_json::from_str(&c1_raw).unwrap();
+    assert_eq!(c1_json["diagnostics"]["modelCascade"]["enabled"], true);
+    assert!(c1_json["diagnostics"]["costUsd"].is_f64(), "{c1_json}");
+    assert!(
+        c1_json["diagnostics"]["traceId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("trace_")),
+        "{c1_json}"
+    );
+
+    // 2. Streaming cascade /api/chat
+    let (c2_status, c2_raw) = post_chat(
+        &app,
+        json!({
+            "messages": [{"role": "user", "content": "Cascade NDJSON"}],
+            "cascade": true,
+            "toolsEnabled": false,
+            "stream": true
+        }),
+    )
+    .await;
+    assert_eq!(c2_status, StatusCode::OK, "{c2_raw}");
+    let c2_events: Vec<Value> = c2_raw
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let c2_done = c2_events.last().expect("done event");
+    assert_eq!(c2_done["type"], "done");
+    assert!(c2_done["diagnostics"]["costUsd"].is_f64(), "{c2_done}");
+    assert!(
+        c2_done["diagnostics"]["traceId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("trace_")),
+        "{c2_done}"
+    );
+
+    // 3. Non-stream /v1/chat/completions
+    let (o1_status, o1_raw) = post_json(
+        &app,
+        "/v1/chat/completions",
+        json!({
+            "model": "deepseek-v4-pro",
+            "messages": [{"role": "user", "content": "OpenAI JSON"}],
+            "stream": false
+        }),
+    )
+    .await;
+    assert_eq!(o1_status, StatusCode::OK, "{o1_raw}");
+
+    // 4. Streaming /v1/chat/completions
+    let (o2_status, o2_raw) = post_json(
+        &app,
+        "/v1/chat/completions",
+        json!({
+            "model": "deepseek-v4-pro",
+            "messages": [{"role": "user", "content": "OpenAI SSE"}],
+            "stream": true
+        }),
+    )
+    .await;
+    assert_eq!(o2_status, StatusCode::OK, "{o2_raw}");
+    assert!(o2_raw.contains("data: [DONE]"), "{o2_raw}");
+
+    let (b_status, b_json) = get_json(&app, "/api/budget", Some(TEST_TOKEN)).await;
+    assert_eq!(b_status, StatusCode::OK);
+    assert_eq!(b_json["budget"]["today"]["modelCalls"], 4);
+    assert_eq!(b_json["budget"]["today"]["totalTokens"], 60);
+
+    let trace_db = root.path().join(".traces").join("traces.sqlite3");
+    let conn = Connection::open(trace_db).unwrap();
+    let trace_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM trace_runs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(trace_count, 4);
+
+    let (rz_status, rz_json) = get_json(&app, "/readyz", None).await;
+    assert_eq!(rz_status, StatusCode::OK);
+    assert_eq!(rz_json["status"], "ready");
+    assert_eq!(rz_json["checks"]["tracing"], "ok");
+
+    let (gw_status, gw_json) = get_json(&app, "/api/gateway/status", Some(TEST_TOKEN)).await;
+    assert_eq!(gw_status, StatusCode::OK);
+    assert_eq!(gw_json["gateway"]["requestQueue"]["enabled"], true);
+    assert!(gw_json["gateway"]["requestQueue"].get("ported").is_none());
+    assert!(gw_json["gateway"]["scheduler"].get("ported").is_none());
+    assert!(
+        gw_json["gateway"]["scheduler"]["admitted"]
+            .as_i64()
+            .unwrap_or(0)
+            >= 4
+    );
+}
+
+#[tokio::test]
+async fn python_disabled_retry_queue_dlq_and_backpressure_work_end_to_end() {
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let static_root = tempfile::tempdir().unwrap();
+
+    // 1. Flaky 503 twice then 200 OK recovers transparently via RequestQueue.
+    let flaky = MockChatUpstream::start_with_behavior("Recovered after retries.", 2, 0).await;
+    let _env = EnvGuard::set(&[
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("AUTH_TOKEN", TEST_TOKEN.to_string()),
+        ("AUTH_DISABLED", String::new()),
+        ("AUTH_ALLOWED_HOSTS", String::new()),
+        ("HOST", String::new()),
+        ("DEEPSEEK_API_URL", flaky.url()),
+        ("DEEPSEEK_API_KEY", "sk-resiliency-test".to_string()),
+        ("SEMANTIC_CACHE_ENABLED", "0".to_string()),
+        ("TRACE_ENABLED", "0".to_string()),
+        ("SCHEDULER_ENABLED", "1".to_string()),
+        ("SCHEDULER_MAX_CONCURRENCY", "2".to_string()),
+        ("SCHEDULER_MAX_QUEUE_DEPTH", "4".to_string()),
+        ("GATEWAY_REQUEST_QUEUE_ENABLED", "1".to_string()),
+        ("GATEWAY_REQUEST_QUEUE_MAX_ATTEMPTS", "4".to_string()),
+        (
+            "GATEWAY_REQUEST_QUEUE_INITIAL_BACKOFF_SECONDS",
+            "0.01".to_string(),
+        ),
+        (
+            "GATEWAY_REQUEST_QUEUE_MAX_BACKOFF_SECONDS",
+            "0.05".to_string(),
+        ),
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled".to_string()),
+    ]);
+    let app = build_app(root.path(), static_root.path());
+    let (ok_status, ok_raw) = post_chat(
+        &app,
+        json!({
+            "messages": [{"role": "user", "content": "Retry me"}],
+            "toolsEnabled": false,
+            "stream": false
+        }),
+    )
+    .await;
+    assert_eq!(ok_status, StatusCode::OK, "{ok_raw}");
+    assert_eq!(flaky.requests.load(Ordering::SeqCst), 3);
+
+    let queue_db = root.path().join(".request-queue").join("queue.sqlite3");
+    let q_conn = Connection::open(&queue_db).unwrap();
+    let (q_status, q_attempts): (String, i64) = q_conn
+        .query_row(
+            "SELECT status, attempt_count FROM request_queue_items ORDER BY created_at DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(q_status, "succeeded");
+    assert_eq!(q_attempts, 3);
+
+    let (gw_status, gw_json) = get_json(&app, "/api/gateway/status", Some(TEST_TOKEN)).await;
+    assert_eq!(gw_status, StatusCode::OK);
+    assert_eq!(gw_json["gateway"]["requestQueue"]["counts"]["succeeded"], 1);
+    assert_eq!(gw_json["gateway"]["scheduler"]["admitted"], 1);
+
+    // 2. Always-503 exhausts attempts and lands in DLQ.
+    let dead = MockChatUpstream::start_with_behavior("unreachable", usize::MAX, 0).await;
+    let _dead_env = EnvGuard::set(&[
+        ("DEEPSEEK_API_URL", dead.url()),
+        ("GATEWAY_REQUEST_QUEUE_MAX_ATTEMPTS", "2".to_string()),
+        (
+            "GATEWAY_REQUEST_QUEUE_INITIAL_BACKOFF_SECONDS",
+            "0.005".to_string(),
+        ),
+    ]);
+    let (fail_status, _fail_raw) = post_chat(
+        &app,
+        json!({
+            "messages": [{"role": "user", "content": "Exhaust retries"}],
+            "toolsEnabled": false,
+            "stream": false
+        }),
+    )
+    .await;
+    assert_eq!(fail_status, StatusCode::BAD_GATEWAY);
+    let (sched_status, sched_json) = get_json(&app, "/api/scheduler", Some(TEST_TOKEN)).await;
+    assert_eq!(sched_status, StatusCode::OK);
+    assert_eq!(sched_json["scheduler"]["deadLetterQueue"]["count"], 1);
+    assert_eq!(sched_json["deadLetters"][0]["reason"], "HTTP 503");
+    assert_eq!(sched_json["deadLetters"][0]["attempts"], 2);
+
+    // 3. Backpressure sheds excess concurrent request with 503 rate_limited and DLQ entry.
+    let slow = MockChatUpstream::start_with_behavior("slow ok", 0, 200).await;
+    let _bp_env = EnvGuard::set(&[
+        ("DEEPSEEK_API_URL", slow.url()),
+        ("SCHEDULER_MAX_CONCURRENCY", "1".to_string()),
+        ("SCHEDULER_MAX_QUEUE_DEPTH", "1".to_string()),
+        ("GATEWAY_REQUEST_QUEUE_ENABLED", "0".to_string()),
+    ]);
+    let first_req = post_chat(
+        &app,
+        json!({
+            "messages": [{"role": "user", "content": "hold slot"}],
+            "toolsEnabled": false,
+            "stream": false
+        }),
+    );
+    let second_req = async {
+        slow.first_accepted.notified().await;
+        post_chat(
+            &app,
+            json!({
+                "messages": [{"role": "user", "content": "should shed"}],
+                "toolsEnabled": false,
+                "stream": false
+            }),
+        )
+        .await
+    };
+    let ((s1, r1), (s2, r2)) = tokio::join!(first_req, second_req);
+    assert_eq!(s1, StatusCode::OK, "{r1}");
+    assert_eq!(s2, StatusCode::SERVICE_UNAVAILABLE, "{r2}");
+    let shed_json: Value = serde_json::from_str(&r2).unwrap();
+    assert_eq!(shed_json["code"], "rate_limited");
+
+    let (final_status, final_sched) = get_json(&app, "/api/scheduler", Some(TEST_TOKEN)).await;
+    assert_eq!(final_status, StatusCode::OK);
+    assert!(final_sched["scheduler"]["shed"].as_i64().unwrap_or(0) >= 1);
+    assert_eq!(
+        final_sched["scheduler"]["deadLetterQueue"]["byReason"]["backpressure_shed"],
+        1
+    );
 }

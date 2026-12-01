@@ -1,7 +1,7 @@
 //! Complete draft/gate/judge/refine inference, replayed for NDJSON clients.
 //! Cloud stages use the same native assembly and tool/search runner as JSON chat.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::http::{StatusCode, header};
@@ -14,7 +14,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::chat_execution::UpstreamConfig;
-use crate::chat_ndjson::{SearchChatTurn, complete_nonstream, execution_app_error};
+use crate::chat_ndjson::{
+    SearchChatTurn, attach_answer_trace, complete_nonstream, ensure_answer_cost,
+    execution_app_error, record_chat_error_trace,
+};
 use crate::chat_tool_loop::ToolRoundExecutor;
 use crate::request_assembly::build_deepseek_request;
 
@@ -238,12 +241,28 @@ pub(crate) fn stream_response(
     config: UpstreamConfig,
     prefetch: bool,
     router: ModelRouterSettings,
+    started: Instant,
 ) -> Response {
+    let trace_root = turn.assembly.root().to_path_buf();
+    let trace_assembly = turn.assembly.clone();
+    let trace_payload = turn.payload.clone();
+    let trace_model = turn.validated.model.clone();
     let body = async_stream::stream! {
         // This future is owned by the response body. Disconnecting drops it before
         // a later judge/refine stage can be dispatched.
         match complete(turn, &executor, query, config, prefetch, &router).await {
-            Ok(answer) => {
+            Ok(mut answer) => {
+                ensure_answer_cost(&trace_assembly, &trace_payload, &trace_model, &mut answer)
+                    .await;
+                attach_answer_trace(
+                    &trace_root,
+                    &trace_payload,
+                    &trace_model,
+                    true,
+                    started,
+                    &mut answer,
+                )
+                .await;
                 for key in ["reasoning", "content"] {
                     let text = answer.get(key).and_then(Value::as_str).unwrap_or_default();
                     if !text.is_empty() {
@@ -262,8 +281,19 @@ pub(crate) fn stream_response(
                 bytes.push(b'\n');
                 yield Ok(Bytes::from(bytes));
             }
-            Err(error) => yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error {
-                error:error.message, code:error.code.into() }))),
+            Err(error) => {
+                record_chat_error_trace(
+                    trace_root,
+                    &trace_payload,
+                    &trace_model,
+                    true,
+                    started,
+                    &error.message,
+                )
+                .await;
+                yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error {
+                    error:error.message, code:error.code.into() })));
+            }
         }
     };
     (

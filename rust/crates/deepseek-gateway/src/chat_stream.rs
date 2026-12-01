@@ -479,6 +479,14 @@ fn push_json_field(out: &mut String, key: &str, value: &Value, first: bool) {
 /// it consumes. For the same reason the per-round `usage` merge has no wire
 /// effect here: the facade's frames carry no usage field. Both are still decoded
 /// (see [`decode_event`]) so the loop is not reading a shape it cannot see.
+#[derive(Clone)]
+pub(crate) struct OpenAiStreamTelemetry {
+    pub(crate) root: std::path::PathBuf,
+    pub(crate) assembly: crate::assembly_env::NativeAssembly,
+    pub(crate) payload: Value,
+    pub(crate) started: std::time::Instant,
+}
+
 pub fn streaming_response(
     config: crate::chat_execution::UpstreamConfig,
     prepared: Value,
@@ -487,6 +495,19 @@ pub fn streaming_response(
     model: &str,
     created: i64,
 ) -> Response {
+    streaming_response_with_telemetry(config, prepared, executor, upstream, model, created, None)
+}
+
+pub(crate) fn streaming_response_with_telemetry(
+    config: crate::chat_execution::UpstreamConfig,
+    prepared: Value,
+    executor: crate::chat_tool_loop::ToolRoundExecutor,
+    upstream: reqwest::Response,
+    model: &str,
+    created: i64,
+    telemetry: Option<OpenAiStreamTelemetry>,
+) -> Response {
+    let telemetry_model = model.to_string();
     let encoder =
         StreamChunkEncoder::new(format!("chatcmpl-{created}"), created, model.to_string());
     let body_stream = async_stream::stream! {
@@ -498,6 +519,10 @@ pub fn streaming_response(
         // Set when the error frame has gone out: the oracle `return`s from there,
         // so neither the stop frame nor a further round follows.
         let mut terminated = false;
+        let mut terminal_error = String::new();
+        let mut usage_totals = json!({});
+        let mut tool_call_count = 0usize;
+        let mut streamed_content = String::new();
 
         for tool_round in 0..(crate::tool_rounds::MAX_TOOL_ROUNDS + 2) {
             let mut accumulator = ToolCallAccumulator::new();
@@ -514,8 +539,9 @@ pub fn streaming_response(
                     Err(_) => {
                         // A transport failure after the headers is not an upstream
                         // status; report it in-band and stop, as the oracle does.
+                        terminal_error = "Upstream stream error".to_string();
                         yield Ok(Bytes::from(StreamChunkEncoder::error_frame(
-                            "Upstream stream error",
+                            &terminal_error,
                         )));
                         terminated = true;
                         break;
@@ -533,18 +559,25 @@ pub fn streaming_response(
                         match delta {
                             UpstreamDelta::Content(text) => {
                                 round_content.push_str(&text);
+                                streamed_content.push_str(&text);
                                 yield Ok(Bytes::from(encoder.content_frame(&text)));
                             }
                             // Accumulated for the exchange the next round needs,
                             // never streamed — the facade has no reasoning channel.
                             UpstreamDelta::Reasoning(text) => round_reasoning.push_str(&text),
                             UpstreamDelta::ToolCalls(fragments) => accumulator.merge(&fragments),
-                            // Decoded so the loop sees every field the oracle sees;
-                            // the facade's frames carry neither of them.
-                            UpstreamDelta::Usage(_) | UpstreamDelta::FinishReason(_) => {}
-                            UpstreamDelta::ResponseId(_) | UpstreamDelta::Model(_) => {}
+                            UpstreamDelta::Usage(usage) => {
+                                usage_totals = crate::chat_execution::merge_usage_totals(
+                                    &usage_totals,
+                                    &usage,
+                                );
+                            }
+                            UpstreamDelta::FinishReason(_)
+                            | UpstreamDelta::ResponseId(_)
+                            | UpstreamDelta::Model(_) => {}
                             UpstreamDelta::Done => round_over = true,
                             UpstreamDelta::Error { message } => {
+                                terminal_error = message.clone();
                                 yield Ok(Bytes::from(StreamChunkEncoder::error_frame(&message)));
                                 terminated = true;
                             }
@@ -571,6 +604,7 @@ pub fn streaming_response(
                     body = crate::tool_rounds::force_final_answer_without_tools(&body);
                 }
                 RoundDecision::Continue => {
+                    tool_call_count += calls.len();
                     let results = executor.run_round(calls.clone()).await;
                     body = crate::tool_rounds::append_tool_exchange(
                         &body,
@@ -587,12 +621,72 @@ pub fn streaming_response(
             match crate::chat_execution::open_chat_stream(&config, &body).await {
                 Ok(next) => current = next,
                 Err(_) => {
+                    terminal_error = "Upstream stream error".to_string();
                     yield Ok(Bytes::from(StreamChunkEncoder::error_frame(
-                        "Upstream stream error",
+                        &terminal_error,
                     )));
                     terminated = true;
                     break;
                 }
+            }
+        }
+
+        if let Some(tel) = telemetry {
+            if crate::python_is_de_authorised() {
+                let duration_ms =
+                    i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
+                let tool_calls_i64 = tool_call_count as i64;
+                let err_msg = if terminated {
+                    if terminal_error.is_empty() {
+                        "Upstream stream error".to_string()
+                    } else {
+                        terminal_error
+                    }
+                } else {
+                    String::new()
+                };
+                let _ = tokio::task::spawn_blocking(move || {
+                    if err_msg.is_empty() {
+                        crate::chat_ndjson::record_turn_spend(
+                            &tel.assembly,
+                            &tel.payload,
+                            &telemetry_model,
+                            &usage_totals,
+                            tool_calls_i64,
+                            0,
+                        );
+                    }
+                    let status = if err_msg.is_empty() {
+                        "completed"
+                    } else {
+                        "error"
+                    };
+                    let output = if err_msg.is_empty() {
+                        json!({
+                            "model": &telemetry_model,
+                            "content": &streamed_content,
+                            "usage": &usage_totals,
+                        })
+                    } else {
+                        Value::Null
+                    };
+                    crate::trace_writer::record_complete_trace(
+                        &tel.root,
+                        crate::trace_writer::TraceRecordInput {
+                            kind: "chat",
+                            title: &format!("chat:{telemetry_model}"),
+                            status,
+                            duration_ms,
+                            metadata: &json!({"model": &telemetry_model, "stream": true}),
+                            span_name: "chat.completions",
+                            span_kind: "deepseek_api",
+                            input: &json!({"model": &telemetry_model}),
+                            output: &output,
+                            error: &err_msg,
+                        },
+                    );
+                })
+                .await;
             }
         }
 

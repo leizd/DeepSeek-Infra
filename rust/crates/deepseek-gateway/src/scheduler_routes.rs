@@ -51,7 +51,11 @@ async fn scheduler_response(method: Method, limit: Option<String>) -> Response {
 fn build_body(limit: Option<String>) -> Value {
     let settings = load_settings();
     let database = scheduler_db();
-    let mut scheduler = snapshot(&settings);
+    let mut scheduler = if crate::python_is_de_authorised() {
+        crate::gateway_resiliency::live_scheduler_snapshot(&settings)
+    } else {
+        snapshot(&settings)
+    };
     if let Value::Object(fields) = &mut scheduler {
         fields.insert(
             "deadLetterQueue".to_string(),
@@ -65,16 +69,20 @@ fn build_body(limit: Option<String>) -> Value {
     })
 }
 
-struct Settings {
-    enabled: bool,
-    max_concurrency: i64,
-    max_queue_depth: i64,
-    rate: f64,
-    burst_capacity: i64,
-    dlq_enabled: bool,
+pub(crate) fn current_dlq_status_for(root: &Path, settings: &Settings) -> Value {
+    dlq_status(settings, &root.join(".scheduler").join("scheduler.sqlite3"))
 }
 
-fn load_settings() -> Settings {
+pub(crate) struct Settings {
+    pub(crate) enabled: bool,
+    pub(crate) max_concurrency: i64,
+    pub(crate) max_queue_depth: i64,
+    pub(crate) rate: f64,
+    pub(crate) burst_capacity: i64,
+    pub(crate) dlq_enabled: bool,
+}
+
+pub(crate) fn load_settings() -> Settings {
     let max_concurrency = env_int_clamped("SCHEDULER_MAX_CONCURRENCY", 16, 1, 1024);
     let max_queue_depth = env_int_clamped("SCHEDULER_MAX_QUEUE_DEPTH", 256, 1, 100_000);
     let rate = env_float_clamped("SCHEDULER_RATE_PER_SECOND", 0.0, 0.0, 100_000.0).max(0.0);
@@ -306,7 +314,7 @@ fn scheduler_db() -> PathBuf {
 }
 
 /// `Path(DEEPSEEK_INFRA_ROOT or DEEPSEEK_MOBILE_ROOT).expanduser().resolve()`.
-fn runtime_root() -> PathBuf {
+pub(crate) fn runtime_root() -> PathBuf {
     let infra = std::env::var("DEEPSEEK_INFRA_ROOT").unwrap_or_default();
     let mobile = std::env::var("DEEPSEEK_MOBILE_ROOT").unwrap_or_default();
     let selected = if !infra.trim().is_empty() {
@@ -533,7 +541,7 @@ fn python_float(raw: &str) -> Option<f64> {
 }
 
 /// Python 3 `round(value, digits)` for a non-negative capacity. Half-even.
-fn python_round_ndigits(value: f64, digits: i32) -> f64 {
+pub(crate) fn python_round_ndigits(value: f64, digits: i32) -> f64 {
     let factor = 10_f64.powi(digits);
     let scaled = value * factor;
     let floor = scaled.floor();
