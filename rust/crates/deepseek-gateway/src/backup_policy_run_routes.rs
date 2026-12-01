@@ -21,7 +21,6 @@ use axum::extract::Path as AxumPath;
 use axum::http::{HeaderMap, Method};
 use axum::response::Response;
 use axum::routing::any;
-use deepseek_core::version_info;
 use deepseek_policy::app_error::{AppError, codes};
 use deepseek_policy::backup_mirror::{fsync_dir, sha256_file};
 use deepseek_policy::backup_projection::{FileRecord, sha256_bytes, snapshot_root};
@@ -861,7 +860,7 @@ fn build_object_set_once(
         "snapshotKind": "full",
         "storageProtocol": OBJECT_SET_V1,
         "source": {
-            "version": version_info().version,
+            "version": crate::gateway_version(),
             "revision": build_revision(),
         },
         "snapshot": {

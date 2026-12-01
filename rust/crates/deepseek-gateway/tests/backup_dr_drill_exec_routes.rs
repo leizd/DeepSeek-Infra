@@ -8,8 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use deepseek_core::version_info;
-use deepseek_gateway::create_production_app;
+use deepseek_gateway::{create_production_app, gateway_version};
 use deepseek_policy::backup_mirror::sha256_file;
 use deepseek_policy::backup_projection::{FileRecord, snapshot_root};
 use deepseek_policy::backup_unlock::{
@@ -188,7 +187,7 @@ fn seed_drill_backup(backups_root: &Path, work: &Path) -> (String, String) {
         "backupId": backup_id,
         "snapshotKind": "full",
         "storageProtocol": "object-set-v1",
-        "source": {"version": version_info().version, "revision": "rev-drill"},
+        "source": {"version": gateway_version(), "revision": "rev-drill"},
         "snapshot": {"rootDigest": snapshot_root(&rec)},
         "contributors": [{"id": "projects", "schemaVersion": 1}],
         "files": [{"contributorId": "projects", "path": rel, "size": body.len(), "sha256": sha256_hex(body)}],

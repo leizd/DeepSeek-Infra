@@ -20,7 +20,6 @@ use axum::extract::{DefaultBodyLimit, Path as AxumPath};
 use axum::http::{HeaderMap, Method};
 use axum::response::Response;
 use axum::routing::any;
-use deepseek_core::version_info;
 use deepseek_policy::app_error::{AppError, codes};
 use deepseek_policy::backup_mirror::{fsync_dir, sha256_file};
 use deepseek_policy::backup_unlock::{
@@ -915,7 +914,7 @@ fn build_archive(
     });
 
     let created_iso = now_utc_iso();
-    let app_version = version_info().version.to_string();
+    let app_version = crate::gateway_version().to_string();
     let mut manifest_obj = Map::new();
     manifest_obj.insert(
         "schemaVersion".into(),
@@ -1290,7 +1289,7 @@ fn inspect_contributors(
         .and_then(|s| s.get("version"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    let target_version = version_info().version;
+    let target_version = crate::gateway_version();
     let mut compatible = version_compatible(source_version, target_version);
 
     let contributors = manifest
@@ -1430,7 +1429,7 @@ pub(crate) fn inspect_verified_tree(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let target_version = version_info().version;
+    let target_version = crate::gateway_version();
     let inspected = inspect_contributors(root, &manifest, extracted, None, None)?;
 
     let estimated_bytes: u64 = manifest
@@ -1565,7 +1564,7 @@ pub(crate) fn inspect_projected_restore_tree(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let target_version = version_info().version;
+    let target_version = crate::gateway_version();
     let inspected = inspect_contributors(
         root,
         &manifest,
