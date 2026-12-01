@@ -178,3 +178,77 @@ def test_process_report_survives_successful_exit_but_not_failure_or_invalid_rece
         error = ValueError if expected in {"invalid", "oversized"} else RuntimeError
         with pytest.raises(error):
             RUNNER.wait_json(path, process, timeout=1)
+
+
+def _seed_task_custody_db(artifacts: list[bytes]):
+    import hashlib
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE artifacts(sha256 TEXT PRIMARY KEY, length INTEGER NOT NULL, bytes BLOB NOT NULL)")
+    for raw in artifacts:
+        conn.execute("INSERT INTO artifacts(sha256,length,bytes) VALUES (?,?,?)", (hashlib.sha256(raw).hexdigest(), len(raw), raw))
+    return conn
+
+
+def test_task_tools_custody_accepts_projected_tool_result_and_three_artifacts():
+    import hashlib
+    import json
+
+    request_bytes = b'{"request":true}'
+    tool_result = {"type": "agent_tool_result", "phase": "coder", "toolCallId": "task-call-1", "output": {"ok": False, "tool": "read_file", "code": "internal"}}
+    tool_result_bytes = json.dumps(tool_result, separators=(",", ":")).encode()
+    public_event = {"type": "agent_tool_request", "phase": "coder", "toolCount": 1}
+    public_with_results = dict(public_event, toolResults=[tool_result])
+    public_bytes = json.dumps(public_with_results, separators=(",", ":")).encode()
+    response_bytes = b'{"choices":[]}'
+    envelope_bytes = json.dumps({
+        "runId": "run-1",
+        "publicEvent": public_event,
+        "providerResponseSha256": hashlib.sha256(response_bytes).hexdigest(),
+        "toolContinuation": {"assistant": {"reasoning_content": "private-task-reasoning"}, "toolCalls": [{"id": "task-call-1"}]},  # pragma: allowlist secret
+    }, separators=(",", ":")).encode()
+    outcome_sha = hashlib.sha256(envelope_bytes).hexdigest()
+    result = {"runId": "run-1", "actionId": "act-1", "executionEpoch": 2, "operationId": "op-1", "outcomeSha256": outcome_sha,
+              "publicEvent": {"sha256": hashlib.sha256(public_bytes).hexdigest(), "length": len(public_bytes)}}
+
+    RUNNER.validate_tool_followup_request(
+        {"actionId": "act-1", "executionEpoch": "2", "operationId": "op-1", "model": "deepseek-v4-pro", "toolsPresent": True, "selectedTaskInPrompt": True},
+        result,
+    )
+    with _seed_task_custody_db([request_bytes, public_bytes, tool_result_bytes]) as db:
+        envelope, checked_bytes = RUNNER.validate_task_public_custody(
+            db, scenario="task-tools", result=result, output_bytes=envelope_bytes, output_digest=outcome_sha, response_bytes=response_bytes,
+        )
+    assert envelope["publicEvent"] == public_event
+    assert checked_bytes == public_bytes
+
+
+def test_task_tools_custody_rejects_missing_projected_artifact_or_mismatched_base_event():
+    import hashlib
+    import json
+
+    request_bytes = b'{"request":true}'
+    tool_result = {"type": "agent_tool_result", "phase": "coder", "toolCallId": "task-call-1", "output": {"ok": False}}
+    public_event = {"type": "agent_tool_request", "phase": "coder", "toolCount": 1}
+    public_bytes = json.dumps(dict(public_event, toolResults=[tool_result]), separators=(",", ":")).encode()
+    response_bytes = b'{"choices":[]}'
+    envelope_bytes = json.dumps({
+        "runId": "run-1",
+        "publicEvent": public_event,
+        "providerResponseSha256": hashlib.sha256(response_bytes).hexdigest(),
+    }, separators=(",", ":")).encode()
+    outcome_sha = hashlib.sha256(envelope_bytes).hexdigest()
+    result = {"runId": "run-1", "outcomeSha256": outcome_sha, "publicEvent": {"sha256": hashlib.sha256(public_bytes).hexdigest(), "length": len(public_bytes)}}
+
+    with _seed_task_custody_db([request_bytes, public_bytes]) as db:
+        with pytest.raises(ValueError, match="Task result lacks immutable Rust custody"):
+            RUNNER.validate_task_public_custody(
+                db, scenario="task-tools", result=result, output_bytes=envelope_bytes, output_digest=outcome_sha, response_bytes=response_bytes,
+            )
+
+    with _seed_task_custody_db([request_bytes, public_bytes, b'{"other":true}']) as db:
+        with pytest.raises(ValueError, match="artifact catalog custody"):
+            RUNNER.validate_task_public_custody(
+                db, scenario="task-tools", result=result, output_bytes=envelope_bytes, output_digest=outcome_sha, response_bytes=response_bytes,
+            )

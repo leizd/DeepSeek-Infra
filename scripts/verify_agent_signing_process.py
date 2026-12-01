@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
@@ -246,6 +247,62 @@ def validate_dependent_task_request(exchange: dict[str, object], result: dict[st
         raise ValueError("Dependent HTTP exchange lacks verified scope, role policy or Rust-owned predecessor output")
 
 
+def validate_tool_followup_request(exchange: dict[str, Any], result: dict[str, Any]) -> None:
+    if exchange.get("actionId") != result["actionId"] or exchange.get("executionEpoch") != str(result["executionEpoch"]) or \
+            exchange.get("operationId") != result["operationId"] or exchange.get("model") != "deepseek-v4-pro" or \
+            exchange.get("toolsPresent") is not True or exchange.get("selectedTaskInPrompt") is not True:
+        raise ValueError("Retained tool follow-up HTTP exchange lost admitted task identity or policy")
+
+
+def validate_task_public_custody(
+    db: sqlite3.Connection,
+    *,
+    scenario: str,
+    result: dict[str, Any],
+    output_bytes: bytes,
+    output_digest: str,
+    response_bytes: bytes,
+) -> tuple[dict[str, Any], bytes]:
+    envelope = json.loads(output_bytes)
+    event_ref = result["publicEvent"]
+    if not isinstance(event_ref, dict):
+        raise ValueError("Task result lacks immutable Rust custody and exact provider response binding")
+    body = db.execute("SELECT length,bytes FROM artifacts WHERE sha256=?", (event_ref["sha256"],)).fetchone()
+    if not body or body[0] != event_ref["length"] or hashlib.sha256(body[1]).hexdigest() != event_ref["sha256"]:
+        raise ValueError("Task result lacks immutable Rust custody and exact provider response binding")
+    public_body = json.loads(body[1])
+    if not isinstance(public_body, dict):
+        raise ValueError("Task result lacks immutable Rust custody and exact provider response binding")
+    expected_public = {key: value for key, value in public_body.items() if key != "toolResults"} if scenario == "task-tools" else public_body
+    expected_artifacts = 5 if scenario == "synthesis-success" else 3
+    artifact_count = db.execute("SELECT count(*) FROM artifacts").fetchone()[0]
+    if expected_public != envelope["publicEvent"] or envelope["runId"] != result["runId"] or \
+            hashlib.sha256(output_bytes).hexdigest() != result["outcomeSha256"] or output_digest != result["outcomeSha256"] or \
+            envelope["providerResponseSha256"] != hashlib.sha256(response_bytes).hexdigest() or artifact_count != expected_artifacts:
+        raise ValueError("Task result lacks immutable Rust custody and exact provider response binding")
+    if scenario == "task-tools":
+        tool_results = public_body.get("toolResults")
+        if not isinstance(tool_results, list) or len(tool_results) != 1 or not isinstance(tool_results[0], dict):
+            raise ValueError("Tool request public event lacks retained driver tool result")
+        tool_result = tool_results[0]
+        if tool_result.get("type") != "agent_tool_result" or tool_result.get("phase") != "coder" or \
+                tool_result.get("toolCallId") != "task-call-1" or not isinstance(tool_result.get("output"), dict):
+            raise ValueError("Tool request public event altered retained driver tool result")
+        projected = False
+        for (raw_item,) in db.execute("SELECT bytes FROM artifacts WHERE sha256 != ?", (event_ref["sha256"],)):
+            if b"private-task-reasoning" in raw_item or b"private-fixture-path" in raw_item:
+                continue
+            try:
+                if json.loads(raw_item) == tool_result:
+                    projected = True
+                    break
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                continue
+        if not projected:
+            raise ValueError("Retained driver tool result lacks immutable artifact catalog custody")
+    return envelope, body[1]
+
+
 def validate_agent_grant_refresh(result: dict[str, object]) -> None:
     from datetime import datetime
 
@@ -410,7 +467,7 @@ def planner_process_cases(binary: Path, go_environment: dict[str, str], worker: 
                 DEEPSEEK_WORKER_AUTHORITY_FENCING_TOKEN=str(ready["fencingToken"]), GO_CONTROL_ADDR=ready["origin"],
                 DEEPSEEK_INTERNAL_BEARER=ready["internalBearer"], DEEPSEEK_AGENT_ARTIFACT_DIR=artifact_root.as_posix(),
                 DEEPSEEK_INFRA_ROOT=case.as_posix(), DEEPSEEK_AGENT_DATA_MODE="python_disabled",
-                DEEPSEEK_API_URL=f"http://127.0.0.1:{server.server_port}/chat", DEEPSEEK_API_KEY="isolated-fixture-credential")
+                DEEPSEEK_API_URL=f"http://127.0.0.1:{server.server_port}/chat", DEEPSEEK_API_KEY="isolated-fixture-credential")  # pragma: allowlist secret
             live, target = start_worker(worker, rust_environment, ca_file, output / f"{scenario}-rust.log")
             workers.append(live)
             public_ready = {"Target": target, "TrustRootFile": ca_file.as_posix(), "PublicKey": binding["signerPublicKey"], "ExpiresAt": expiry}
@@ -439,6 +496,8 @@ def planner_process_cases(binary: Path, go_environment: dict[str, str], worker: 
             if scenario in {"task-success", "synthesis-success"}:
                 dependent = received[1]
                 validate_dependent_task_request(dependent, result)
+            elif scenario == "task-tools":
+                validate_tool_followup_request(received[1], result)
             if scenario == "synthesis-success":
                 validate_synthesis_request(received[2], result)
             stop_child(restarted)
@@ -484,16 +543,16 @@ def planner_process_cases(binary: Path, go_environment: dict[str, str], worker: 
                             raise ValueError("Go normalized plan/status diverges from the Rust public body")
                 elif family in {"task", "synthesis"} and scenario != "task-unknown":
                     output_bytes = rows[0][2]
-                    envelope = json.loads(output_bytes)
-                    event_ref = result["publicEvent"]
-                    body = db.execute("SELECT length,bytes FROM artifacts WHERE sha256=?", (event_ref["sha256"],)).fetchone()
-                    if not body or body[0] != event_ref["length"] or hashlib.sha256(body[1]).hexdigest() != event_ref["sha256"] or \
-                            json.loads(body[1]) != envelope["publicEvent"] or envelope["runId"] != result["runId"] or \
-                            hashlib.sha256(output_bytes).hexdigest() != result["outcomeSha256"] or rows[0][3] != result["outcomeSha256"] or \
-                            envelope["providerResponseSha256"] != hashlib.sha256(response_bytes).hexdigest() or db.execute("SELECT count(*) FROM artifacts").fetchone()[0] != (5 if scenario == "synthesis-success" else (3 if scenario == "task-success" else 2)):
-                        raise ValueError("Task result lacks immutable Rust custody and exact provider response binding")
+                    envelope, public_body_bytes = validate_task_public_custody(
+                        db,
+                        scenario=scenario,
+                        result=result,
+                        output_bytes=output_bytes,
+                        output_digest=rows[0][3],
+                        response_bytes=response_bytes,
+                    )
                     event = envelope["publicEvent"]
-                    if event["phase"] != "coder" or b"private-task-reasoning" in body[1] or b"private-fixture-path" in body[1]:
+                    if event["phase"] != "coder" or b"private-task-reasoning" in public_body_bytes or b"private-fixture-path" in public_body_bytes:
                         raise ValueError("Task public projection contains private provider data")
                     if scenario in {"task-success", "synthesis-success"} and (event["type"] != "agent_output" or event["output"]["id"] != "coder" or event["output"]["task"] != "write"):
                         raise ValueError("Task output changed the Go-selected role or task")
