@@ -365,7 +365,8 @@ async fn external_mcp_tools_execute_via_hub_and_chat_with_policy_sanitization_an
         ("MCP_CLIENT_ENABLED", "true".to_string()),
         (
             "MCP_CLIENT_SERVERS",
-            format!("ext=http://127.0.0.1:{}/mcp", addr.port()),
+            json!([{"name": "ext", "url": format!("http://127.0.0.1:{}/mcp", addr.port())}])
+                .to_string(),
         ),
         ("MCP_CLIENT_TIMEOUT_SECONDS", "5".to_string()),
         ("TOOL_POLICY_ENABLED", "true".to_string()),

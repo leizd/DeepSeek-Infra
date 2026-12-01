@@ -10,7 +10,7 @@ use deepseek_policy::generated_files::{self, GENERATED_EXTENSIONS};
 use deepseek_policy::python_json::dumps_compact;
 use deepseek_policy::tool_batch::stable_tool_output_for_model;
 use deepseek_policy::tool_catalog::mcp_tools;
-use deepseek_policy::tool_policy::{ToolPolicy, ToolPolicyConfig};
+use deepseek_policy::tool_policy::{ToolPolicy, ToolPolicyConfig, ToolPolicySettings};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 const PARSE_ERROR: i64 = -32700;
@@ -139,10 +139,16 @@ fn parse_tools_call_params(
 }
 
 fn build_hub_policy(meta: Option<&Value>) -> ToolPolicy {
+    let settings = ToolPolicySettings::from_env();
     let config = ToolPolicyConfig {
         capability: hub_capability(),
         scope: "mcp".to_string(),
         approvals: approvals_from_meta(meta),
+        enabled: settings.enabled,
+        enforce_schema: settings.enforce_schema,
+        require_confirm: settings.require_confirm,
+        sanitize: settings.sanitize_results,
+        audit: settings.audit_enabled,
         ..ToolPolicyConfig::default()
     };
     ToolPolicy::new(config)
