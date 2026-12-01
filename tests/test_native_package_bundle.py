@@ -138,6 +138,22 @@ class VerifyNativePackageBundleTests(unittest.TestCase):
             self.assertEqual(env["DEEPSEEK_RUNTIME_MODE"], "python_disabled")
             self.assertNotEqual(Path(str(seen["cwd"])), repo_root)
 
+            import signal
+            import subprocess
+            from typing import cast
+
+            seen.clear()
+            with (
+                mock.patch.object(verify_native_package_bundle.os, "name", "posix"),
+                mock.patch.object(
+                    verify_native_package_bundle.subprocess,
+                    "run",
+                    side_effect=AssertionError("taskkill must not be called on non-Windows hosts"),
+                ),
+            ):
+                verify_native_package_bundle._stop_process_tree(cast("subprocess.Popen[str]", _FakeProc()), windows=True)
+            self.assertEqual(seen.get("signal"), signal.SIGINT)
+
     def test_posix_archive_requires_execute_permissions_on_bin_entries(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             archive_path = Path(temp_dir) / "posix.zip"

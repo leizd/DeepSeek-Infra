@@ -121,7 +121,7 @@ def _http_request(url: str, *, method: str = "GET", headers: dict[str, str] | No
 def _stop_process_tree(process: subprocess.Popen[str], *, windows: bool) -> None:
     if process.poll() is not None:
         return
-    if windows:
+    if windows and os.name == "nt":
         ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
         if ctrl_break is not None:
             try:
@@ -176,7 +176,7 @@ def _boot_and_probe_unpacked_bundle(
     stray_bin_data = unpacked_dir / "bin" / "data"
     clean_cwd.mkdir(parents=True, exist_ok=True)
     log_path = clean_cwd / "launcher.log"
-    creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows else 0
+    creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows and os.name == "nt" else 0
 
     with log_path.open("w+", encoding="utf-8", errors="replace") as log_file:
         process = subprocess.Popen(

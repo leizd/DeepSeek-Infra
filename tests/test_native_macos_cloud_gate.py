@@ -18,19 +18,32 @@ def workflow() -> dict[Any, Any]:
 def test_optional_macos_probe_preserves_the_complete_original_windows_job() -> None:
     value = workflow()
     windows_job = value["jobs"]["windows-app"]
-    added = [step for step in windows_job["steps"]
-             if step.get("name") == "Verify streamed media images records compact results and digest corpus on Windows"]
-    assert len(added) == 1
-    # Bind the approved additional gate separately; preserve the original job's frozen hash.
-    extra = json.dumps(added[0], sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(extra).hexdigest() == "4a949dbf57f9f0eec197b2d7a4b0a570642d37009e3fe9853f1281fd7c3596f9"  # pragma: allowlist secret
-    prebuild = [step for step in windows_job["steps"]
-                if step.get("name") == "Build Windows media test binaries for all retained caller graphs"]
-    assert len(prebuild) == 1
-    prepared = json.dumps(prebuild[0], sort_keys=True, separators=(",", ":")).encode()
-    assert hashlib.sha256(prepared).hexdigest() == "0add0a41658794f014e157e6e9811c579dc1245f839e80a8f40944b7c7cdc08c"  # pragma: allowlist secret
-    original_job = dict(windows_job, steps=[step for step in windows_job["steps"]
-                                          if step is not added[0] and step is not prebuild[0]])
+    # Bind the approved additional gates separately; preserve the original job's frozen hash.
+    pinned_extra = {
+        "Verify streamed media images records compact results and digest corpus on Windows": (
+            "4a949dbf57f9f0eec197b2d7a4b0a570642d37009e3fe9853f1281fd7c3596f9"  # pragma: allowlist secret
+        ),
+        "Build Windows media test binaries for all retained caller graphs": (
+            "0add0a41658794f014e157e6e9811c579dc1245f839e80a8f40944b7c7cdc08c"  # pragma: allowlist secret
+        ),
+        "Build and verify zero-Python Windows native release bundle": (
+            "d965e1b32a99152f4cfb99fb0face3110dffebe714c60724959f514ecf76acdf"  # pragma: allowlist secret
+        ),
+        "Measure full-stack native zero invariants on Windows": (
+            "751641edde67cd724682b7b3bc135ab0312e53ca2a021c87f91d46bba4cd920c"  # pragma: allowlist secret
+        ),
+    }
+    matched_extra = []
+    for step_name, expected_hash in pinned_extra.items():
+        matches = [step for step in windows_job["steps"] if step.get("name") == step_name]
+        assert len(matches) == 1
+        encoded = json.dumps(matches[0], sort_keys=True, separators=(",", ":")).encode()
+        assert hashlib.sha256(encoded).hexdigest() == expected_hash
+        matched_extra.append(matches[0])
+    original_job = dict(
+        windows_job,
+        steps=[step for step in windows_job["steps"] if all(step is not item for item in matched_extra)],
+    )
     original = json.dumps(original_job, sort_keys=True, separators=(",", ":")).encode()
     # Public SHA256 of the original workflow structure, not a credential.
     assert hashlib.sha256(original).hexdigest() == "8108d2be47dea2b3ee06cd760950a5d338fecea0f2e68a881106f7870f4ac537"  # pragma: allowlist secret

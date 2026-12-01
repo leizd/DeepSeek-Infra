@@ -344,7 +344,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path $bin | Out-Null
           Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/deepseek-worker.exe') -Destination $bin
           Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/deepseek-gateway.exe') -Destination $bin
-          Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/deepseek-federation-node.exe') -Destination $bin
           Push-Location go
           try {
             foreach ($name in @('deepseekd', 'deepseek-launch', 'deepseek-desktop')) {
@@ -358,7 +357,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows app platform gate failed' }
       - name: Build and verify zero-Python Windows native release bundle
         run: |
-          python scripts/verify_native_package_bundle.py --binaries-dir (Join-Path $env:RUNNER_TEMP 'deepseek-windows-bin') --windows --out artifacts/windows-native-cloud/native-package-bundle.json
+          $bin = Join-Path $env:RUNNER_TEMP 'deepseek-windows-bin'
+          Copy-Item -LiteralPath (Join-Path $env:CARGO_TARGET_DIR 'debug/deepseek-federation-node.exe') -Destination $bin
+          python scripts/verify_native_package_bundle.py --binaries-dir $bin --windows --out artifacts/windows-native-cloud/native-package-bundle.json
           if ($LASTEXITCODE -ne 0) { throw 'Windows native package bundle gate failed' }
       - name: Measure full-stack native zero invariants on Windows
         run: |

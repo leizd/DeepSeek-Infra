@@ -396,7 +396,7 @@ def _http_full_stack(
 def _stop_launcher_tree(process: subprocess.Popen[str], *, windows: bool) -> None:
     if process.poll() is not None:
         return
-    if windows:
+    if windows and os.name == "nt":
         ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
         if ctrl_break is not None:
             try:
@@ -475,11 +475,14 @@ def _inspect_control_store(control_db: pathlib.Path) -> dict[str, Any]:
     fencing_token = int(writer_row[1])
     if fencing_token <= 0:
         raise MeasurementError(f"expected positive fencing_token, got {fencing_token}")
+    origin_raw, origin_state_raw, publication_raw = origin_row
+    origin_value = origin_raw.hex() if isinstance(origin_raw, (bytes, bytearray)) else str(origin_raw)
+    publication_value = "" if publication_raw is None else (publication_raw.hex() if isinstance(publication_raw, (bytes, bytearray)) else str(publication_raw))
     return {
         "databaseFile": control_db.name,
-        "origin": str(origin_row[0]),
-        "originState": str(origin_row[1]),
-        "publication": str(origin_row[2]),
+        "origin": origin_value,
+        "originState": str(origin_state_raw),
+        "publication": publication_value,
         "writerOwner": str(writer_row[0]),
         "fencingToken": fencing_token,
         "cutoverDomainCount": len(cutover_rows),
@@ -513,14 +516,15 @@ def measure_full_stack(
     python_seen: list[str] = []
     succeeded = {
         "static_ui": 0,
-        "go_config": 0,
+        "gateway_config": 0,
+        "go_control_status": 0,
         "cutover_status": 0,
         "gateway_skills": 0,
         "refused_mutation": 0,
         "python_denials_verified": 0,
     }
     samples = 0
-    config_payload: dict[str, Any] = {}
+    control_status_payload: dict[str, Any] = {}
 
     with tempfile.TemporaryDirectory(prefix="deepseek-full-stack-zero-", ignore_cleanup_errors=True) as tmp_str:
         tmp_dir = pathlib.Path(tmp_str).resolve()
@@ -531,7 +535,7 @@ def measure_full_stack(
         token_path = runtime_root / ".auth-token"
         control_db = runtime_root / "go-control" / "control.sqlite3"
         log_path = tmp_dir / "full-stack.log"
-        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows else 0
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows and os.name == "nt" else 0
 
         with log_path.open("w+", encoding="utf-8", errors="replace") as log_file:
             process = subprocess.Popen(
@@ -579,13 +583,30 @@ def measure_full_stack(
                     cfg_status, cfg_body = _http_full_stack(f"{base_url}/api/config", headers=auth_headers)
                     if cfg_status == 200:
                         parsed_cfg = json.loads(cfg_body)
-                        if parsed_cfg.get("owner") == "go" and isinstance(parsed_cfg.get("runtime"), dict):
-                            config_payload = parsed_cfg
-                            succeeded["go_config"] += 1
+                        if isinstance(parsed_cfg, dict) and isinstance(parsed_cfg.get("version"), str):
+                            succeeded["gateway_config"] += 1
 
-                    cutover_status, _ = _http_full_stack(f"{base_url}/api/cutover/status", headers=auth_headers)
+                    ctrl_status, ctrl_body = _http_full_stack(f"{base_url}/api/control/status", headers=auth_headers)
+                    if ctrl_status == 200:
+                        parsed_ctrl = json.loads(ctrl_body)
+                        if (
+                            isinstance(parsed_ctrl, dict)
+                            and parsed_ctrl.get("ok") is True
+                            and parsed_ctrl.get("mode") == "authoritative"
+                            and parsed_ctrl.get("mutationAuthority") == "go"
+                            and parsed_ctrl.get("productionMutation") is True
+                        ):
+                            control_status_payload = parsed_ctrl
+                            succeeded["go_control_status"] += 1
+
+                    cutover_status, cutover_body = _http_full_stack(
+                        f"{base_url}/api/cutover/status?domain=policy",
+                        headers=auth_headers,
+                    )
                     if cutover_status == 200:
-                        succeeded["cutover_status"] += 1
+                        parsed_cutover = json.loads(cutover_body)
+                        if isinstance(parsed_cutover, dict) and parsed_cutover.get("domain") == "policy":
+                            succeeded["cutover_status"] += 1
 
                     skills_status, skills_body = _http_full_stack(
                         f"{base_url}/api/skills",
@@ -604,7 +625,7 @@ def measure_full_stack(
                     if unauth_skill_status == 401:
                         succeeded["refused_mutation"] += 1
 
-                    unauth_cutover_status, _ = _http_full_stack(f"{base_url}/api/cutover/status")
+                    unauth_cutover_status, _ = _http_full_stack(f"{base_url}/api/cutover/status?domain=policy")
                     if unauth_cutover_status in (401, 403):
                         succeeded["refused_mutation"] += 1
 
@@ -612,7 +633,13 @@ def measure_full_stack(
                     python_seen.extend(_python_processes(exclude_pid=os.getpid(), exclude_parent=os.getppid()))
                     samples += 1
 
-                if succeeded["static_ui"] == 0 or succeeded["go_config"] == 0 or succeeded["gateway_skills"] == 0:
+                if (
+                    succeeded["static_ui"] == 0
+                    or succeeded["gateway_config"] == 0
+                    or succeeded["go_control_status"] == 0
+                    or succeeded["cutover_status"] == 0
+                    or succeeded["gateway_skills"] == 0
+                ):
                     raise MeasurementError(f"full-stack workload missing expected hits: {succeeded}")
                 if succeeded["refused_mutation"] == 0:
                     raise MeasurementError("no unauthenticated request was refused in full-stack workload")
@@ -626,7 +653,8 @@ def measure_full_stack(
 
     workload_operations = (
         succeeded["static_ui"]
-        + succeeded["go_config"]
+        + succeeded["gateway_config"]
+        + succeeded["go_control_status"]
         + succeeded["cutover_status"]
         + succeeded["gateway_skills"]
         + succeeded["refused_mutation"]
@@ -634,7 +662,6 @@ def measure_full_stack(
     if workload_operations < operations:
         raise MeasurementError(f"only {workload_operations} of {operations} operations completed")
 
-    runtime_banner = config_payload.get("runtime", {})
     evidence = {
         "topologyMode": "full_stack",
         "authorityMode": "python_disabled",
@@ -661,10 +688,10 @@ def measure_full_stack(
         "authorityMode": "python_disabled",
         "startedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "banner": {
-            "mode": runtime_banner.get("mode", "authoritative"),
-            "mutationAuthority": bool(runtime_banner.get("mutationAuthority", False)),
-            "productionMutation": bool(runtime_banner.get("productionMutation", False)),
-            "owner": config_payload.get("owner", "go"),
+            "mode": control_status_payload.get("mode", "authoritative"),
+            "mutationAuthority": bool(control_status_payload.get("mutationAuthority", False)),
+            "productionMutation": bool(control_status_payload.get("productionMutation", False)),
+            "owner": control_status_payload.get("mutationAuthority", "go"),
         },
         "controlStore": control_store,
         "measurements": {

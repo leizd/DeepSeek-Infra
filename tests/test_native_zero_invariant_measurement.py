@@ -170,9 +170,11 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 401, json.dumps({"error": "Auth required"})
         assert headers.get("Authorization") == "Bearer full-stack-token"
         if url.endswith("/api/config"):
-            return 200, json.dumps({"ok": True, "owner": "go", "runtime": {"mode": "authoritative", "mutationAuthority": True, "productionMutation": True}})
-        if url.endswith("/api/cutover/status"):
-            return 200, json.dumps({"ok": True, "domains": ["policy"]})
+            return 200, json.dumps({"version": "4.8.0", "hasServerKey": False, "models": []})
+        if url.endswith("/api/control/status"):
+            return 200, json.dumps({"ok": True, "mode": "authoritative", "mutationAuthority": "go", "productionMutation": True, "shadowStore": False})
+        if url.endswith("/api/cutover/status?domain=policy"):
+            return 200, json.dumps({"domain": "policy", "owner": "go", "state": "python_disabled"})
         if url.endswith("/api/skills"):
             return 200, json.dumps({"ok": True, "skills": [{"id": "s1"}]})
         raise AssertionError(f"unexpected http call {method} {url}")
@@ -203,8 +205,27 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     doc = json.loads(out_path.read_text(encoding="utf-8"))
     assert doc["topologyMode"] == "full_stack"
     assert doc["authorityMode"] == "python_disabled"
+    assert doc["banner"] == {"mode": "authoritative", "mutationAuthority": True, "productionMutation": True, "owner": "go"}
     assert doc["controlStore"]["fencingToken"] == 7
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["gateway_config"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["go_control_status"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["cutover_status"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["python_denials_verified"] == 6
+
+    import signal
+    import subprocess
+    from typing import cast
+
+    seen.clear()
+    with monkeypatch.context() as posix_ctx:
+        posix_ctx.setattr(harness.os, "name", "posix")
+        posix_ctx.setattr(
+            harness.subprocess,
+            "run",
+            lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("taskkill must not be called on non-Windows hosts")),
+        )
+        harness._stop_launcher_tree(cast("subprocess.Popen[str]", _FakeProc()), windows=True)
+    assert seen.get("signal") == signal.SIGINT
 
     monkeypatch.setattr(harness, "_python_processes", lambda **_: ["python.exe"])
     with pytest.raises(harness.MeasurementError, match="unexpected Python runtime processes"):
