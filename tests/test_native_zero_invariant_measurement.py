@@ -163,6 +163,8 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             conn.close()
         return _FakeProc()
 
+    repo_version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+
     def fake_http(url: str, *, method: str = "GET", headers: dict[str, str] | None = None, payload: object | None = None) -> tuple[int, str]:
         if url.endswith("/") and method == "GET":
             return 200, "<html><body>ok</body></html>"
@@ -170,7 +172,7 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 401, json.dumps({"error": "Auth required"})
         assert headers.get("Authorization") == "Bearer full-stack-token"
         if url.endswith("/api/config"):
-            return 200, json.dumps({"version": "4.8.0", "hasServerKey": False, "models": []})
+            return 200, json.dumps({"version": repo_version, "hasServerKey": False, "models": []})
         if url.endswith("/api/control/status"):
             return 200, json.dumps({"ok": True, "mode": "authoritative", "mutationAuthority": "go", "productionMutation": True, "shadowStore": False})
         if url.endswith("/api/cutover/status?domain=policy"):

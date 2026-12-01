@@ -142,6 +142,8 @@ def _python_processes(*, exclude_pid: int, exclude_parent: int) -> list[str]:
                 found.append(name)
         _ = completed
     else:
+        getuid = getattr(os, "getuid", None)
+        current_uid = int(getuid()) if callable(getuid) else None
         for entry in (pathlib.Path("/proc").iterdir() if pathlib.Path("/proc").is_dir() else []):
             if not entry.name.isdigit():
                 continue
@@ -150,10 +152,20 @@ def _python_processes(*, exclude_pid: int, exclude_parent: int) -> list[str]:
                 comm = (entry / "comm").read_text(encoding="utf-8", errors="replace").strip()
             except (OSError, ValueError):
                 continue
-            if pid in excluded:
+            if pid in excluded or not (comm.startswith("python") or comm == "py"):
                 continue
-            if comm.startswith("python") or comm == "py":
-                found.append(comm)
+            if current_uid is not None and current_uid != 0:
+                try:
+                    proc_uid = entry.stat().st_uid
+                    cmdline = (entry / "cmdline").read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="replace")
+                except OSError:
+                    cmdline = ""
+                    proc_uid = current_uid
+                if proc_uid != current_uid and not any(
+                    marker in cmdline for marker in ("deepseek", "app.py", "launch.py", "federation_app")
+                ):
+                    continue
+            found.append(comm)
     return found
 
 
