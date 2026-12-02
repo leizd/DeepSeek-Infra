@@ -138,14 +138,36 @@ func nativeTerminalUnknownEffect(t *testing.T, control *store.Control, origin st
 	if intent.OperationID == "" || action.ID == "" {
 		t.Fatal("actual ambiguous provider request was not observed")
 	}
-	// Give the real worker enough time to record the complete 5xx or truncated
-	// transport result. The independent verifier later requires EFFECT_UNKNOWN.
-	time.Sleep(2 * time.Second)
+	// Wait for the real worker to persist EFFECT_UNKNOWN and for the ordinary
+	// driver tick to project the unresolved node_effect observation onto the
+	// public stream without closing the run or transitioning plan to planning.
+	expectedStatus := "created"
+	if !planning {
+		expectedStatus = "running"
+	}
+	observedIndex := initialIndex + 1
 	var found bool
 	var err error
+	observeDeadline := time.Now().Add(15 * time.Second)
+	for {
+		before, found, err = control.AgentRunMetadata(id)
+		if err != nil || !found || before.Status != expectedStatus || before.NextIndex > observedIndex {
+			t.Fatal("unknown effect was treated as a closed result", err, before.Status, before.NextIndex)
+		}
+		if before.NextIndex == observedIndex && before.LastEvent.Type == "node_effect" && before.LastEvent.Phase == node && before.LastEvent.Status == "EFFECT_UNKNOWN" {
+			break
+		}
+		if time.Now().After(observeDeadline) {
+			t.Fatal("unknown effect did not publish its driver observation", err, before.Status, before.NextIndex, before.LastEvent.Type, before.LastEvent.Status)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// Let one additional driver tick run before cancellation to verify dedupe.
+	time.Sleep(1200 * time.Millisecond)
 	before, found, err = control.AgentRunMetadata(id)
-	if err != nil || !found || before.NextIndex != initialIndex || before.Status == "done" || before.Status == "failed" {
-		t.Fatal("unknown effect was treated as a closed result", err, before.Status, before.NextIndex)
+	if err != nil || !found || before.Status != expectedStatus || before.NextIndex != observedIndex ||
+		before.LastEvent.Type != "node_effect" || before.LastEvent.Phase != node || before.LastEvent.Status != "EFFECT_UNKNOWN" {
+		t.Fatal("unknown effect repeated or closed its observation", err, before.Status, before.NextIndex, before.LastEvent.Type)
 	}
 	response, err := client.Post(origin+"/api/agent-runs/"+id+"/cancel", "application/json", strings.NewReader(`{}`))
 	if err != nil {
@@ -163,8 +185,8 @@ func nativeTerminalUnknownEffect(t *testing.T, control *store.Control, origin st
 	time.Sleep(2 * time.Second)
 	after, found, err := control.AgentRunMetadata(id)
 	public = nativePublicCompletionRead(t, client, origin, id)
-	if err != nil || !found || after.Status != "cancelled" || after.NextIndex != initialIndex+1 || after.Recovery != nil || after.Request != before.Request ||
-		public["status"] != "cancelled" || public["nextIndex"] != float64(initialIndex+1) {
+	if err != nil || !found || after.Status != "cancelled" || after.NextIndex != before.NextIndex+1 || after.Recovery != nil || after.Request != before.Request ||
+		public["status"] != "cancelled" || public["nextIndex"] != float64(after.NextIndex) {
 		t.Fatal("refused unknown recovery changed the run", err, after.Status, after.NextIndex)
 	}
 	actions, err := control.ListAuthoritativeRecords("action")
@@ -195,7 +217,7 @@ func nativeTerminalUnknownEffect(t *testing.T, control *store.Control, origin st
 		t.Fatal("original unknown action disappeared from the authoritative view")
 	}
 	return map[string]any{"status": "PASS", "mode": mode, "sourceCommit": os.Getenv("DEEPSEEK_TEST_HEAD_SHA"), "runId": id,
-		"runStatus": after.Status, "initialEventCount": initialIndex, "nextIndex": after.NextIndex, "durablePhases": len(actions),
+		"runStatus": after.Status, "initialEventCount": before.NextIndex, "nextIndex": after.NextIndex, "durablePhases": len(actions),
 		"unknownOperationId": intent.OperationID, "unknownActionId": intent.ActionID, "originalExecutionEpoch": intent.ExecutionEpoch,
 		"requestSha256": after.Request.SHA256, "requestLength": after.Request.Length, "receiptDocuments": nativeFailedTaskReceiptDocuments(t, control, known, key),
 		"resumeStatus": resume, "rerunStatus": rerun, "unknownNotClosed": true, "originalFenceRetained": true, "reservationRetained": true,

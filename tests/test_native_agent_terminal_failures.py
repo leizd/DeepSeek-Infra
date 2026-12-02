@@ -212,7 +212,7 @@ def unknown_sample(mode: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         "httpStatus": 401 if eof else 503, "responseComplete": not eof, "responseSha256": "f" * 64,
         "requestCredentialUsed": True, "privateReasoningInPrompt": False})
     result = {"status": "PASS", "mode": mode, "sourceCommit": "a" * 40, "runId": "offline-unknown-" + mode, "runStatus": "cancelled",
-        "initialEventCount": 1 if planning else 7, "nextIndex": 2 if planning else 8, "durablePhases": 1 if planning else 3,
+        "initialEventCount": 2 if planning else 8, "nextIndex": 3 if planning else 9, "durablePhases": 1 if planning else 3,
         "resumeStatus": 409, "rerunStatus": 409, "unknownOperationId": "unknown-operation", "unknownActionId": "unknown-action", "originalExecutionEpoch": 1,
         "requestSha256": "b" * 64, "requestLength": 100, "receiptDocuments": [] if planning else prior["receiptDocuments"][:3],
         "unknownNotClosed": True, "originalFenceRetained": True, "reservationRetained": True, "noRecoveryGeneration": True,
@@ -222,9 +222,10 @@ def unknown_sample(mode: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
 
 
 @pytest.mark.parametrize("mode", ["plan-5xx", "plan-eof"])
-def test_unknown_planner_requires_its_actual_admitted_created_cursor(mode: str) -> None:
+@pytest.mark.parametrize("cursors", [(1, 2), (3, 4)])
+def test_unknown_planner_requires_its_actual_admitted_created_cursor(mode: str, cursors: tuple[int, int]) -> None:
     result, exchanges = unknown_sample(mode)
-    result["initialEventCount"], result["nextIndex"] = 2, 3
+    result["initialEventCount"], result["nextIndex"] = cursors
     with pytest.raises(ValueError):
         validate_unknown_result(result, exchanges, mode)
 
