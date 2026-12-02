@@ -163,8 +163,11 @@ async fn send_json(
     }
     let bytes = match body {
         Some(val) => {
-            builder = builder.header(header::CONTENT_TYPE, "application/json");
-            serde_json::to_vec(&val).unwrap()
+            let encoded = serde_json::to_vec(&val).unwrap();
+            builder = builder
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, encoded.len().to_string());
+            encoded
         }
         None => Vec::new(),
     };

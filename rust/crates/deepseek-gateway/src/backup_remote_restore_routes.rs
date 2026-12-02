@@ -94,11 +94,18 @@ pub fn router() -> Router {
         )
 }
 
+pub(crate) fn require_component_cache_authority() -> Result<(), AppError> {
+    crate::route_support::require_native_store(
+        "backup_component_cache_store",
+        "NATIVE_BACKUP_COMPONENT_CACHE_WRITE_NOT_OWNED",
+    )
+}
+
 async fn dispatch_from_target(method: Method, headers: HeaderMap, body: Bytes) -> Response {
     if method != Method::POST {
         return route_support::unallowed_api_method(method, Method::GET);
     }
-    if let Err(err) = require_write_authority() {
+    if let Err(err) = require_write_authority().and_then(|()| require_component_cache_authority()) {
         return route_support::app_error_response(err);
     }
     let payload = match route_support::read_json_object(&headers, &body, MAX_BODY_BYTES) {
@@ -187,7 +194,7 @@ async fn dispatch_fetch(
     if method != Method::POST {
         return route_support::unallowed_api_method(method, Method::GET);
     }
-    if let Err(err) = require_write_authority() {
+    if let Err(err) = require_write_authority().and_then(|()| require_component_cache_authority()) {
         return route_support::app_error_response(err);
     }
     let payload = match route_support::read_json_object(&headers, &body, MAX_BODY_BYTES) {
@@ -1337,10 +1344,6 @@ fn fetch_object_set_components(
     session: &mut Map<String, Value>,
     max_bytes: Option<u64>,
 ) -> Result<Value, AppError> {
-    crate::route_support::require_native_store(
-        "backup_component_cache_store",
-        "NATIVE_BACKUP_COMPONENT_CACHE_WRITE_NOT_OWNED",
-    )?;
     let cache_root = component_cache_dir(root);
     let sp = remote_session_path(root, restore_id)?;
     let mut chain = restore_members(session)?;

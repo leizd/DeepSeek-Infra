@@ -38,7 +38,8 @@ use crate::backup_dr_status_routes::{
 };
 use crate::backup_remote_restore_routes::{
     PreflightFailure, create_restore_from_target, fetch_restore_session,
-    materialize_restore_session, preflight_restore_session, restore_members,
+    materialize_restore_session, preflight_restore_session, require_component_cache_authority,
+    restore_members,
 };
 use crate::backup_restore_read_routes::{read_json_object, validate_restore_id};
 use crate::backup_restore_tx_routes::{
@@ -88,7 +89,7 @@ async fn dispatch_drill_create(method: Method, headers: HeaderMap, body: Bytes) 
     if method != Method::POST {
         return route_support::unallowed_api_method(method, Method::GET);
     }
-    if let Err(err) = require_write_authority() {
+    if let Err(err) = require_write_authority().and_then(|()| require_component_cache_authority()) {
         return route_support::app_error_response(err);
     }
     let payload = match route_support::read_json_object(&headers, &body, MAX_BODY_BYTES) {
@@ -120,7 +121,7 @@ async fn dispatch_drill_schedule(
     if method != Method::POST {
         return route_support::unallowed_api_method(method, Method::GET);
     }
-    if let Err(err) = require_write_authority() {
+    if let Err(err) = require_write_authority().and_then(|()| require_component_cache_authority()) {
         return route_support::app_error_response(err);
     }
     let joined = tokio::task::spawn_blocking(move || {
