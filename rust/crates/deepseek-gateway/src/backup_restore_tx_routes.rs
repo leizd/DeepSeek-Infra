@@ -2740,7 +2740,7 @@ pub fn release_session_holds(root: &Path, session: &Map<String, Value>) {
         .get("restoreId")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !restore_id.is_empty() {
+    if !restore_id.is_empty() && crate::may_write_native_store("backup_component_cache_store") {
         let owner_hash = hex_digest(&Sha256::digest(restore_id.as_bytes()));
         let pin_path = root
             .join(".backup-component-cache")

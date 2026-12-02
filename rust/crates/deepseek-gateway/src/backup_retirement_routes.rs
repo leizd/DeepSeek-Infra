@@ -127,7 +127,7 @@ pub(crate) fn insert_job(
 ) -> Result<Value, AppError> {
     // Checked before any filesystem touch. A 409 must not create the directory
     // the Python worker still owns.
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("backup_retirement_store") {
         return Err(write_not_owned());
     }
     let path = db_path();
@@ -219,7 +219,7 @@ fn open_for_read(path: &Path) -> Result<Option<Connection>, AppError> {
     if !path.is_file() {
         return Ok(None);
     }
-    if crate::python_is_de_authorised() {
+    if crate::may_write_native_store("backup_retirement_store") {
         return Ok(Some(connect_write(path)?));
     }
     let conn = Connection::open_with_flags(
@@ -1050,7 +1050,7 @@ fn mark_copy_retired_in_ledger_and_index(
 /// Drive one CopyRetirementJob through topology/hold checks, immutable marker commit,
 /// ledger retirement, and reference-counted payload GC under `python_disabled`.
 pub(crate) fn execute_copy_retirement_job(job_id: &str) -> Result<Value, AppError> {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("backup_retirement_store") {
         return Err(write_not_owned());
     }
     let root = crate::data_routes::workspace_root();
@@ -1265,7 +1265,7 @@ pub(crate) fn execute_copy_retirement_job(job_id: &str) -> Result<Value, AppErro
 
 /// Process a bounded batch of non-terminal `copy_retirement_jobs` natively.
 pub(crate) fn process_pending_retirements(limit: usize) -> usize {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("backup_retirement_store") {
         return 0;
     }
     let Ok(jobs) = load_list(None, None, None) else {

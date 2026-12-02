@@ -44,6 +44,16 @@ pub(crate) fn write_not_owned() -> AppError {
     }
 }
 
+pub(crate) fn require_resilience_write_authority() -> Result<(), AppError> {
+    if crate::may_write_native_store("resilience_scheduler_store")
+        && crate::may_write_native_store("resilience_capacity_store")
+    {
+        Ok(())
+    } else {
+        Err(write_not_owned())
+    }
+}
+
 pub(crate) fn read_optional_json_object(
     headers: &HeaderMap,
     body: &Bytes,
@@ -127,8 +137,8 @@ async fn dispatch_assess(method: Method, headers: HeaderMap, body: Bytes) -> Res
         Ok(obj) => obj,
         Err(err) => return route_support::app_error_response(err),
     };
-    if !crate::python_is_de_authorised() {
-        return route_support::app_error_response(write_not_owned());
+    if let Err(err) = require_resilience_write_authority() {
+        return route_support::app_error_response(err);
     }
     let probe = body_obj.get("probe").is_some_and(python_truthy);
     let joined = tokio::task::spawn_blocking(move || {
@@ -159,8 +169,8 @@ async fn dispatch_plan(method: Method, headers: HeaderMap, body: Bytes) -> Respo
         Ok(obj) => obj,
         Err(err) => return route_support::app_error_response(err),
     };
-    if !crate::python_is_de_authorised() {
-        return route_support::app_error_response(write_not_owned());
+    if let Err(err) = require_resilience_write_authority() {
+        return route_support::app_error_response(err);
     }
     let probe = body_obj.get("probe").is_some_and(python_truthy);
     let materialize = body_obj.get("materialize").is_none_or(python_truthy);
@@ -208,8 +218,8 @@ async fn dispatch_coordination_plan(method: Method, headers: HeaderMap, body: By
         Ok(obj) => obj,
         Err(err) => return route_support::app_error_response(err),
     };
-    if !crate::python_is_de_authorised() {
-        return route_support::app_error_response(write_not_owned());
+    if let Err(err) = require_resilience_write_authority() {
+        return route_support::app_error_response(err);
     }
     let probe = body_obj.get("probe").is_some_and(python_truthy);
     let joined = tokio::task::spawn_blocking(move || {

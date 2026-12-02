@@ -25,7 +25,9 @@ use crate::resilience_action_exec::{
     execute_autonomous_action_db, read_rebalance_job_fs, read_repair_job_fs,
     record_action_intent_db,
 };
-use crate::resilience_plan_routes::{read_optional_json_object, write_not_owned};
+use crate::resilience_plan_routes::{
+    read_optional_json_object, require_resilience_write_authority, write_not_owned,
+};
 use crate::resilience_state_support::{
     build_fresh_state_bundle_readonly, get_action_from_conn, new_hex_id, now_unix_secs_and_iso,
     open_journal_rw, parse_utc_epoch, sha256_compact,
@@ -189,8 +191,8 @@ async fn dispatch_execute(method: Method, headers: HeaderMap, body: Bytes) -> Re
         Ok(obj) => obj,
         Err(err) => return route_support::app_error_response(err),
     };
-    if !crate::python_is_de_authorised() {
-        return route_support::app_error_response(write_not_owned());
+    if let Err(err) = require_resilience_write_authority() {
+        return route_support::app_error_response(err);
     }
     let action_id = body_obj
         .get("actionId")
@@ -229,8 +231,8 @@ async fn dispatch_waves_admit(method: Method, headers: HeaderMap, body: Bytes) -
         Ok(obj) => obj,
         Err(err) => return route_support::app_error_response(err),
     };
-    if !crate::python_is_de_authorised() {
-        return route_support::app_error_response(write_not_owned());
+    if let Err(err) = require_resilience_write_authority() {
+        return route_support::app_error_response(err);
     }
     let schedule_id = body_obj
         .get("scheduleId")
@@ -290,8 +292,8 @@ async fn dispatch_waves_run(method: Method, headers: HeaderMap, body: Bytes) -> 
         Ok(obj) => obj,
         Err(err) => return route_support::app_error_response(err),
     };
-    if !crate::python_is_de_authorised() {
-        return route_support::app_error_response(write_not_owned());
+    if let Err(err) = require_resilience_write_authority() {
+        return route_support::app_error_response(err);
     }
     let schedule_id = body_obj
         .get("scheduleId")
@@ -427,6 +429,9 @@ fn open_waves_rw(root: &Path) -> Result<Connection, AppError> {
 }
 
 fn open_scheduler_rw(root: &Path) -> Result<Connection, AppError> {
+    if !crate::may_write_native_store("resilience_scheduler_store") {
+        return Err(write_not_owned());
+    }
     let dir = root.join(".resilience-scheduler");
     fs::create_dir_all(&dir).map_err(|_| unhandled_error())?;
     let conn = Connection::open(dir.join("service.sqlite3")).map_err(|_| unhandled_error())?;

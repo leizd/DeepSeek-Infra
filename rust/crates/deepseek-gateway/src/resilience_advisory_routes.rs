@@ -305,6 +305,15 @@ fn build_forecast_body() -> Result<Value, AppError> {
 }
 
 pub(crate) fn list_policies_readonly(root: &Path) -> Result<Vec<Value>, AppError> {
+    if let crate::control_proxy::GoControlLookup::Authoritative(items) =
+        crate::control_proxy::fetch_go_control_sorted_list(
+            "/api/workspace/backup-policies",
+            "policies",
+            "policyId",
+        )
+    {
+        return Ok(items);
+    }
     let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
     let policy_dir = root.join(".backup-policies");
     if policy_dir.is_dir() {

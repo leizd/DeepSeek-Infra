@@ -84,6 +84,15 @@ fn value_as_nonbool_f64(val: &Value) -> Option<f64> {
 pub(crate) fn list_control_policies(
     control_conn: Option<&Connection>,
 ) -> Result<Vec<Value>, AppError> {
+    if let crate::control_proxy::GoControlLookup::Authoritative(items) =
+        crate::control_proxy::fetch_go_control_sorted_list(
+            "/api/workspace/backup-policies",
+            "policies",
+            "policyId",
+        )
+    {
+        return Ok(items);
+    }
     let Some(conn) = control_conn else {
         return Ok(Vec::new());
     };
@@ -116,6 +125,25 @@ pub(crate) fn get_control_policy(
     control_conn: Option<&Connection>,
     policy_id: &str,
 ) -> Result<Option<Value>, AppError> {
+    match crate::control_proxy::fetch_go_control_item(
+        "/api/workspace/backup-policies",
+        "policies",
+        "policyId",
+        policy_id,
+    ) {
+        crate::control_proxy::GoControlLookup::Authoritative(Some(parsed)) => {
+            if parsed.is_object() {
+                return Ok(Some(parsed));
+            }
+            return Err(AppError {
+                message: "storage control authority contains invalid JSON".to_string(),
+                code: codes::INTERNAL,
+                status: 500,
+            });
+        }
+        crate::control_proxy::GoControlLookup::Authoritative(None) => return Ok(None),
+        crate::control_proxy::GoControlLookup::Fallback => {}
+    }
     let Some(conn) = control_conn else {
         return Ok(None);
     };
@@ -147,6 +175,15 @@ pub(crate) fn get_control_policy(
 pub(crate) fn list_control_targets(
     control_conn: Option<&Connection>,
 ) -> Result<Vec<Value>, AppError> {
+    if let crate::control_proxy::GoControlLookup::Authoritative(items) =
+        crate::control_proxy::fetch_go_control_sorted_list(
+            "/api/workspace/backup-targets",
+            "targets",
+            "targetId",
+        )
+    {
+        return Ok(items);
+    }
     let Some(conn) = control_conn else {
         return Ok(Vec::new());
     };

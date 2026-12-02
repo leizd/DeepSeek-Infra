@@ -44,7 +44,7 @@ use crate::backup_policy_run_routes::{
     mark_blocked_outcome, open_scheduler_db, require_run_write_authority, unix_secs_plus,
     utc_iso_from_unix_secs,
 };
-use crate::backup_target_store::{TargetStore, block_on_s3, open_target_store};
+use crate::backup_target_store::{TargetStore, open_target_store};
 use crate::resilience_action_exec::execute_autonomous_action_db;
 use crate::resilience_advisory_routes::list_policies_readonly;
 use crate::route_support;
@@ -666,63 +666,9 @@ pub fn run_automation_scheduler_tick(now_ms: Option<i64>) -> Result<Value, AppEr
 
 // --- 5. Embedded Backup Worker & Scheduler ----------------------------------
 
-fn resolve_go_control_base() -> Option<String> {
-    for key in ["GO_CONTROL_ADDR", "DEEPSEEK_GO_CONTROL_URL"] {
-        if let Ok(raw) = std::env::var(key) {
-            let trimmed = raw.trim().trim_end_matches('/').to_string();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
-        }
-    }
-    None
-}
-
-fn fetch_go_policies_best_effort() -> Vec<Value> {
-    let Some(base) = resolve_go_control_base() else {
-        return Vec::new();
-    };
-    let url = format!("{base}/api/workspace/backup-policies");
-    let token = std::env::var("AUTH_TOKEN").unwrap_or_default();
-    let res: Option<Vec<Value>> = block_on_s3(async move {
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(5))
-            .no_proxy()
-            .build()
-            .ok()?;
-        let mut req = client.get(&url).header("host", "127.0.0.1");
-        if !token.trim().is_empty() {
-            req = req.header("authorization", format!("Bearer {}", token.trim()));
-        }
-        let resp = req.send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let body_bytes = resp.bytes().await.ok()?;
-        let val: Value = serde_json::from_slice(&body_bytes).ok()?;
-        val.get("policies").and_then(Value::as_array).cloned()
-    });
-    res.unwrap_or_default()
-}
-
 pub(crate) fn list_enabled_backup_policies(root: &Path) -> Result<Vec<Value>, AppError> {
-    let mut by_id: BTreeMap<String, Value> = BTreeMap::new();
-    for item in list_policies_readonly(root)? {
-        if let Some(pid) = item.get("policyId").and_then(Value::as_str) {
-            if !pid.is_empty() {
-                by_id.insert(pid.to_string(), item);
-            }
-        }
-    }
-    for item in fetch_go_policies_best_effort() {
-        if let Some(pid) = item.get("policyId").and_then(Value::as_str) {
-            if !pid.is_empty() {
-                by_id.insert(pid.to_string(), item);
-            }
-        }
-    }
-    Ok(by_id
-        .into_values()
+    Ok(list_policies_readonly(root)?
+        .into_iter()
         .filter(|p| p.get("enabled").is_some_and(python_truthy))
         .collect())
 }
@@ -1285,7 +1231,7 @@ pub(crate) fn sample_fleet_capacity_tick(
     limit: usize,
     now_unix: Option<i64>,
 ) -> usize {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("resilience_capacity_store") {
         return 0;
     }
     let Ok(targets) = crate::backup_catalog_routes::list_registered_targets() else {

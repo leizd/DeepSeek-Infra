@@ -1337,6 +1337,10 @@ fn fetch_object_set_components(
     session: &mut Map<String, Value>,
     max_bytes: Option<u64>,
 ) -> Result<Value, AppError> {
+    crate::route_support::require_native_store(
+        "backup_component_cache_store",
+        "NATIVE_BACKUP_COMPONENT_CACHE_WRITE_NOT_OWNED",
+    )?;
     let cache_root = component_cache_dir(root);
     let sp = remote_session_path(root, restore_id)?;
     let mut chain = restore_members(session)?;

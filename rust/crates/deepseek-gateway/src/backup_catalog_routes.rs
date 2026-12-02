@@ -153,6 +153,31 @@ fn decode_component(raw: &str) -> String {
 /// projection, then the original 404. Both reads are read-only; the original
 /// additionally rewrites a diverged projection, which this port must not do.
 pub(crate) fn registered_target(target_id: &str) -> Result<Value, AppError> {
+    match crate::control_proxy::fetch_go_control_item(
+        "/api/workspace/backup-targets",
+        "targets",
+        "targetId",
+        target_id,
+    ) {
+        crate::control_proxy::GoControlLookup::Authoritative(Some(record)) => {
+            if record.is_object() {
+                return Ok(record);
+            }
+            return Err(AppError {
+                message: "Backup target registry is unreadable".to_string(),
+                code: codes::INTERNAL,
+                status: 500,
+            });
+        }
+        crate::control_proxy::GoControlLookup::Authoritative(None) => {
+            return Err(AppError {
+                message: "Backup target not found".to_string(),
+                code: codes::NOT_FOUND,
+                status: 404,
+            });
+        }
+        crate::control_proxy::GoControlLookup::Fallback => {}
+    }
     if let Some(record) = control_target(target_id)? {
         return Ok(record);
     }
@@ -212,6 +237,15 @@ pub(crate) fn open_readonly_sqlite(database: &Path) -> Result<Option<Connection>
 }
 
 pub(crate) fn list_registered_targets() -> Result<Vec<Value>, AppError> {
+    if let crate::control_proxy::GoControlLookup::Authoritative(records) =
+        crate::control_proxy::fetch_go_control_sorted_list(
+            "/api/workspace/backup-targets",
+            "targets",
+            "targetId",
+        )
+    {
+        return Ok(records);
+    }
     let mut records = Vec::new();
     let mut seen_ids = HashSet::new();
     let database = crate::data_routes::workspace_root()

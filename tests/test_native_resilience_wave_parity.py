@@ -41,7 +41,8 @@ def test_resilience_wave_routes_registered_and_removed_from_inventory() -> None:
     assert '"/api/workspace/resilience/waves/run"' in route_src
     assert "NATIVE_RESILIENCE_STORE_WRITE_NOT_OWNED" in plan_src
     assert "write_not_owned" in route_src
-    assert "python_is_de_authorised" in route_src
+    assert "require_resilience_write_authority" in route_src
+    assert 'may_write_native_store("resilience_scheduler_store")' in route_src
 
     python_only = {
         (item["method"], item["path"])

@@ -6,8 +6,130 @@ use axum::{
     http::{HeaderMap, Method, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
-use serde_json::json;
+use serde_json::{Value, json};
+use std::path::Path;
 use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum GoControlLookup<T> {
+    Authoritative(T),
+    Fallback,
+}
+
+pub(crate) fn resolve_go_control_base() -> Option<String> {
+    for key in ["GO_CONTROL_ADDR", "DEEPSEEK_GO_CONTROL_URL"] {
+        if let Ok(raw) = std::env::var(key) {
+            let trimmed = raw.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn resolve_local_auth_bearer(root: &Path) -> Option<String> {
+    let env_token = std::env::var("AUTH_TOKEN").ok();
+    resolve_local_auth_bearer_with_env(root, env_token.as_deref())
+}
+
+fn resolve_local_auth_bearer_with_env(root: &Path, env_token: Option<&str>) -> Option<String> {
+    if let Some(trimmed) = env_token.map(str::trim).filter(|token| !token.is_empty()) {
+        return Some(trimmed.to_string());
+    }
+    let content = std::fs::read_to_string(root.join(".auth-token")).ok()?;
+    content
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// Queries Go's public control endpoint when configured and authoritative (`200 OK`).
+/// Returns `Fallback` when Go control URL is unset, unreachable, or returns non-200
+/// (e.g., `503 GO_CONTROL_NOT_AUTHORITATIVE` while domains remain on Python/SQLite).
+pub(crate) fn fetch_go_control_list(path: &str, array_key: &str) -> GoControlLookup<Vec<Value>> {
+    let Some(base) = resolve_go_control_base() else {
+        return GoControlLookup::Fallback;
+    };
+    let Ok(uri) = path.parse::<Uri>() else {
+        return GoControlLookup::Fallback;
+    };
+    let Ok(target) = target_url(&base, &uri) else {
+        return GoControlLookup::Fallback;
+    };
+    let root = crate::data_routes::workspace_root();
+    let bearer = resolve_local_auth_bearer(&root);
+    let array_key = array_key.to_string();
+    let res: Option<Vec<Value>> = crate::backup_target_store::block_on_s3(async move {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .connect_timeout(Duration::from_secs(2))
+            .timeout(Duration::from_secs(5))
+            .build()
+            .ok()?;
+        let mut req = client.get(target).header("host", "127.0.0.1");
+        if let Some(token) = bearer {
+            req = req.header("authorization", format!("Bearer {token}"));
+        }
+        let resp = req.send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body_bytes = resp.bytes().await.ok()?;
+        let val: Value = serde_json::from_slice(&body_bytes).ok()?;
+        val.get(&array_key).and_then(Value::as_array).cloned()
+    });
+    match res {
+        Some(items) => GoControlLookup::Authoritative(items),
+        None => GoControlLookup::Fallback,
+    }
+}
+
+pub(crate) fn fetch_go_control_item(
+    path: &str,
+    array_key: &str,
+    id_key: &str,
+    id: &str,
+) -> GoControlLookup<Option<Value>> {
+    match fetch_go_control_list(path, array_key) {
+        GoControlLookup::Fallback => GoControlLookup::Fallback,
+        GoControlLookup::Authoritative(items) => {
+            let found = items
+                .into_iter()
+                .find(|item| item.get(id_key).and_then(Value::as_str) == Some(id));
+            GoControlLookup::Authoritative(found)
+        }
+    }
+}
+
+pub(crate) fn fetch_go_control_sorted_list(
+    path: &str,
+    array_key: &str,
+    id_key: &str,
+) -> GoControlLookup<Vec<Value>> {
+    match fetch_go_control_list(path, array_key) {
+        GoControlLookup::Fallback => GoControlLookup::Fallback,
+        GoControlLookup::Authoritative(items) => {
+            let mut by_id = std::collections::BTreeMap::new();
+            for item in items {
+                let Some(id) = item
+                    .as_object()
+                    .and_then(|obj| obj.get(id_key))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                else {
+                    continue;
+                };
+                by_id.insert(id.to_string(), item);
+            }
+            GoControlLookup::Authoritative(by_id.into_values().collect())
+        }
+    }
+}
 
 fn proxy_error(status: StatusCode, code: &'static str, message: &'static str) -> Response {
     (
@@ -105,11 +227,7 @@ pub(crate) async fn proxy_api_to_go(
             "Go control-plane tunneling is not supported",
         );
     }
-    let go_url = std::env::var("GO_CONTROL_ADDR")
-        .or_else(|_| std::env::var("DEEPSEEK_GO_CONTROL_URL"))
-        .ok()
-        .filter(|value| !value.trim().is_empty());
-    let Some(base) = go_url else {
+    let Some(base) = resolve_go_control_base() else {
         return super::unavailable(
             "GO_CONTROL_PROXY_NOT_READY",
             "Go control-plane proxy is not wired",
@@ -275,5 +393,33 @@ mod tests {
         let forwarded = forwarding_headers(&headers, false);
         assert_eq!(forwarded.len(), 1);
         assert_eq!(forwarded["x-end"], "value");
+    }
+
+    #[test]
+    fn local_auth_bearer_prefers_non_empty_env_and_falls_back_to_auth_token_file() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(resolve_local_auth_bearer_with_env(root.path(), None), None);
+        assert_eq!(
+            resolve_local_auth_bearer_with_env(root.path(), Some("   ")),
+            None
+        );
+
+        std::fs::write(
+            root.path().join(".auth-token"),
+            "\n  file-secret-token \r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_local_auth_bearer_with_env(root.path(), None),
+            Some("file-secret-token".to_string())
+        );
+        assert_eq!(
+            resolve_local_auth_bearer_with_env(root.path(), Some(" \t ")),
+            Some("file-secret-token".to_string())
+        );
+        assert_eq!(
+            resolve_local_auth_bearer_with_env(root.path(), Some(" env-secret ")),
+            Some("env-secret".to_string())
+        );
     }
 }

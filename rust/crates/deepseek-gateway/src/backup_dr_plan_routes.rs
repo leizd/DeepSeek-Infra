@@ -124,6 +124,25 @@ fn lookup_policy_or_fallback(root: &Path, policy_id: &str) -> Result<Value, AppE
         return Ok(fallback());
     }
 
+    match crate::control_proxy::fetch_go_control_item(
+        "/api/workspace/backup-policies",
+        "policies",
+        "policyId",
+        policy_id,
+    ) {
+        crate::control_proxy::GoControlLookup::Authoritative(Some(parsed)) => {
+            let has_id = parsed
+                .as_object()
+                .and_then(|o| o.get("policyId"))
+                .is_some_and(python_truthy);
+            return Ok(if has_id { parsed } else { fallback() });
+        }
+        crate::control_proxy::GoControlLookup::Authoritative(None) => {
+            return Ok(fallback());
+        }
+        crate::control_proxy::GoControlLookup::Fallback => {}
+    }
+
     let control_db = root.join(".backup-control").join("control.sqlite3");
     if let Some(conn) = open_readonly_sqlite(&control_db)? {
         if !table_columns(&conn, "control_policies")?.is_empty() {
