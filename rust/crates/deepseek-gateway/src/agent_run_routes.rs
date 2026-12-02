@@ -27,6 +27,7 @@ use tonic::{
     transport::Channel,
 };
 
+mod recovery;
 mod runtime;
 use runtime::{operator_event_with_runtime, prepare_runtime_update, request_credential};
 
@@ -207,6 +208,7 @@ fn hydrate(store: &ArtifactStore, metadata: &AgentRunEventMetadata) -> Result<Va
 
 struct ReadSession {
     config: ReadConfig,
+    channel: Channel,
     client: AgentRunControlClient<Channel>,
     authorization: MetadataValue<Ascii>,
     epoch: u64,
@@ -249,7 +251,8 @@ impl ReadSession {
         .map_err(|_| control_unavailable())?;
         let mut session = Self {
             config,
-            client: AgentRunControlClient::new(channel).max_decoding_message_size(1 << 20),
+            client: AgentRunControlClient::new(channel.clone()).max_decoding_message_size(1 << 20),
+            channel,
             authorization,
             epoch: 0,
             snapshot: AgentRunSnapshot {
@@ -1001,6 +1004,7 @@ async fn runtime_decision(
         .get("agentId")
         .map(|value| value.as_str().ok_or_else(invalid_request))
         .transpose()?
+        .map(deepseek_policy::multi_agent::strip)
         .unwrap_or("");
     let resynthesize = input
         .get("resynthesize")
@@ -1144,12 +1148,16 @@ async fn resume_run(
     body: Bytes,
 ) -> Result<Json<Value>, ReadError> {
     let input = operator_input(&body)?;
-    if crate::agent_credential_client::has_reserved_field(&input) {
-        return Err(invalid_request());
-    }
+    let selected = recovery::selection(recovery::Mode::Resume, &input)?;
     let mut session = ReadSession::open(config, &id).await?;
     let decision = runtime_decision(&mut session, "resume", &input).await?;
-    apply_runtime_action(&mut session, &input, &decision).await
+    if !decision.admitted {
+        return Err(admission_error(&decision));
+    }
+    if !decision.bumps_revision {
+        return apply_runtime_action(&mut session, &input, &decision).await;
+    }
+    recovery::recover_admitted(session, &input, recovery::Mode::Resume, selected).await
 }
 
 async fn rerun_run(
@@ -1158,12 +1166,16 @@ async fn rerun_run(
     body: Bytes,
 ) -> Result<Json<Value>, ReadError> {
     let input = operator_input(&body)?;
-    if crate::agent_credential_client::has_reserved_field(&input) {
-        return Err(invalid_request());
-    }
+    let selected = recovery::selection(recovery::Mode::Rerun, &input)?;
     let mut session = ReadSession::open(config, &id).await?;
     let decision = runtime_decision(&mut session, "rerun", &input).await?;
-    apply_runtime_action(&mut session, &input, &decision).await
+    if !decision.admitted {
+        return Err(admission_error(&decision));
+    }
+    if !decision.bumps_revision {
+        return apply_runtime_action(&mut session, &input, &decision).await;
+    }
+    recovery::recover_admitted(session, &input, recovery::Mode::Rerun, selected).await
 }
 
 async fn detail(

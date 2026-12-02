@@ -16,6 +16,9 @@ use tonic::{
     transport::{Certificate, ClientTlsConfig, Endpoint},
 };
 
+mod recovery;
+pub(crate) use recovery::{RecoveryPreparation, prepare_recovery};
+
 pub(crate) const PRIVATE_FIELD: &str = "_nativeProviderCredentials";
 pub(crate) const PREPARATION_FIELD: &str = "_nativeRuntimePreparation";
 

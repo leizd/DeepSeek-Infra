@@ -121,22 +121,27 @@ impl WorkerRpcService {
         let fence = input.fence.as_ref().ok_or_else(denied)?;
         let reference = input.request.as_ref().ok_or_else(denied)?;
         if input.schema_version != 1
-            || input.runtime_revision == 0
             || recovery_context.is_some() && update.is_none()
+            || input.runtime_revision == 0
+            || input.runtime_revision > i64::MAX as u64
             || fence.action_id != input.run_id
             || fence.execution_epoch == 0
         {
             return Err(denied());
         }
-        if let Some(previous) = update.as_ref() {
-            if previous.previous_runtime_revision == 0
-                || previous.previous_runtime_revision.checked_add(1) != Some(input.runtime_revision)
-                || previous.previous_request.is_none()
-                || !previous.replace_api_key && !api_key.is_empty()
-                || !previous.replace_tavily_api_key && !tavily_api_key.is_empty()
+        match update.as_ref() {
+            None if input.runtime_revision != 1 => return Err(denied()),
+            Some(previous)
+                if previous.previous_runtime_revision == 0
+                    || previous.previous_runtime_revision.checked_add(1)
+                        != Some(input.runtime_revision)
+                    || previous.previous_request.is_none()
+                    || (!previous.replace_api_key && !api_key.is_empty())
+                    || (!previous.replace_tavily_api_key && !tavily_api_key.is_empty()) =>
             {
                 return Err(denied());
             }
+            _ => {}
         }
         let live_epoch = self
             .agent_execution_control
@@ -147,6 +152,7 @@ impl WorkerRpcService {
         if fence.execution_epoch != live_epoch {
             return Err(Status::failed_precondition("STALE_EXECUTION_EPOCH"));
         }
+        let mut previous_binding = None;
         if let Some(previous) = update.as_ref() {
             let control = self.agent_execution_control.as_ref().ok_or_else(denied)?;
             let current = control.runtime_binding(&input.run_id, live_epoch).await?;
@@ -166,7 +172,10 @@ impl WorkerRpcService {
                     return Err(crate::agent_recovery_context::denied());
                 }
                 control.validate_recovery_context(context).await?;
+            } else if current.status != "awaiting_plan" || current.recovery_scope.is_some() {
+                return Err(denied());
             }
+            previous_binding = Some(current);
         }
         let root = self
             .agent_plan_executor
@@ -182,13 +191,25 @@ impl WorkerRpcService {
         let worker = Arc::clone(&self.worker);
         let response = tokio::task::spawn_blocking(move || {
             let mut body = read_body(&root, &reference)?;
-            if body.get(PRIVATE_FIELD).is_some() {
+            let original_request = recovery_context.as_ref().is_some_and(|context| {
+                context.expected_request.as_ref().is_some_and(|expected| {
+                    expected.sha256 == reference.sha256 && expected.length == reference.length
+                })
+            });
+            if original_request {
+                // Go supplies its current opaque request reference. Only Rust
+                // opens the body and removes the previous private bindings.
+                let previous = previous_binding.as_ref().ok_or_else(denied)?;
+                let retained = crate::agent_recovery_context::read(&root, &body)?;
+                crate::agent_recovery_context::validate_binding(retained.as_ref(), previous)?;
+                let object = body.as_object_mut().ok_or_else(denied)?;
+                object.remove(PRIVATE_FIELD);
+                object.remove(crate::agent_recovery_context::PRIVATE_FIELD);
+            } else if body.get(PRIVATE_FIELD).is_some() {
                 return Err(denied());
-            }
-            if body
+            } else if body
                 .get(crate::agent_recovery_context::PRIVATE_FIELD)
                 .is_some()
-                && recovery_context.is_none()
             {
                 return Err(crate::agent_recovery_context::denied());
             }
@@ -362,9 +383,42 @@ impl WorkerRpcService {
         };
         let run_id = claim.run_id.clone();
         let metadata_epoch = claim.metadata_epoch;
+        let body = tokio::task::spawn_blocking({
+            let root = root.clone();
+            move || read_body(&root, &reference)
+        })
+        .await
+        .map_err(|_| denied())??;
+        if !body.is_object() {
+            return Err(denied());
+        }
+        let binding = self
+            .agent_execution_control
+            .as_ref()
+            .ok_or_else(denied)?
+            .runtime_binding(&run_id, metadata_epoch)
+            .await?;
+        if binding.request.as_ref() != claim.request.as_ref() {
+            return Err(denied());
+        }
+        let prepared = crate::agent_recovery_context::read(&root, &body)?;
+        crate::agent_recovery_context::validate_binding(prepared.as_ref(), &binding)?;
+        if let Some(prepared) = prepared.as_ref() {
+            if prepared.context.metadata_epoch > metadata_epoch
+                || claim.metadata_index < prepared.context.expected_index
+            {
+                return Err(crate::agent_recovery_context::denied());
+            }
+        }
+        if body.get(PRIVATE_FIELD).is_none() {
+            return Ok(executor);
+        }
+        // The admitted signed request hash pins this envelope. Its revision is
+        // independently compared with Go's live metadata while its reservation
+        // prevents a runtime swap; the frozen grant document stays unchanged.
+        let runtime_revision = binding.runtime_revision.max(1);
         let signer = Arc::clone(self.control_signer.as_ref().ok_or_else(denied)?);
         tokio::task::spawn_blocking(move || {
-            let body = read_body(&root, &reference)?;
             let signer = signer.blocking_lock();
             let (fleet_id, environment) = signer.agent_credential_binding()?;
             let Some((scope, object)) = bound_reference(
@@ -372,7 +426,7 @@ impl WorkerRpcService {
                 body,
                 &run_id,
                 metadata_epoch,
-                None,
+                Some(runtime_revision),
                 &fleet_id,
                 &environment,
             )?
@@ -505,6 +559,93 @@ mod tests {
         assert!(
             bound_reference(root.path(), changed, "run-a", 2, None, "fleet-a", "test").is_err()
         );
+    }
+
+    #[test]
+    fn changed_runtime_revision_accepts_only_its_exact_go_binding() {
+        let root = tempfile::tempdir().unwrap();
+        let mut body = bound_body(root.path());
+        body[PRIVATE_FIELD]["scope"]["runtimeRevision"] = json!(2);
+        assert!(
+            bound_reference(
+                root.path(),
+                body.clone(),
+                "run-a",
+                2,
+                Some(2),
+                "fleet-a",
+                "test"
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert!(
+            bound_reference(root.path(), body, "run-a", 2, Some(1), "fleet-a", "test").is_err()
+        );
+    }
+
+    #[test]
+    fn credential_updates_distinguish_inheritance_replacement_and_clear() {
+        let old = AgentProviderCredentials::from_keys(
+            Some("old-api-fixture"),
+            Some("old-search-fixture"),
+        )
+        .unwrap();
+        for (replace_api, replace_search, api, search, expected_api, expected_search) in [
+            (
+                false,
+                false,
+                "",
+                "",
+                Some("old-api-fixture"),
+                Some("old-search-fixture"),
+            ),
+            (
+                true,
+                false,
+                "new-api-fixture",
+                "",
+                Some("new-api-fixture"),
+                Some("old-search-fixture"),
+            ),
+            (false, true, "", "", Some("old-api-fixture"), None),
+            (true, false, "", "", None, Some("old-search-fixture")),
+            (true, true, "", "", None, None),
+        ] {
+            let update = AgentCredentialRuntimeUpdate {
+                replace_api_key: replace_api,
+                replace_tavily_api_key: replace_search,
+                ..Default::default()
+            };
+            let selected = merge_credentials(Some(&old), Some(&update), api, search).unwrap();
+            assert_eq!(
+                selected
+                    .as_ref()
+                    .and_then(AgentProviderCredentials::api_key),
+                expected_api
+            );
+            assert_eq!(
+                selected
+                    .as_ref()
+                    .and_then(AgentProviderCredentials::tavily_api_key),
+                expected_search
+            );
+        }
+        assert_eq!(old.api_key(), Some("old-api-fixture"));
+        assert_eq!(old.tavily_api_key(), Some("old-search-fixture"));
+    }
+
+    #[test]
+    fn credential_updates_refuse_unmarked_replacements_and_invalid_values() {
+        let update = AgentCredentialRuntimeUpdate::default();
+        assert!(merge_credentials(None, Some(&update), "unexpected-api-fixture", "").is_err());
+        assert!(merge_credentials(None, Some(&update), "", "unexpected-search-fixture").is_err());
+        assert!(merge_credentials(None, None, "", "").is_err());
+        let update = AgentCredentialRuntimeUpdate {
+            replace_api_key: true,
+            ..Default::default()
+        };
+        assert!(merge_credentials(None, Some(&update), "invalid\nfixture", "").is_err());
     }
 
     #[test]

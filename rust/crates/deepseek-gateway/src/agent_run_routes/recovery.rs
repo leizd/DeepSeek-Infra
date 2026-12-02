@@ -6,12 +6,12 @@ use deepseek_protocol::generated::deepseek::agent::v1::agent_run_recovery_contro
 mod draft;
 
 #[derive(Clone, Copy)]
-enum Mode {
+pub(super) enum Mode {
     Resume,
     Rerun,
 }
 
-fn selection(mode: Mode, input: &Value) -> Result<AgentRunRecoverySelection, ReadError> {
+pub(super) fn selection(mode: Mode, input: &Value) -> Result<AgentRunRecoverySelection, ReadError> {
     if crate::agent_credential_client::has_reserved_field(input) {
         return Err(invalid_request());
     }
@@ -137,15 +137,12 @@ async fn verify_prepared(
     Ok(())
 }
 
-async fn recover(
-    config: Option<ReadConfig>,
-    id: String,
-    body: Bytes,
+pub(super) async fn recover_admitted(
+    mut session: ReadSession,
+    input: &Value,
     mode: Mode,
+    selected: AgentRunRecoverySelection,
 ) -> Result<Json<Value>, ReadError> {
-    let input = operator_input(&body)?;
-    let selected = selection(mode, &input)?;
-    let mut session = ReadSession::open(config, &id).await?;
     check_status(mode, &session.snapshot.status)?;
     let credentials = session
         .config
@@ -189,7 +186,7 @@ async fn recover(
         return Err(control_unavailable());
     }
     // No public body or Go state changes until the complete recovery preview is valid.
-    let draft = draft::prepare(&session, &input).await?;
+    let draft = draft::prepare(&session, input).await?;
     let prepared = crate::agent_credential_client::prepare_recovery(
         credentials,
         crate::agent_credential_client::RecoveryPreparation {
@@ -258,22 +255,6 @@ async fn recover(
     Ok(Json(
         json!({"ok":true,"started":true,"run":session.public_run().await?}),
     ))
-}
-
-pub(super) async fn resume_run(
-    State(config): State<Option<ReadConfig>>,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> Result<Json<Value>, ReadError> {
-    recover(config, id, body, Mode::Resume).await
-}
-
-pub(super) async fn rerun_run(
-    State(config): State<Option<ReadConfig>>,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> Result<Json<Value>, ReadError> {
-    recover(config, id, body, Mode::Rerun).await
 }
 
 #[cfg(test)]

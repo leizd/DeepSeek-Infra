@@ -2272,7 +2272,7 @@ def test_worker_source_reads_the_saved_answer_before_the_dependent_provider() ->
     assert "UPDATE " not in body
     assert "install_authoritative_epoch(" not in body
     assert "install_signed_epoch(" not in body
-    window = task.split("agent_task_prior_outputs_for(", 1)[1].split("exchange_fenced_turn(", 1)[0]
+    window = task.split("agent_task_prior_outputs_for(", 1)[1].split("exchange_fenced_task_outcome(", 1)[0]
     assert "read_model_turn(" in window
     assert "AGENT_DEPENDENCY_UNPUBLISHED" in window
     assert "synthesis_payload(" in window
@@ -2289,14 +2289,14 @@ def test_worker_source_reads_the_saved_answer_before_the_dependent_provider() ->
     assert "confirm_agent_node_effect(" not in send
     assert "store_model_turn(" not in send
     assert "NOT_APPLIED" not in send
-    first_exchange = task.split("exchange_fenced_turn(", 1)[1].split(".map_err", 1)[0]
+    first_exchange = task.split("exchange_fenced_task_outcome(", 1)[1].split(".map_err", 1)[0]
     assert "&body," in first_exchange
     assert "&body" not in window.split("admitted_provider_send(", 1)[1]
     assert task.index("execution_send_lease(") < task.index("admitted_provider_send(")
-    assert task.index("admitted_provider_send(") < task.index("exchange_fenced_turn(")
-    assert task.index("exchange_fenced_turn(") < task.index("provider_exchange_unknown(")
+    assert task.index("admitted_provider_send(") < task.index("exchange_fenced_task_outcome(")
+    assert task.index("exchange_fenced_task_outcome(") < task.index("provider_exchange_unknown(")
     assert task.index("provider_exchange_unknown(") < task.index("confirm_agent_node_effect(")
-    mapped = task.split("exchange_fenced_turn(", 1)[1].split(".map_err", 1)[1].split("?;", 1)[0]
+    mapped = task.split("exchange_fenced_task_outcome(", 1)[1].split(".map_err", 1)[1].split("?;", 1)[0]
     assert "provider_exchange_unknown(" in mapped
     assert "false" in mapped
     assert "NOT_APPLIED" not in mapped
@@ -2317,14 +2317,14 @@ def test_worker_source_reads_the_saved_answer_before_the_dependent_provider() ->
     assert "NOT_APPLIED" not in lease_fn
     assert "CONFIRMED" not in lease_fn
     planner = (ROOT / "rust/crates/deepseek-worker/src/agent_plan_executor.rs").read_text(encoding="utf-8")
-    plan_send = planner.split("execution_send_lease(", 1)[1].split("exchange_fenced_turn(", 1)[0]
+    plan_send = planner.split("execution_send_lease(", 1)[1].split("exchange_fenced_task_outcome(", 1)[0]
     assert "admitted_provider_send(" in plan_send
     assert "confirm_agent_node_effect(" not in plan_send
-    plan_failure = planner.split("exchange_fenced_turn(", 1)[1].split("confirm_agent_node_effect(", 1)[0]
+    plan_failure = planner.split("exchange_fenced_task_outcome(", 1)[1].split("confirm_agent_node_effect(", 1)[0]
     assert "provider_exchange_unknown(" in plan_failure
     assert "false" in plan_failure
     assert "NOT_APPLIED" not in plan_failure
-    assert task.index("agent_task_prior_outputs_for(") < task.index("exchange_fenced_turn(")
+    assert task.index("agent_task_prior_outputs_for(") < task.index("exchange_fenced_task_outcome(")
     helper = rust.split("pub fn provider_body_from_outputs(", 1)[1].split("pub fn dependency_provider_body(", 1)[0]
     assert "worker_payload(" in helper
     assert "synthesis_payload(" in helper
@@ -2674,7 +2674,7 @@ def test_send_deadline_is_the_three_lease_minimum(monkeypatch: pytest.MonkeyPatc
     assert "install_signed_epoch(" not in body
     task = (ROOT / "rust/crates/deepseek-worker/src/agent_task_executor.rs").read_text(encoding="utf-8")
     before_send = task.split("let deadline = service.node_send_lease(&permit).await?;", 1)[1].split(
-        "exchange_fenced_turn(", 1
+        "exchange_fenced_task_outcome(", 1
     )[0]
     assert before_send.index("execution_send_lease(deadline, now)") < before_send.index("admitted_provider_send(")
     assert before_send.index("if !admit.allowed") < before_send.index("execution_send_budget(")
@@ -2684,7 +2684,7 @@ def test_send_deadline_is_the_three_lease_minimum(monkeypatch: pytest.MonkeyPatc
     assert between.index("execution_send_lease(") < between.index(".allowed")
     planner = (ROOT / "rust/crates/deepseek-worker/src/agent_plan_executor.rs").read_text(encoding="utf-8")
     plan_gate = planner.split("let deadline = service.node_send_lease(&permit).await?;", 1)[1].split(
-        "exchange_fenced_turn(", 1
+        "exchange_fenced_task_outcome(", 1
     )[0]
     assert plan_gate.index("execution_send_lease(") < plan_gate.index("admitted_provider_send(")
     assert "if !admit.allowed" in plan_gate
@@ -2759,7 +2759,7 @@ def test_send_budget_uses_only_the_live_minimum(monkeypatch: pytest.MonkeyPatch)
 
     task = (ROOT / "rust/crates/deepseek-worker/src/agent_task_executor.rs").read_text(encoding="utf-8")
     before_send = task.split("let deadline = service.node_send_lease(&permit).await?;", 1)[1].split(
-        "exchange_fenced_turn(", 1
+        "exchange_fenced_task_outcome(", 1
     )[0]
     assert before_send.index("if !admit.allowed") < before_send.index("execution_send_budget(")
     assert before_send.index("execution_send_budget(") < before_send.index("if !budget.armed")
@@ -2769,7 +2769,7 @@ def test_send_budget_uses_only_the_live_minimum(monkeypatch: pytest.MonkeyPatch)
     assert follow.index("execution_send_budget(") < follow.index("if follow_budget.armed")
     assert follow.index("if follow_budget.armed") < follow.index("if let Some(next_body) = follow {")
     planner = (ROOT / "rust/crates/deepseek-worker/src/agent_plan_executor.rs").read_text(encoding="utf-8")
-    plan_gate = planner.split("execution_send_lease(", 1)[1].split("exchange_fenced_turn(", 1)[0]
+    plan_gate = planner.split("execution_send_lease(", 1)[1].split("exchange_fenced_task_outcome(", 1)[0]
     assert "execution_send_budget(" in plan_gate
     assert plan_gate.index("if !admit.allowed") < plan_gate.index("execution_send_budget(")
     assert "if !budget.armed" in plan_gate
