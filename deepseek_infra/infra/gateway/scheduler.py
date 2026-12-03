@@ -29,7 +29,7 @@ import threading
 import time
 import urllib.error
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from typing import Any, Callable, Iterator
 
 from deepseek_infra.core.config import (
@@ -47,6 +47,12 @@ from deepseek_infra.core.config import (
     SCHEDULER_RATE_PER_SECOND,
 )
 from deepseek_infra.core.errors import AppError, ErrorCode
+from deepseek_infra.core.utils import open_sqlite_read_only
+from deepseek_infra.infra.native_runtime.authority import (
+    RuntimeMode,
+    assert_python_writer_allowed,
+    get_runtime_mode,
+)
 from deepseek_infra.infra.workspace import mutation_gate
 
 # Priorities: lower value = higher precedence (admitted first).
@@ -293,11 +299,29 @@ _DLQ_LOCK = threading.RLock()
 
 
 def _dlq_connect() -> sqlite3.Connection:
+    assert_python_writer_allowed("scheduler_dlq_store")
     SCHEDULER_DIR.mkdir(parents=True, exist_ok=True)
     return sqlite3.connect(SCHEDULER_DB, timeout=10, check_same_thread=False)
 
 
+@contextmanager
+def _dlq_read_connection(*, row_factory: bool = False) -> Iterator[sqlite3.Connection | None]:
+    if get_runtime_mode() == RuntimeMode.PYTHON_DISABLED:
+        ro_conn = open_sqlite_read_only(SCHEDULER_DB, row_factory=row_factory, timeout=10.0)
+        if ro_conn is None:
+            yield None
+            return
+        with _DLQ_LOCK, closing(ro_conn) as conn:
+            yield conn
+        return
+    with _DLQ_LOCK, _dlq_connect() as conn:
+        if row_factory:
+            conn.row_factory = sqlite3.Row
+        yield conn
+
+
 def _ensure_dlq_db() -> None:
+    assert_python_writer_allowed("scheduler_dlq_store")
     with _DLQ_LOCK, _dlq_connect() as conn:
         conn.execute(
             f"""
@@ -320,6 +344,7 @@ def record_dead_letter(*, kind: str, reason: str, key: str = "", attempts: int =
     """Append one dead letter (best-effort; never raises into the request path)."""
     if not SCHEDULER_DLQ_ENABLED:
         return
+    assert_python_writer_allowed("scheduler_dlq_store")
     try:
         with mutation_gate.mutation_scope(root=SCHEDULER_DIR.parent):
             _ensure_dlq_db()
@@ -341,8 +366,9 @@ def dead_letters(limit: int = 50) -> list[dict[str, Any]]:
         return []
     capped = max(1, min(int(limit or 50), 1000))
     try:
-        with _DLQ_LOCK, _dlq_connect() as conn:
-            conn.row_factory = sqlite3.Row
+        with _dlq_read_connection(row_factory=True) as conn:
+            if conn is None:
+                return []
             rows = conn.execute(
                 f"SELECT id, kind, key, reason, attempts, priority, created_at FROM {DLQ_TABLE} ORDER BY created_at DESC LIMIT ?",
                 (capped,),
@@ -368,7 +394,9 @@ def dlq_status() -> dict[str, Any]:
     if not SCHEDULER_DB.exists():
         return payload
     try:
-        with _DLQ_LOCK, _dlq_connect() as conn:
+        with _dlq_read_connection() as conn:
+            if conn is None:
+                return payload
             total = conn.execute(f"SELECT COUNT(*) FROM {DLQ_TABLE}").fetchone()
             grouped = conn.execute(f"SELECT reason, COUNT(*) FROM {DLQ_TABLE} GROUP BY reason").fetchall()
     except sqlite3.Error as exc:
@@ -383,6 +411,7 @@ def dlq_status() -> dict[str, Any]:
 def recover_orphans() -> int:
     """Reconcile the durable request queue on boot: stale running/queued rows from a
     crashed process are marked failed and dead-lettered (background recovery)."""
+    assert_python_writer_allowed("request_queue_store")
     if not GATEWAY_REQUEST_QUEUE_DB.exists():
         return 0
     cutoff = time.time() - max(1, int(SCHEDULER_ORPHAN_SECONDS))

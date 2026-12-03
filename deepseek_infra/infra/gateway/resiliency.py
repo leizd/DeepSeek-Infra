@@ -9,7 +9,8 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from typing import Any, Callable
+from contextlib import closing, contextmanager
+from typing import Any, Callable, Iterator
 
 from deepseek_infra.core.config import (
     GATEWAY_REQUEST_QUEUE_DB,
@@ -19,7 +20,13 @@ from deepseek_infra.core.config import (
     GATEWAY_REQUEST_QUEUE_MAX_ATTEMPTS,
     GATEWAY_REQUEST_QUEUE_MAX_BACKOFF_SECONDS,
 )
+from deepseek_infra.core.utils import open_sqlite_read_only
 from deepseek_infra.infra.gateway.context_manager import stable_json_dumps
+from deepseek_infra.infra.native_runtime.authority import (
+    RuntimeMode,
+    assert_python_writer_allowed,
+    get_runtime_mode,
+)
 
 RETRYABLE_HTTP_STATUS = {408, 425, 429, 502, 503, 504}
 _DB_LOCK = threading.RLock()
@@ -104,6 +111,21 @@ def open_with_resiliency(
     raise urllib.error.URLError(last_error or "DeepSeek request queue exhausted")
 
 
+@contextmanager
+def _queue_read_connection() -> Iterator[sqlite3.Connection | None]:
+    if get_runtime_mode() == RuntimeMode.PYTHON_DISABLED:
+        ro_conn = open_sqlite_read_only(GATEWAY_REQUEST_QUEUE_DB)
+        if ro_conn is None:
+            yield None
+            return
+        with _DB_LOCK, closing(ro_conn) as conn:
+            yield conn
+        return
+    _ensure_db()
+    with _connect() as conn:
+        yield conn
+
+
 def request_queue_status() -> dict[str, Any]:
     if not GATEWAY_REQUEST_QUEUE_ENABLED:
         return {
@@ -111,14 +133,16 @@ def request_queue_status() -> dict[str, Any]:
             "dbPath": str(GATEWAY_REQUEST_QUEUE_DB),
             "maxAttempts": int(GATEWAY_REQUEST_QUEUE_MAX_ATTEMPTS),
         }
+    rows: list[Any] = []
+    latest: Any = None
     try:
-        _ensure_db()
-        with _connect() as conn:
-            rows = conn.execute("SELECT status, COUNT(*) FROM request_queue_items GROUP BY status").fetchall()
-            latest = conn.execute(
-                "SELECT queue_id, kind, status, attempt_count, last_error, updated_at "
-                "FROM request_queue_items ORDER BY updated_at DESC LIMIT 1"
-            ).fetchone()
+        with _queue_read_connection() as conn:
+            if conn is not None:
+                rows = conn.execute("SELECT status, COUNT(*) FROM request_queue_items GROUP BY status").fetchall()
+                latest = conn.execute(
+                    "SELECT queue_id, kind, status, attempt_count, last_error, updated_at "
+                    "FROM request_queue_items ORDER BY updated_at DESC LIMIT 1"
+                ).fetchone()
     except sqlite3.Error as exc:
         return {
             "enabled": True,
@@ -270,11 +294,13 @@ def _check_cancel(cancel_checker: Callable[[], None] | None) -> None:
 
 
 def _connect() -> sqlite3.Connection:
+    assert_python_writer_allowed("request_queue_store")
     GATEWAY_REQUEST_QUEUE_DIR.mkdir(parents=True, exist_ok=True)
     return sqlite3.connect(GATEWAY_REQUEST_QUEUE_DB, timeout=10, check_same_thread=False)
 
 
 def _ensure_db() -> None:
+    assert_python_writer_allowed("request_queue_store")
     with _DB_LOCK, _connect() as conn:
         conn.execute(
             """
@@ -298,6 +324,7 @@ def _ensure_db() -> None:
 
 
 def _create_item(kind: str, payload: dict[str, Any], *, max_attempts: int) -> str:
+    assert_python_writer_allowed("request_queue_store")
     _ensure_db()
     queue_id = uuid.uuid4().hex
     now = time.time()
@@ -349,6 +376,7 @@ def _update_item(
     result: dict[str, Any],
     last_error: str | None,
 ) -> None:
+    assert_python_writer_allowed("request_queue_store")
     with _DB_LOCK, _connect() as conn:
         if last_error is None:
             conn.execute(

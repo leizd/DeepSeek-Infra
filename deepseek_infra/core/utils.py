@@ -7,9 +7,11 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import subprocess
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlencode, urlsplit, urlunsplit
 
@@ -247,4 +249,24 @@ def is_lan_ip(value: str) -> bool:
         and last_octet not in {0, 255}
     )
 
+
+def open_sqlite_read_only(
+    db_path: Path,
+    *,
+    row_factory: bool = False,
+    timeout: float = 10.0,
+    check_same_thread: bool = False,
+) -> sqlite3.Connection | None:
+    """Open an existing SQLite file in read-only URI mode, or return ``None`` if absent."""
+    if not db_path.exists():
+        return None
+    conn = sqlite3.connect(
+        f"{db_path.resolve().as_uri()}?mode=ro",
+        uri=True,
+        timeout=timeout,
+        check_same_thread=check_same_thread,
+    )
+    if row_factory:
+        conn.row_factory = sqlite3.Row
+    return conn
 

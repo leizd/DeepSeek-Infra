@@ -116,7 +116,7 @@ pub fn run_cache_cleanup_once(root: &Path) -> bool {
 /// Mark stale `running`/`queued`/`created` request queue items as failed and record
 /// dead letters in `.scheduler/scheduler.sqlite3`. Returns recovered count.
 pub fn recover_scheduler_orphans(root: &Path) -> usize {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("request_queue_store") {
         return 0;
     }
     let queue_db = root.join(".request-queue").join("queue.sqlite3");
@@ -164,7 +164,9 @@ pub fn recover_scheduler_orphans(root: &Path) -> usize {
     }
     drop(conn);
 
-    if env_bool_default("SCHEDULER_DLQ_ENABLED", true) {
+    if crate::may_write_native_store("scheduler_dlq_store")
+        && env_bool_default("SCHEDULER_DLQ_ENABLED", true)
+    {
         let max_rows = env_i64_clamped("SCHEDULER_DLQ_MAX_ROWS", 500, 10, 100_000);
         let sched_dir = root.join(".scheduler");
         if fs::create_dir_all(&sched_dir).is_ok() {

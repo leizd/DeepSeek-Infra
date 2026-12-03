@@ -822,7 +822,7 @@ const MEMORY_VECTOR_INDEX_NOT_REPRODUCIBLE: &str = "NATIVE_MEMORY_VECTOR_INDEX_N
 ///    4.9.4. A store that is **not** here stays refused whatever the mode says — setting the mode alone
 ///    must not be able to enable a store nobody declared — which is why the list is the second
 ///    condition rather than a detail of the first. A test pins it as a subset of the contract's.
-pub(crate) const DECLARED_NATIVE_DATA_DOMAINS: [&str; 22] = [
+pub(crate) const DECLARED_NATIVE_DATA_DOMAINS: [&str; 28] = [
     "memory_store",
     // The append-only catalog chain under `.backup-catalog/` and
     // `.backups/catalog/catalog-v1.jsonl`. Every Python mutation funnels through
@@ -871,6 +871,18 @@ pub(crate) const DECLARED_NATIVE_DATA_DOMAINS: [&str; 22] = [
     "resilience_scheduler_store",
     // Resilience capacity forecast snapshots under `.resilience-capacity/`.
     "resilience_capacity_store",
+    // Automation definitions, run history, and per-automation state under `.automation/`.
+    "automation_store",
+    // Semantic prompt/embedding response cache under `.semantic-cache/cache.sqlite3`.
+    "semantic_cache_store",
+    // Durable upstream retry request queue under `.request-queue/queue.sqlite3`.
+    "request_queue_store",
+    // Durable scheduler dead-letter queue under `.scheduler/scheduler.sqlite3`.
+    "scheduler_dlq_store",
+    // Daily token/cost budget ledger under `.budget/budget.sqlite3`.
+    "budget_ledger_store",
+    // Append-only tool/external-MCP policy audit journal under `.tool-audit/audit.jsonl`.
+    "tool_audit_store",
 ];
 
 /// Whether this process may write the store `domain` names.
@@ -1133,7 +1145,9 @@ async fn chat_completions(
                 i64::try_from(trace_started.elapsed().as_millis()).unwrap_or(i64::MAX);
             let completion =
                 chat_execution::openai_completion_response(&result, &model, now_unix_seconds());
-            if python_is_de_authorised() {
+            if may_write_native_store("budget_ledger_store")
+                || may_write_native_store("observability_trace_store")
+            {
                 let trace_root = root.clone();
                 let trace_model = model.clone();
                 let trace_in = json!({"model": trace_model});
@@ -1192,7 +1206,7 @@ async fn record_openai_trace(
     output: Value,
     error: String,
 ) {
-    if !python_is_de_authorised() {
+    if !may_write_native_store("observability_trace_store") {
         return;
     }
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
@@ -1746,6 +1760,14 @@ mod tests {
         assert!(!may_write_native_store("backup_component_cache_store"));
         assert!(!may_write_native_store("resilience_scheduler_store"));
         assert!(!may_write_native_store("resilience_capacity_store"));
+        assert!(!may_write_native_store("observability_trace_store"));
+        assert!(!may_write_native_store("backup_drain_store"));
+        assert!(!may_write_native_store("automation_store"));
+        assert!(!may_write_native_store("semantic_cache_store"));
+        assert!(!may_write_native_store("request_queue_store"));
+        assert!(!may_write_native_store("scheduler_dlq_store"));
+        assert!(!may_write_native_store("budget_ledger_store"));
+        assert!(!may_write_native_store("tool_audit_store"));
         // With the Go flag still set, the mode alone flips it: the store's owner is a mode question.
         let _mode = EnvGuard::with(&[("DEEPSEEK_RUNTIME_MODE", "python_disabled")]);
         assert!(python_is_de_authorised());
@@ -1757,6 +1779,14 @@ mod tests {
         assert!(may_write_native_store("backup_component_cache_store"));
         assert!(may_write_native_store("resilience_scheduler_store"));
         assert!(may_write_native_store("resilience_capacity_store"));
+        assert!(may_write_native_store("observability_trace_store"));
+        assert!(may_write_native_store("backup_drain_store"));
+        assert!(may_write_native_store("automation_store"));
+        assert!(may_write_native_store("semantic_cache_store"));
+        assert!(may_write_native_store("request_queue_store"));
+        assert!(may_write_native_store("scheduler_dlq_store"));
+        assert!(may_write_native_store("budget_ledger_store"));
+        assert!(may_write_native_store("tool_audit_store"));
         // A third condition, in effect: the contract declaring a domain does not make *this* gateway
         // its writer. `s3_minio_streaming` is declared python -> rust, and the gateway must still
         // refuse it — an undeclared-here store stays refused whatever the mode says.
@@ -2444,6 +2474,181 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         let response: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(response["code"], "invalid_metadata");
+    }
+
+    #[tokio::test]
+    async fn native_auxiliary_stores_refuse_writes_unless_python_disabled() {
+        let _env = EnvLock::acquire();
+        let cache_payload = json!({
+            "model": "deepseek-v4-pro",
+            "messages": [{"role": "user", "content": "Native auxiliary store test prompt"}]
+        });
+        let usage = json!({"prompt_tokens": 100, "completion_tokens": 25});
+
+        {
+            let guard = EnvGuard::with(&[("DEEPSEEK_RUNTIME_MODE", "")]);
+            let root = guard._root.path();
+            let assembly = assembly_env::NativeAssembly::with_root(root.to_path_buf());
+            assert!(
+                trace_writer::record_complete_trace(
+                    root,
+                    trace_writer::TraceRecordInput {
+                        kind: "chat",
+                        title: "chat:deepseek-v4-pro",
+                        status: "completed",
+                        duration_ms: 5,
+                        metadata: &json!({"model": "deepseek-v4-pro"}),
+                        span_name: "chat.completions",
+                        span_kind: "deepseek_api",
+                        input: &json!({"model": "deepseek-v4-pro"}),
+                        output: &json!({"ok": true}),
+                        error: "",
+                    },
+                )
+                .is_none()
+            );
+            assert!(!root.join(".traces").exists());
+
+            gateway_resiliency::record_dead_letter(
+                root,
+                true,
+                500,
+                gateway_resiliency::DeadLetterInput {
+                    kind: "deepseek_json",
+                    key: "k",
+                    reason: "retry_exhausted",
+                    attempts: 1,
+                    priority: 0,
+                    detail: "",
+                },
+            );
+            assert!(!root.join(".scheduler").exists());
+
+            assert!(
+                chat_ndjson::record_turn_spend(
+                    &assembly,
+                    &json!({}),
+                    "deepseek-v4-pro",
+                    &usage,
+                    1,
+                    0,
+                )
+                .is_none()
+            );
+            assert!(!root.join(".budget").exists());
+
+            assert!(
+                semantic_cache::store(
+                    root,
+                    &cache_payload,
+                    &cache_payload,
+                    "deepseek-v4-pro",
+                    "Detailed native auxiliary store response text for verification.",
+                    "",
+                    &usage,
+                    false,
+                )
+                .is_none()
+            );
+            assert!(semantic_cache::lookup(root, &cache_payload, &cache_payload).is_none());
+            assert!(!root.join(".semantic-cache").exists());
+            assert_eq!(background_workers::recover_scheduler_orphans(root), 0);
+            assert_eq!(backup_drain_routes::process_pending_drains(root, 4), 0);
+
+            let (status, resp) = send_request(
+                create_app(),
+                "POST",
+                "/api/semantic-cache",
+                Some(r#"{"action":"clear"}"#.to_string()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let error: serde_json::Value = serde_json::from_str(&resp).unwrap();
+            assert_eq!(error["code"], "NATIVE_SEMANTIC_CACHE_WRITE_NOT_OWNED");
+        }
+
+        {
+            let guard = EnvGuard::with(&[("DEEPSEEK_RUNTIME_MODE", "python_disabled")]);
+            let root = guard._root.path();
+            let assembly = assembly_env::NativeAssembly::with_root(root.to_path_buf());
+            assert!(
+                trace_writer::record_complete_trace(
+                    root,
+                    trace_writer::TraceRecordInput {
+                        kind: "chat",
+                        title: "chat:deepseek-v4-pro",
+                        status: "completed",
+                        duration_ms: 5,
+                        metadata: &json!({"model": "deepseek-v4-pro"}),
+                        span_name: "chat.completions",
+                        span_kind: "deepseek_api",
+                        input: &json!({"model": "deepseek-v4-pro"}),
+                        output: &json!({"ok": true}),
+                        error: "",
+                    },
+                )
+                .is_some()
+            );
+            assert!(root.join(".traces/traces.sqlite3").is_file());
+
+            gateway_resiliency::record_dead_letter(
+                root,
+                true,
+                500,
+                gateway_resiliency::DeadLetterInput {
+                    kind: "deepseek_json",
+                    key: "k",
+                    reason: "retry_exhausted",
+                    attempts: 1,
+                    priority: 0,
+                    detail: "",
+                },
+            );
+            assert!(root.join(".scheduler/scheduler.sqlite3").is_file());
+
+            assert!(
+                chat_ndjson::record_turn_spend(
+                    &assembly,
+                    &json!({}),
+                    "deepseek-v4-pro",
+                    &usage,
+                    1,
+                    0,
+                )
+                .is_some()
+            );
+            assert!(root.join(".budget").is_dir());
+
+            let stored = semantic_cache::store(
+                root,
+                &cache_payload,
+                &cache_payload,
+                "deepseek-v4-pro",
+                "Detailed native auxiliary store response text for verification.",
+                "",
+                &usage,
+                false,
+            )
+            .expect("semantic cache store returns diagnostics");
+            assert_eq!(stored["stored"], json!(true));
+            assert!(root.join(".semantic-cache/cache.sqlite3").is_file());
+            assert!(
+                semantic_cache::lookup(root, &cache_payload, &cache_payload)
+                    .and_then(|outcome| outcome.hit)
+                    .is_some()
+            );
+
+            let (status, resp) = send_request(
+                create_app(),
+                "POST",
+                "/api/semantic-cache",
+                Some(r#"{"action":"clear"}"#.to_string()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let cleared: serde_json::Value = serde_json::from_str(&resp).unwrap();
+            assert_eq!(cleared["ok"], json!(true));
+        }
     }
 }
 

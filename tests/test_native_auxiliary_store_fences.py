@@ -120,3 +120,193 @@ def test_run_summary_redacts_credential_fields_and_keeps_input_order() -> None:
     assert analytics.summarize_payload(payload) == "topic=Retained topic, apiKey=[redacted], AUTHORIZATION=[redacted], TavilyApiKey=[redacted]"
     sanitized = observability.sanitize_value(payload, limit=1000)
     assert sanitized == {"topic": "Retained topic", "apiKey": "[redacted]", "AUTHORIZATION": "[redacted]", "TavilyApiKey": "[redacted]"}
+
+
+def test_auxiliary_runtime_stores_deny_python_writes_while_preserving_reads(
+    tmp_settings: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import urllib.request
+
+    from deepseek_infra.infra.automation import actions, history, registry
+    from deepseek_infra.infra.gateway import budget_manager, resiliency, scheduler, semantic_cache
+    from deepseek_infra.infra.tool_runtime import tool_policy
+
+    audit_dir = tmp_settings / ".tool-audit"
+    monkeypatch.setattr(tool_policy, "TOOL_POLICY_AUDIT_ENABLED", True)
+    monkeypatch.setattr(tool_policy, "TOOL_POLICY_AUDIT_DIR", audit_dir)
+    monkeypatch.setattr(tool_policy, "TOOL_POLICY_AUDIT_LOG", audit_dir / "audit.jsonl")
+    monkeypatch.setattr(scheduler, "GATEWAY_REQUEST_QUEUE_DB", tmp_settings / ".request-queue" / "queue.sqlite3")
+
+    # Check read handback on an uninitialized workspace BEFORE writing anything in Python.
+    monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", "python_disabled")
+    assert budget_manager.daily_spend("project:aux")["totalTokens"] == 0
+    assert not budget_manager.BUDGET_DIR.exists()
+    assert resiliency.request_queue_status()["counts"] == {}
+    assert not resiliency.GATEWAY_REQUEST_QUEUE_DIR.exists()
+    assert semantic_cache.status()["items"] == 0
+    assert not semantic_cache.SEMANTIC_CACHE_DIR.exists()
+    assert scheduler.dlq_status()["count"] == 0
+    assert not scheduler.SCHEDULER_DIR.exists()
+    assert registry.list_automations() == []
+    assert tool_policy.read_recent_audit() == []
+
+    # Under go_authoritative (control plane cutover), Rust data stores must remain Python-writable.
+    monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", "go_authoritative")
+    monkeypatch.setenv("DEEPSEEK_GO_CONTROL", "1")
+    budget_manager.record_spend("project:aux", prompt_tokens=100, completion_tokens=50, cost_usd=0.01, model_calls=1)
+    assert budget_manager.daily_spend("project:aux")["totalTokens"] == 150
+
+    # Under default mode, populate all 6 stores cleanly so read handback can be verified next.
+    monkeypatch.delenv("DEEPSEEK_RUNTIME_MODE", raising=False)
+    monkeypatch.delenv("DEEPSEEK_GO_CONTROL", raising=False)
+
+    created_auto = registry.create_automation(
+        {
+            "name": "Nightly audit",
+            "trigger": {"type": "manual"},
+            "action": {"type": "project_summary", "projectId": ""},
+        }
+    )
+    auto_id = created_auto["automationId"]
+    history.record_run(
+        {
+            "runId": "run-1",
+            "automationId": auto_id,
+            "status": "success",
+            "startedAtMs": 1000,
+            "finishedAtMs": 1200,
+        }
+    )
+    actions._write_state(auto_id, {"lastHash": "abc"})
+
+    cache_payload = {"model": "deepseek-v4-pro", "messages": [{"role": "user", "content": "Explain native store cutover"}]}
+    cache_body = {"model": "deepseek-v4-pro", "messages": [{"role": "user", "content": "Explain native store cutover"}]}
+    stored = semantic_cache.store(
+        cache_payload,
+        cache_body,
+        {"model": "deepseek-v4-pro", "content": "Native stores use single-writer fences to prevent split brain cleanly."},
+    )
+    assert stored["stored"] is True
+
+    class _ImmediateResp:
+        def read(self) -> bytes:
+            return b"ok"
+
+    monkeypatch.setattr(resiliency.urllib.request, "urlopen", lambda req, timeout: _ImmediateResp())
+    resiliency.open_with_resiliency(
+        urllib.request.Request("https://api.example.test", data=b"{}"),
+        timeout=1,
+        kind="aux-test",
+        payload={"fingerprint": "aux-1"},
+    )
+    scheduler.record_dead_letter(kind="deepseek_json", reason="retry_exhausted", key="aux", attempts=2)
+
+    policy = tool_policy.ToolPolicy(capability="critic", audit=True, scope="project:aux")
+    policy.evaluate("web_search", {"query": "q", "intent": "general"})
+    tool_policy.write_external_audit_entry(
+        server="fs",
+        tool="read",
+        bridged_tool="mcp__fs__read",
+        args_hash="sha256:0000",
+        policy_verdict="allow",
+        risk="low",
+        latency_ms=5,
+    )
+
+    # Now flip to python_disabled: Python reads succeed without mutation; every Python write raises.
+    monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", "python_disabled")
+
+    assert len(registry.list_automations()) == 1
+    assert len(history.list_runs(automation_id=auto_id)) == 1
+    assert actions._load_state(auto_id) == {"lastHash": "abc"}
+    for deny_auto in [
+        lambda: registry.create_automation({"name": "Denied", "trigger": {"type": "manual"}, "action": {"type": "project_summary"}}),
+        lambda: history.record_run({"runId": "run-2", "automationId": auto_id, "status": "success"}),
+        lambda: actions._write_state(auto_id, {"lastHash": "denied"}),
+    ]:
+        with pytest.raises(PythonWriterMechanicallyDeniedError, match="automation_store"):
+            deny_auto()
+    with pytest.raises(PythonWriterMechanicallyDeniedError, match="generated_files_store"):
+        actions._persist_content_outputs(
+            {"projectId": "p1", "output": {"createArtifact": True}},
+            run_id="run-1",
+            title="Denied",
+            content="hello",
+            item_type="note",
+            save_item=False,
+        )
+    assert not (tmp_settings / ".generated").exists()
+    assert len(registry.list_automations()) == 1
+    assert len(history.list_runs(automation_id=auto_id)) == 1
+    assert actions._load_state(auto_id) == {"lastHash": "abc"}
+
+    assert semantic_cache.status()["items"] == 1
+    hit = semantic_cache.lookup(cache_payload, cache_body)
+    assert hit.hit is True
+    for deny_cache in [
+        semantic_cache.connect_db,
+        lambda: semantic_cache.store(cache_payload, cache_body, {"content": "Another valid long response for test."}),
+        semantic_cache.clear,
+        lambda: semantic_cache.touch_cache("missing"),
+    ]:
+        with pytest.raises(PythonWriterMechanicallyDeniedError, match="semantic_cache_store"):
+            deny_cache()
+    assert semantic_cache.status()["items"] == 1
+    assert semantic_cache.status()["hits"] == 0
+
+    assert resiliency.request_queue_status()["counts"]["succeeded"] == 1
+    for deny_queue in [
+        resiliency._connect,
+        resiliency._ensure_db,
+        lambda: resiliency._create_item("aux", {}, max_attempts=1),
+        lambda: resiliency._update_item("id", "failed", 1, next_attempt_at=0.0, result={}, last_error="err"),
+        lambda: resiliency.open_with_resiliency(
+            urllib.request.Request("https://api.example.test", data=b"{}"),
+            timeout=1,
+            kind="aux-denied",
+            payload={"fingerprint": "aux-denied"},
+        ),
+        scheduler.recover_orphans,
+    ]:
+        with pytest.raises(PythonWriterMechanicallyDeniedError, match="request_queue_store"):
+            deny_queue()
+
+    assert scheduler.dlq_status()["count"] == 1
+    assert len(scheduler.dead_letters(10)) == 1
+    for deny_dlq in [
+        scheduler._dlq_connect,
+        scheduler._ensure_dlq_db,
+        lambda: scheduler.record_dead_letter(kind="deepseek_json", reason="denied"),
+    ]:
+        with pytest.raises(PythonWriterMechanicallyDeniedError, match="scheduler_dlq_store"):
+            deny_dlq()
+    assert scheduler.dlq_status()["count"] == 1
+
+    assert budget_manager.daily_spend("project:aux")["totalTokens"] == 150
+    for deny_budget in [
+        budget_manager.connect_db,
+        lambda: budget_manager.record_spend("project:aux", prompt_tokens=999),
+        lambda: budget_manager.record_request_spend({}, "deepseek-v4-pro", {"prompt_tokens": 10}),
+    ]:
+        with pytest.raises(PythonWriterMechanicallyDeniedError, match="budget_ledger_store"):
+            deny_budget()
+    assert budget_manager.daily_spend("project:aux")["totalTokens"] == 150
+
+    before_audit = tool_policy.read_recent_audit(10)
+    assert len(before_audit) == 2
+    for deny_audit in [
+        lambda: policy.evaluate("web_search", {"query": "denied", "intent": "general"}),
+        lambda: tool_policy.write_external_audit_entry(
+            server="fs",
+            tool="write",
+            bridged_tool="mcp__fs__write",
+            args_hash="sha256:1111",
+            policy_verdict="deny",
+            risk="medium",
+            latency_ms=2,
+        ),
+    ]:
+        with pytest.raises(PythonWriterMechanicallyDeniedError, match="tool_audit_store"):
+            deny_audit()
+    assert len(tool_policy.read_recent_audit(10)) == 2
+

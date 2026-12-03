@@ -133,6 +133,9 @@ def _load_runs() -> list[dict[str, Any]]:
 
 
 def _write_runs(runs: list[dict[str, Any]]) -> None:
+    from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
+
+    assert_python_writer_allowed("automation_store")
     write_json_atomic(store_path(), {"runs": runs[-MAX_RUNS:]})
 
 

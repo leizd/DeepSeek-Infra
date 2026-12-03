@@ -158,18 +158,20 @@ pub async fn api_chat(
                 turn, executor, query, config, prefetch, router, started,
             );
         }
-        let result = if !cascade_on && !prefetch && crate::python_is_de_authorised() {
-            complete_nonstream_with_cache(turn, &executor, config, started).await
-        } else {
-            let mut answer =
-                crate::chat_cascade::complete(turn, &executor, query, config, prefetch, &router)
-                    .await;
-            if let Ok(ref mut doc) = answer {
-                ensure_answer_cost(&cascade_assembly, &req_payload, &req_model, doc).await;
-                attach_answer_trace(&root, &req_payload, &req_model, false, started, doc).await;
-            }
-            answer
-        };
+        let result =
+            if !cascade_on && !prefetch && crate::may_write_native_store("semantic_cache_store") {
+                complete_nonstream_with_cache(turn, &executor, config, started).await
+            } else {
+                let mut answer = crate::chat_cascade::complete(
+                    turn, &executor, query, config, prefetch, &router,
+                )
+                .await;
+                if let Ok(ref mut doc) = answer {
+                    ensure_answer_cost(&cascade_assembly, &req_payload, &req_model, doc).await;
+                    attach_answer_trace(&root, &req_payload, &req_model, false, started, doc).await;
+                }
+                answer
+            };
         return match result {
             Ok(answer) => Json(answer).into_response(),
             Err(error) => {
@@ -218,7 +220,7 @@ pub async fn api_chat(
         Ok(prepared) => prepared,
         Err(error) => return app_error(error),
     };
-    let semantic_lookup_diag = if crate::python_is_de_authorised() {
+    let semantic_lookup_diag = if crate::may_write_native_store("semantic_cache_store") {
         let lookup_root = root.clone();
         let lookup_payload = payload.clone();
         let lookup_body = prepared.body.clone();
@@ -538,7 +540,7 @@ pub(crate) async fn ensure_answer_cost(
     default_model: &str,
     answer: &mut Value,
 ) {
-    if !crate::python_is_de_authorised()
+    if !crate::may_write_native_store("budget_ledger_store")
         || answer
             .pointer("/diagnostics/costUsd")
             .and_then(Value::as_f64)
@@ -593,7 +595,7 @@ pub(crate) async fn attach_answer_trace(
     started: Instant,
     answer: &mut Value,
 ) {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("observability_trace_store") {
         return;
     }
     let model_name = answer
@@ -634,7 +636,7 @@ pub(crate) async fn record_chat_error_trace(
     started: Instant,
     error: &str,
 ) {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("observability_trace_store") {
         return;
     }
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
@@ -664,7 +666,7 @@ pub(crate) fn record_turn_spend(
     tool_calls: i64,
     search_calls: i64,
 ) -> Option<Value> {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("budget_ledger_store") {
         return None;
     }
     let ((view, _err), _) = assembly.with_env(|env| {
@@ -1017,7 +1019,7 @@ pub(crate) async fn complete_nonstream(
         ),
         &completed.usage,
     );
-    if crate::python_is_de_authorised() {
+    if crate::may_write_native_store("budget_ledger_store") {
         let budget_assembly = turn.assembly.clone();
         let budget_payload = turn.payload.clone();
         let budget_model = completed.turn.model.clone();
@@ -1515,7 +1517,10 @@ fn ndjson_response_with_options(
                 &accumulator.usage(),
             );
             if let Some(tel) = telemetry {
-                if crate::python_is_de_authorised() {
+                if crate::may_write_native_store("semantic_cache_store")
+                    || crate::may_write_native_store("budget_ledger_store")
+                    || crate::may_write_native_store("observability_trace_store")
+                {
                     let has_side_effects =
                         latest_search.is_some() || any_suggestions || tool_call_count > 0;
                     let trace_model = accumulator.model().to_string();
@@ -1529,7 +1534,8 @@ fn ndjson_response_with_options(
                     let duration_ms =
                         i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
                     let lookup_diag = tel.semantic_lookup_diag;
-                    let should_store = lookup_diag.is_some();
+                    let should_store = lookup_diag.is_some()
+                        && crate::may_write_native_store("semantic_cache_store");
                     let store_root = tel.root;
                     let store_assembly = tel.assembly;
                     let store_payload = tel.payload;
@@ -1601,7 +1607,7 @@ fn ndjson_response_with_options(
             }
             yield Ok(Bytes::from(encode_stream_event(&accumulator.done(diagnostics))));
         } else if let Some(tel) = telemetry {
-            if crate::python_is_de_authorised() {
+            if crate::may_write_native_store("observability_trace_store") {
                 let duration_ms =
                     i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
                 let req_query = deepseek_policy::core_utils::latest_user_query(&tel.payload);

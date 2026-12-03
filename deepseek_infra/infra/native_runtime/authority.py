@@ -118,6 +118,17 @@ RUST_DATA_DOMAINS = frozenset(
         "authority_retention_store",
         "resilience_scheduler_store",
         "resilience_capacity_store",
+        # Auxiliary runtime stores written by deepseek-gateway under python_disabled and
+        # mechanically fenced in Python: automation definitions/runs/state (.automation/),
+        # semantic cache SQLite (.semantic-cache/), request queue SQLite (.request-queue/),
+        # scheduler dead-letter queue (.scheduler/), daily spend ledger (.budget/), and
+        # append-only tool/external-MCP audit log (.tool-audit/).
+        "automation_store",
+        "semantic_cache_store",
+        "request_queue_store",
+        "scheduler_dlq_store",
+        "budget_ledger_store",
+        "tool_audit_store",
     }
 )
 

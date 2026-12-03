@@ -154,7 +154,9 @@ pub(crate) struct TraceRecordInput<'a> {
 /// Readiness check for tracing in `python_disabled` mode.
 /// Returns `(tracing_state, overall_status)` without mutating `.traces/`.
 pub(crate) fn readyz_tracing_check(root: &Path) -> (&'static str, &'static str) {
-    if !crate::python_is_de_authorised() || !env_bool("TRACE_ENABLED", true) {
+    if !crate::may_write_native_store("observability_trace_store")
+        || !env_bool("TRACE_ENABLED", true)
+    {
         return ("disabled", "ready");
     }
     let db_path = root.join(".traces").join("traces.sqlite3");
@@ -180,7 +182,7 @@ pub(crate) fn record_complete_trace(root: &Path, entry: TraceRecordInput<'_>) ->
     record_complete_trace_if_allowed(
         root,
         entry,
-        crate::python_is_de_authorised(),
+        crate::may_write_native_store("observability_trace_store"),
         env_bool("TRACE_ENABLED", true),
     )
 }

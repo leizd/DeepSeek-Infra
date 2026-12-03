@@ -315,6 +315,9 @@ def _persist_content_outputs(
     artifact_ids: list[str] = []
     saved_ids: list[str] = []
     if project_id and output.get("createArtifact", True):
+        from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
+
+        assert_python_writer_allowed("generated_files_store")
         artifact_type = str(output.get("artifactType") or "markdown")
         suffix = "md" if artifact_type == "markdown" else artifact_type
         target_dir = config.GENERATED_DIR / "automation" / project_id
@@ -352,6 +355,9 @@ def _load_state(automation_id: str) -> dict[str, Any]:
 
 
 def _write_state(automation_id: str, state: dict[str, Any]) -> None:
+    from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
+
+    assert_python_writer_allowed("automation_store")
     write_json_atomic(_state_path(automation_id), state)
 
 

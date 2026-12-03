@@ -881,7 +881,7 @@ async fn write_external_audit_async(
     let Some(root) = root else {
         return;
     };
-    if !audit_enabled || !crate::python_is_de_authorised() {
+    if !audit_enabled || !crate::may_write_native_store("tool_audit_store") {
         return;
     }
     let root = root.to_path_buf();

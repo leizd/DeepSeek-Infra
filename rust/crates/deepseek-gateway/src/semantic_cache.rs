@@ -374,7 +374,7 @@ fn fetch_candidates(
 }
 
 pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<CacheLookupOutcome> {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("semantic_cache_store") {
         return None;
     }
     let settings = SemanticCacheSettings::from_env();
@@ -602,7 +602,7 @@ pub(crate) fn store(
     usage: &Value,
     has_side_effects: bool,
 ) -> Option<Value> {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("semantic_cache_store") {
         return None;
     }
     let settings = SemanticCacheSettings::from_env();

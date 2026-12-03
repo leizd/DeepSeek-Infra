@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 import threading
+from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -32,6 +33,12 @@ from deepseek_infra.core.config import (
     BUDGET_POLICY,
     BUDGET_PRICING,
     BUDGET_TRACKING_ENABLED,
+)
+from deepseek_infra.core.utils import open_sqlite_read_only
+from deepseek_infra.infra.native_runtime.authority import (
+    RuntimeMode,
+    assert_python_writer_allowed,
+    get_runtime_mode,
 )
 
 logger = logging.getLogger("deepseek_infra.budget")
@@ -191,6 +198,7 @@ def budget_scope(payload: dict[str, Any]) -> str:
 
 
 def connect_db() -> sqlite3.Connection:
+    assert_python_writer_allowed("budget_ledger_store")
     BUDGET_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(BUDGET_DB)
     conn.row_factory = sqlite3.Row
@@ -200,6 +208,7 @@ def connect_db() -> sqlite3.Connection:
 
 
 def initialize_schema(conn: sqlite3.Connection) -> None:
+    assert_python_writer_allowed("budget_ledger_store")
     conn.execute(
         f"""
         CREATE TABLE IF NOT EXISTS {SPEND_TABLE} (
@@ -231,6 +240,7 @@ def record_spend(
     """Accumulate today's spend for a scope (daily rows reset implicitly by date)."""
     if not BUDGET_TRACKING_ENABLED:
         return
+    assert_python_writer_allowed("budget_ledger_store")
     day = today()
     try:
         with _db_lock, connect_db() as conn:
@@ -281,12 +291,22 @@ def daily_spend(scope: str = "global", day: str | None = None) -> dict[str, Any]
     if not BUDGET_DB.exists():
         return empty
     try:
-        with _db_lock, connect_db() as conn:
-            initialize_schema(conn)
-            row = conn.execute(
-                f"SELECT * FROM {SPEND_TABLE} WHERE scope = ? AND day = ?",
-                (str(scope or "global"), resolved_day),
-            ).fetchone()
+        if get_runtime_mode() == RuntimeMode.PYTHON_DISABLED:
+            ro_conn = open_sqlite_read_only(BUDGET_DB, row_factory=True)
+            if ro_conn is None:
+                return empty
+            with _db_lock, closing(ro_conn) as conn:
+                row = conn.execute(
+                    f"SELECT * FROM {SPEND_TABLE} WHERE scope = ? AND day = ?",
+                    (str(scope or "global"), resolved_day),
+                ).fetchone()
+        else:
+            with _db_lock, connect_db() as conn:
+                initialize_schema(conn)
+                row = conn.execute(
+                    f"SELECT * FROM {SPEND_TABLE} WHERE scope = ? AND day = ?",
+                    (str(scope or "global"), resolved_day),
+                ).fetchone()
     except Exception as exc:
         set_last_error(f"budget read failed: {exc}")
         return empty

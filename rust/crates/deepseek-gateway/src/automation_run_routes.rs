@@ -518,7 +518,7 @@ pub(crate) fn execute_run(automation_id: &str, payload: &Value) -> Result<Value,
     // with no registry read and no history write.
     let now = parse_now(payload)?;
     let automation = crate::automation_definition_routes::find_automation(automation_id)?;
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("automation_store") {
         return Err(crate::automation_definition_routes::write_not_owned());
     }
     let trigger = match payload.get("trigger") {

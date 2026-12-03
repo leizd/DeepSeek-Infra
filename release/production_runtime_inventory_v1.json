@@ -270,7 +270,13 @@
     "backup_retention_store",
     "authority_retention_store",
     "resilience_scheduler_store",
-    "resilience_capacity_store"
+    "resilience_capacity_store",
+    "automation_store",
+    "semantic_cache_store",
+    "request_queue_store",
+    "scheduler_dlq_store",
+    "budget_ledger_store",
+    "tool_audit_store"
   ],
   "ownership_domains_current_owner_rust": [
     "public_http_listener",

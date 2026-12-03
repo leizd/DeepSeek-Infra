@@ -696,7 +696,7 @@ pub(crate) fn record_dead_letter(
     dlq_max_rows: i64,
     entry: DeadLetterInput<'_>,
 ) {
-    if !crate::python_is_de_authorised() || !dlq_enabled {
+    if !crate::may_write_native_store("scheduler_dlq_store") || !dlq_enabled {
         return;
     }
     let Ok(_scope) = mutation_gate::mutation_scope(None, root) else {
@@ -827,7 +827,7 @@ pub(crate) fn request_payload_summary(body: &Value) -> (String, String) {
 }
 
 fn create_queue_item(root: &Path, kind: &str, body: &Value, max_attempts: usize) -> Option<String> {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("request_queue_store") {
         return None;
     }
     let _scope = mutation_gate::mutation_scope(None, root).ok()?;
@@ -868,7 +868,7 @@ fn update_queue_item(
     result: &Value,
     last_error: Option<&str>,
 ) {
-    if !crate::python_is_de_authorised() || queue_id.is_empty() {
+    if !crate::may_write_native_store("request_queue_store") || queue_id.is_empty() {
         return;
     }
     let Ok(_scope) = mutation_gate::mutation_scope(None, root) else {

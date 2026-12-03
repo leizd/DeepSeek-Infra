@@ -144,7 +144,7 @@ fn clear_cache_db(db_path: &std::path::Path) -> Result<(), String> {
 }
 
 fn clear_semantic_cache(root: &std::path::Path) -> Result<Value, AppError> {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("semantic_cache_store") {
         return Err(AppError {
             message: "The semantic cache is still written by the Python runtime, so this gateway refuses to clear it."
                 .to_string(),

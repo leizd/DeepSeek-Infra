@@ -433,7 +433,7 @@ async fn record_agent_error_trace(
     started: Instant,
     error: &str,
 ) {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("observability_trace_store") {
         return;
     }
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
@@ -701,7 +701,9 @@ pub(crate) async fn response(
             "agentTokenBudgetUsed":final_schedule.used_tokens.saturating_add(synthesis_tokens),"agentTokenBudgetLimit":final_schedule.token_limit,
             "agentTokenByAgent":token_by_agent,"agentCostUsd":rounded_cost
         });
-        if crate::python_is_de_authorised() {
+        if crate::may_write_native_store("budget_ledger_store")
+            || crate::may_write_native_store("observability_trace_store")
+        {
             let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
             let spend_assembly = turn.assembly;
             let spend_payload = turn.payload;

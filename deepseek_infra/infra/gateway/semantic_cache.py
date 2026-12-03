@@ -12,8 +12,9 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from deepseek_infra.core.config import (
     SEMANTIC_CACHE_ATTACHMENTS,
@@ -28,8 +29,13 @@ from deepseek_infra.core.config import (
     SEMANTIC_CACHE_TTL_SECONDS,
     SEMANTIC_CACHE_VERSION,
 )
-from deepseek_infra.core.utils import latest_user_query
+from deepseek_infra.core.utils import latest_user_query, open_sqlite_read_only
 from deepseek_infra.infra.gateway.chat_payload import count_payload_attachments
+from deepseek_infra.infra.native_runtime.authority import (
+    RuntimeMode,
+    assert_python_writer_allowed,
+    get_runtime_mode,
+)
 from deepseek_infra.infra.rag.local_rag import cosine_similarity, embed_text, embedding_pipeline
 from deepseek_infra.infra.rust_core import rag_client as _rust_rag
 
@@ -160,7 +166,8 @@ def lookup(payload: dict[str, Any], body: dict[str, Any]) -> CacheLookup:
         return CacheLookup(diagnostics)
 
     cache_id = str(best_row["cache_id"])
-    touch_cache(cache_id)
+    if get_runtime_mode() != RuntimeMode.PYTHON_DISABLED:
+        touch_cache(cache_id)
     diagnostics.update(
         {
             "hit": True,
@@ -176,6 +183,7 @@ def lookup(payload: dict[str, Any], body: dict[str, Any]) -> CacheLookup:
 
 
 def store(payload: dict[str, Any], body: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    assert_python_writer_allowed("semantic_cache_store")
     diagnostics: dict[str, Any] = {"stored": False}
     reason = skip_reason(payload, body)
     if reason:
@@ -290,11 +298,13 @@ def status() -> dict[str, Any]:
     hit_count = 0
     if SEMANTIC_CACHE_ENABLED:
         try:
-            with _db_lock, connect_db() as conn:
-                initialize_schema(conn)
-                row = conn.execute(f"SELECT COUNT(*) AS c, COALESCE(SUM(hit_count), 0) AS h FROM {CACHE_TABLE}").fetchone()
-                item_count = int(row["c"] or 0)
-                hit_count = int(row["h"] or 0)
+            with _read_connection() as conn:
+                if conn is not None:
+                    row = conn.execute(
+                        f"SELECT COUNT(*) AS c, COALESCE(SUM(hit_count), 0) AS h FROM {CACHE_TABLE}"
+                    ).fetchone()
+                    item_count = int(row["c"] or 0)
+                    hit_count = int(row["h"] or 0)
         except Exception as exc:
             set_last_error(f"semantic cache status failed: {exc}")
     pipeline = embedding_pipeline()
@@ -316,6 +326,7 @@ def status() -> dict[str, Any]:
 
 
 def clear() -> dict[str, Any]:
+    assert_python_writer_allowed("semantic_cache_store")
     try:
         with _db_lock, connect_db() as conn:
             initialize_schema(conn)
@@ -428,8 +439,9 @@ def cached_result(cache_id: str, response: dict[str, Any]) -> dict[str, Any]:
 
 
 def candidate_rows(model: str, version: str, scope: str) -> list[sqlite3.Row]:
-    with _db_lock, connect_db() as conn:
-        initialize_schema(conn)
+    with _read_connection() as conn:
+        if conn is None:
+            return []
         rows = conn.execute(
             f"""
             SELECT * FROM {CACHE_TABLE}
@@ -456,8 +468,9 @@ def exact_candidate_row(
     if SEMANTIC_CACHE_TTL_SECONDS > 0:
         ttl_clause = "AND (updated_at <= 0 OR updated_at >= ?)"
         params.append(now - SEMANTIC_CACHE_TTL_SECONDS)
-    with _db_lock, connect_db() as conn:
-        initialize_schema(conn)
+    with _read_connection() as conn:
+        if conn is None:
+            return None
         row = conn.execute(
             f"""
             SELECT
@@ -487,6 +500,7 @@ def existing_cache_id(prompt_hash: str, model: str, version: str, scope: str) ->
 
 
 def touch_cache(cache_id: str) -> None:
+    assert_python_writer_allowed("semantic_cache_store")
     try:
         now = int(time.time())
         with _db_lock, connect_db() as conn:
@@ -500,6 +514,7 @@ def touch_cache(cache_id: str) -> None:
 
 
 def trim_cache(conn: sqlite3.Connection) -> None:
+    assert_python_writer_allowed("semantic_cache_store")
     conn.execute(
         f"""
         DELETE FROM {CACHE_TABLE}
@@ -518,7 +533,23 @@ def cache_expired(row: sqlite3.Row, now: int) -> bool:
     return SEMANTIC_CACHE_TTL_SECONDS > 0 and updated_at > 0 and now - updated_at > SEMANTIC_CACHE_TTL_SECONDS
 
 
+@contextmanager
+def _read_connection() -> Iterator[sqlite3.Connection | None]:
+    if get_runtime_mode() == RuntimeMode.PYTHON_DISABLED:
+        ro_conn = open_sqlite_read_only(SEMANTIC_CACHE_DB, row_factory=True)
+        if ro_conn is None:
+            yield None
+            return
+        with _db_lock, closing(ro_conn) as conn:
+            yield conn
+        return
+    with _db_lock, connect_db() as conn:
+        initialize_schema(conn)
+        yield conn
+
+
 def connect_db() -> sqlite3.Connection:
+    assert_python_writer_allowed("semantic_cache_store")
     SEMANTIC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(SEMANTIC_CACHE_DB)
     conn.row_factory = sqlite3.Row
@@ -539,6 +570,7 @@ _MIGRATION_COLUMNS = (
 
 
 def initialize_schema(conn: sqlite3.Connection) -> None:
+    assert_python_writer_allowed("semantic_cache_store")
     conn.execute(
         f"""
         CREATE TABLE IF NOT EXISTS {CACHE_TABLE} (

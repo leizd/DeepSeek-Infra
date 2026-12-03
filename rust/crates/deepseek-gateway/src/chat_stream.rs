@@ -632,7 +632,9 @@ pub(crate) fn streaming_response_with_telemetry(
         }
 
         if let Some(tel) = telemetry {
-            if crate::python_is_de_authorised() {
+            if crate::may_write_native_store("budget_ledger_store")
+                || crate::may_write_native_store("observability_trace_store")
+            {
                 let duration_ms =
                     i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
                 let tool_calls_i64 = tool_call_count as i64;

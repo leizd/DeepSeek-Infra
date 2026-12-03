@@ -620,9 +620,7 @@ fn pick_evacuation_dest(
 
 /// Drive non-terminal target drain jobs natively under `python_disabled`.
 pub(crate) fn process_pending_drains(root: &Path, limit: usize) -> usize {
-    if !crate::python_is_de_authorised()
-        || route_support::require_native_store("backup_drain_store", WRITE_NOT_OWNED).is_err()
-    {
+    if !crate::may_write_native_store("backup_drain_store") {
         return 0;
     }
     let db_path = root.join(".backup-drains").join("drains.sqlite3");

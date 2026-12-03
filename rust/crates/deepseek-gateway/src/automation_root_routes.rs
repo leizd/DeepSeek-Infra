@@ -201,7 +201,7 @@ fn action_rerun(payload: &Value) -> Result<Value, AppError> {
         .and_then(Value::as_str)
         .unwrap_or("");
     let automation = find_automation(automation_id)?;
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("automation_store") {
         return Err(write_not_owned());
     }
     let confirmed = payload_bool_default(payload, "confirmed", false);
@@ -289,7 +289,7 @@ fn action_simulate(payload: &Value) -> Result<Value, AppError> {
 
 fn action_run_due(payload: &Value) -> Result<Value, AppError> {
     let now = parse_now(payload)?;
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("automation_store") {
         return Err(write_not_owned());
     }
     let event = payload
@@ -305,7 +305,7 @@ pub(crate) fn run_due_tick(
     event: Option<&Value>,
     confirmed: bool,
 ) -> Result<Value, AppError> {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("automation_store") {
         return Err(write_not_owned());
     }
     let candidates = load_automations_filtered("", false)?;

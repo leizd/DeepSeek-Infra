@@ -137,7 +137,7 @@ pub(crate) fn find_automation(automation_id: &str) -> Result<Value, AppError> {
 /// Ownership is checked after the id check and before any filesystem touch.
 pub(crate) fn update_automation(automation_id: &str, patch: &Value) -> Result<Value, AppError> {
     let safe_id = validate_workspace_id(automation_id, "automation id")?;
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("automation_store") {
         return Err(write_not_owned());
     }
     let mut items = load_automations()?;
@@ -166,7 +166,7 @@ pub(crate) fn update_automation(automation_id: &str, patch: &Value) -> Result<Va
 /// Python still owns the store and the directory is not created. A cap or
 /// duplicate refusal does not rewrite the file.
 pub(crate) fn create_automation(payload: &Value) -> Result<Value, AppError> {
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("automation_store") {
         return Err(write_not_owned());
     }
     let automation = normalize_automation(payload, &Value::Null, true)?;
@@ -204,7 +204,7 @@ pub(crate) fn create_automation(payload: &Value) -> Result<Value, AppError> {
 /// not rewrite the file. Removing one or more visible rows returns `deleted: 1`.
 pub(crate) fn delete_automation(automation_id: &str) -> Result<Value, AppError> {
     let safe_id = validate_workspace_id(automation_id, "automation id")?;
-    if !crate::python_is_de_authorised() {
+    if !crate::may_write_native_store("automation_store") {
         return Err(write_not_owned());
     }
     let items = load_automations()?;

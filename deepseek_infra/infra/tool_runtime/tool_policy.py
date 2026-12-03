@@ -910,6 +910,9 @@ def write_audit_entry(decision: PolicyDecision, *, scope: str = "global") -> Non
     """Append one decision to the JSONL audit log. Best-effort; never raises."""
     if not TOOL_POLICY_AUDIT_ENABLED:
         return
+    from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
+
+    assert_python_writer_allowed("tool_audit_store")
     entry = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "scope": str(scope or "global"),
@@ -955,6 +958,9 @@ def write_external_audit_entry(
     """
     if not TOOL_POLICY_AUDIT_ENABLED:
         return
+    from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
+
+    assert_python_writer_allowed("tool_audit_store")
     entry = {
         "ts": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         "scope": str(scope or "mcp_external"),
