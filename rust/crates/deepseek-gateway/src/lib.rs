@@ -2478,6 +2478,20 @@ mod tests {
 
     #[tokio::test]
     async fn native_auxiliary_stores_refuse_writes_unless_python_disabled() {
+        async fn post_json(uri: &str, body: &str) -> (StatusCode, String) {
+            let request = Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("Content-Type", "application/json")
+                .header("Content-Length", body.len().to_string())
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let response = create_app().oneshot(request).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, String::from_utf8(bytes.to_vec()).unwrap())
+        }
+
         let _env = EnvLock::acquire();
         let cache_payload = json!({
             "model": "deepseek-v4-pro",
@@ -2555,13 +2569,7 @@ mod tests {
             assert_eq!(background_workers::recover_scheduler_orphans(root), 0);
             assert_eq!(backup_drain_routes::process_pending_drains(root, 4), 0);
 
-            let (status, resp) = send_request(
-                create_app(),
-                "POST",
-                "/api/semantic-cache",
-                Some(r#"{"action":"clear"}"#.to_string()),
-            )
-            .await;
+            let (status, resp) = post_json("/api/semantic-cache", r#"{"action":"clear"}"#).await;
             assert_eq!(status, StatusCode::CONFLICT);
             let error: serde_json::Value = serde_json::from_str(&resp).unwrap();
             assert_eq!(error["code"], "NATIVE_SEMANTIC_CACHE_WRITE_NOT_OWNED");
@@ -2638,13 +2646,7 @@ mod tests {
                     .is_some()
             );
 
-            let (status, resp) = send_request(
-                create_app(),
-                "POST",
-                "/api/semantic-cache",
-                Some(r#"{"action":"clear"}"#.to_string()),
-            )
-            .await;
+            let (status, resp) = post_json("/api/semantic-cache", r#"{"action":"clear"}"#).await;
             assert_eq!(status, StatusCode::OK);
             let cleared: serde_json::Value = serde_json::from_str(&resp).unwrap();
             assert_eq!(cleared["ok"], json!(true));
