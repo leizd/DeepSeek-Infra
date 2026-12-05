@@ -162,6 +162,7 @@ def test_main_orchestrates_all_eight_phases_and_writes_report(tmp_path: Path) ->
                 claimed_stores.add(active)
                 return 200, {}, json.dumps({"head": {"generation": 1}, "advanced": not already})
             if path_part == "/internal/action/dispatch":
+                assert isinstance(payload, dict) and payload.get("kind") == "ExecuteRepair"
                 return 409, {}, json.dumps({"error": "FENCE_MISMATCH"})
             if path_part == "/internal/cutover/transition":
                 req: dict[str, Any] = json.loads(raw_body.decode("utf-8")) if raw_body is not None else dict(payload or {})

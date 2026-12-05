@@ -808,9 +808,11 @@ def verify_domain(
             f"{stack.go_url}/internal/action/dispatch",
             method="POST",
             token=internal_bearer,
-            payload={"kind": "execute_repair", "actionId": f"act-{domain}-1", "executionEpoch": 1},
+            payload={"kind": "ExecuteRepair", "actionId": f"act-{domain}-1", "executionEpoch": 1},
         )
         _assert_status(s, 409, b, context="unfenced action dispatch refusal")
+        if "FENCE_MISMATCH" not in b:
+            raise CutoverVerificationError(f"expected FENCE_MISMATCH on unfenced action dispatch, got {b!r}")
 
         # Sign promotion artifact with real control-domain-promotion binary.
         cutover_file = artifacts_dir / "cutover.json"

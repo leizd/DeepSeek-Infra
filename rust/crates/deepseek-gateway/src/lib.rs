@@ -2118,6 +2118,7 @@ mod tests {
     #[tokio::test]
     async fn unimplemented_public_routes_never_claim_native_success() {
         let _a2a = crate::a2a_hub::TEST_LOCK.lock().await;
+        let _env = EnvLock::acquire();
         let app = create_app();
         let (card_status, card_body) =
             send_request(app.clone(), "GET", "/.well-known/agent-card.json", None).await;
