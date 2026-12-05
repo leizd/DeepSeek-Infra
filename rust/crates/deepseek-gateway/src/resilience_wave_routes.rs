@@ -359,6 +359,9 @@ fn compute_schedule_digest(schedule: &Value, authority_head_digest: Option<&str>
 }
 
 fn open_waves_rw(root: &Path) -> Result<Connection, AppError> {
+    if !crate::may_write_native_store("resilience_wave_store") {
+        return Err(write_not_owned());
+    }
     let dir = root.join(".resilience-waves");
     fs::create_dir_all(&dir).map_err(|_| unhandled_error())?;
     let conn = Connection::open(dir.join("waves.sqlite3")).map_err(|_| unhandled_error())?;

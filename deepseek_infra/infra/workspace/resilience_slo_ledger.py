@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
 from deepseek_infra.core import config
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 
 LOGGER = logging.getLogger(__name__)
 
@@ -148,6 +149,7 @@ def record_sample(
     sample_key: str | None = None,
 ) -> dict[str, Any]:
     """Idempotently persist one non-negative SLO measurement."""
+    assert_python_writer_allowed("resilience_slo_store")
     name = str(metric_name or "").strip()
     if not name:
         raise ValueError("metric_name is required")
@@ -389,6 +391,7 @@ def record_burn_observation(
     observation_key: str | None = None,
     metadata: dict[str, Any] | None = None,
 ) -> None:
+    assert_python_writer_allowed("resilience_slo_store")
     name = str(indicator or "").strip()
     if not name:
         raise ValueError("indicator is required")

@@ -872,6 +872,62 @@
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
+    },
+    {
+      "id": "resilience_slo_store",
+      "plane": "data",
+      "current_owner": "python",
+      "target_owner": "rust",
+      "cutover": "4.9.4",
+      "durable_store": "rust_data"
+    },
+    {
+      "id": "resilience_risk_store",
+      "plane": "data",
+      "current_owner": "python",
+      "target_owner": "rust",
+      "cutover": "4.9.4",
+      "durable_store": "rust_data"
+    },
+    {
+      "id": "resilience_journal_store",
+      "plane": "data",
+      "current_owner": "python",
+      "target_owner": "rust",
+      "cutover": "4.9.4",
+      "durable_store": "rust_data"
+    },
+    {
+      "id": "resilience_wave_store",
+      "plane": "data",
+      "current_owner": "python",
+      "target_owner": "rust",
+      "cutover": "4.9.4",
+      "durable_store": "rust_data"
+    },
+    {
+      "id": "resilience_policy_store",
+      "plane": "data",
+      "current_owner": "python",
+      "target_owner": "rust",
+      "cutover": "4.9.4",
+      "durable_store": "rust_data"
+    },
+    {
+      "id": "resilience_cost_store",
+      "plane": "data",
+      "current_owner": "python",
+      "target_owner": "rust",
+      "cutover": "4.9.4",
+      "durable_store": "rust_data"
+    },
+    {
+      "id": "resilience_optimizer_store",
+      "plane": "data",
+      "current_owner": "python",
+      "target_owner": "rust",
+      "cutover": "4.9.4",
+      "durable_store": "rust_data"
     }
   ]
 }

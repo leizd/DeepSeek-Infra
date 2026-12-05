@@ -280,7 +280,14 @@
     "file_cache_store",
     "search_cache_store",
     "local_rag_store",
-    "browser_state_store"
+    "browser_state_store",
+    "resilience_slo_store",
+    "resilience_risk_store",
+    "resilience_journal_store",
+    "resilience_wave_store",
+    "resilience_policy_store",
+    "resilience_cost_store",
+    "resilience_optimizer_store"
   ],
   "ownership_domains_current_owner_rust": [
     "public_http_listener",

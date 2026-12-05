@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from deepseek_infra.core import config
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 
 COST_MODEL_DIR = config.ROOT / ".resilience-cost"
 COST_MODEL_DB = COST_MODEL_DIR / "cost.sqlite3"
@@ -57,6 +58,7 @@ def _connect() -> Iterator[sqlite3.Connection]:
 
 
 def put_price_catalog(catalog: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+    assert_python_writer_allowed("resilience_cost_store")
     version = int(catalog.get("priceCatalogVersion") or 0)
     if version < 1:
         raise ValueError("priceCatalogVersion must be >= 1")

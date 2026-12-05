@@ -18,7 +18,19 @@ from deepseek_infra.infra.observability import observability
 from deepseek_infra.infra.rag import files, local_rag
 from deepseek_infra.infra.skills import analytics, evidence, registry, runner
 from deepseek_infra.infra.tool_runtime import generated_files, search, tools
-from deepseek_infra.infra.workspace import mutation_gate, projects
+from deepseek_infra.infra.workspace import (
+    autonomous_action_policy,
+    mutation_gate,
+    projects,
+    resilience_action_journal,
+    resilience_cost_model,
+    resilience_forecast_backtest,
+    resilience_forecast_registry,
+    resilience_placement_optimizer,
+    resilience_risk_observations,
+    resilience_slo_ledger,
+    resilience_wave_executor,
+)
 
 
 def write_retained(path: Path) -> None:
@@ -492,4 +504,215 @@ def test_cache_rag_and_browser_stores_deny_python_writes_while_preserving_reads(
         monkeypatch.delenv("DEEPSEEK_RUNTIME_MODE", raising=False)
         browser_session.reset_sessions_for_tests()
         browser_controller._controllers.clear()
+
+
+def test_resilience_and_forecast_stores_mechanically_deny_python_under_python_disabled(
+    tmp_settings: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    observation = {
+        "targetId": "tgt-fence",
+        "targetIncarnation": "inc-1",
+        "capacityRevision": "rev-1",
+        "observedAt": "2026-12-05T00:00:00Z",
+        "freeBytes": 900,
+    }
+    try:
+        # 1. Empty workspace under python_disabled: every writer raises before touching disk.
+        monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", "python_disabled")
+        for domain, deny_empty in [
+            ("resilience_policy_store", lambda: autonomous_action_policy.set_autonomous_action_policy({"enabled": True})),
+            ("resilience_policy_store", lambda: autonomous_action_policy.set_action_rate_limits({"maxConcurrentActions": 2})),
+            ("resilience_slo_store", lambda: resilience_slo_ledger.record_sample("risk_detection_latency_ms", 12.5, sample_key="slo-empty")),
+            (
+                "resilience_slo_store",
+                lambda: resilience_slo_ledger.record_burn_observation(
+                    "dr_stale_minutes",
+                    bad_units=0.0,
+                    total_units=10.0,
+                    observation_key="burn-empty",
+                ),
+            ),
+            (
+                "resilience_risk_store",
+                lambda: resilience_risk_observations.observe_risk_snapshot(
+                    {
+                        "riskDigest": "dig-empty",
+                        "generatedAt": "2026-12-05T00:00:00Z",
+                        "risks": [{"type": "DR_STALENESS", "severity": "warning", "policyId": "pol-1"}],
+                    }
+                ),
+            ),
+            (
+                "resilience_journal_store",
+                lambda: resilience_action_journal.record_action_intent(
+                    {"actionId": "act_fence_empty", "type": "CREATE_REPAIR_JOB", "parameters": {"targetId": "tgt-fence"}}
+                ),
+            ),
+            (
+                "resilience_journal_store",
+                lambda: resilience_action_journal.materialize_resilience_plan(
+                    {"planId": "plan_fence_empty", "inputRiskDigest": "rd-1", "actions": []}
+                ),
+            ),
+            ("resilience_journal_store", lambda: resilience_action_journal.renew_action_lease("act_fence_empty", 1, "tok")),
+            (
+                "resilience_wave_store",
+                lambda: resilience_wave_executor.persist_planned_schedule(
+                    {"scheduleId": "sched-empty", "riskDigest": "rd-1", "executionWaves": [{"waveIndex": 0, "actions": []}]}
+                ),
+            ),
+            ("resilience_wave_store", lambda: resilience_wave_executor.admit_wave("sched-empty", 0)),
+            ("resilience_wave_store", lambda: resilience_wave_executor.run_next_wave("sched-empty")),
+            (
+                "resilience_cost_store",
+                lambda: resilience_cost_model.put_price_catalog(
+                    {"priceCatalogVersion": 1, "targets": {"tgt-fence": {"storagePerGibMonthUsd": 0.02}}}
+                ),
+            ),
+            (
+                "resilience_optimizer_store",
+                lambda: resilience_placement_optimizer.record_realized_optimization(
+                    "plan-dig-empty",
+                    predicted_savings=10.0,
+                    realized_savings=9.5,
+                ),
+            ),
+            (
+                "resilience_capacity_store",
+                lambda: resilience_forecast_backtest.record_forecast_backtest(
+                    "tgt-fence",
+                    predicted_p50_free=1000,
+                    predicted_p90_free=800,
+                    actual_free=900,
+                    horizon_days=30,
+                    target_incarnation="inc-1",
+                    capacity_revision="rev-1",
+                ),
+            ),
+            ("resilience_capacity_store", lambda: resilience_forecast_registry.ensure_active_forecasts(observation)),
+            ("resilience_capacity_store", lambda: resilience_forecast_registry.evaluate_due_forecasts(observation)),
+        ]:
+            with pytest.raises(PythonWriterMechanicallyDeniedError, match=domain):
+                deny_empty()
+
+        for dot_dir in (
+            ".resilience-policy",
+            ".resilience-slo",
+            ".resilience-risk",
+            ".resilience-journal",
+            ".resilience-waves",
+            ".resilience-cost",
+            ".resilience-optimizer",
+            ".resilience-capacity",
+        ):
+            assert not (tmp_settings / dot_dir).exists(), f"{dot_dir} should not be created when denied"
+
+        # 2. Populate in default Python-authoritative mode.
+        monkeypatch.delenv("DEEPSEEK_RUNTIME_MODE", raising=False)
+        autonomous_action_policy.set_autonomous_action_policy({"enabled": True})
+        resilience_slo_ledger.record_sample("risk_detection_latency_ms", 10.0, sample_key="slo-fence-1")
+        resilience_risk_observations.observe_risk_snapshot(
+            {
+                "riskDigest": "dig-1",
+                "generatedAt": "2026-12-05T00:00:00Z",
+                "risks": [{"type": "DR_STALENESS", "severity": "warning", "policyId": "pol-1"}],
+            }
+        )
+        resilience_action_journal.record_action_intent(
+            {"actionId": "act_fence_1", "type": "CREATE_REPAIR_JOB", "parameters": {"targetId": "tgt-fence"}}
+        )
+        resilience_wave_executor.persist_planned_schedule(
+            {"scheduleId": "sched-fence-1", "riskDigest": "rd-1", "executionWaves": [{"waveIndex": 0, "actions": []}]}
+        )
+        resilience_cost_model.put_price_catalog(
+            {"priceCatalogVersion": 1, "targets": {"tgt-fence": {"storagePerGibMonthUsd": 0.02}}}
+        )
+        resilience_placement_optimizer.record_realized_optimization(
+            "plan-dig-1",
+            predicted_savings=10.0,
+            realized_savings=9.5,
+        )
+        resilience_forecast_backtest.record_forecast_backtest(
+            "tgt-fence",
+            predicted_p50_free=1000,
+            predicted_p90_free=800,
+            actual_free=900,
+            horizon_days=30,
+            target_incarnation="inc-1",
+            capacity_revision="rev-1",
+        )
+
+        # 3. Switch back to python_disabled: reads keep working and all writes deny.
+        monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", "python_disabled")
+        assert autonomous_action_policy.get_autonomous_action_policy()["enabled"] is True
+        slo_samples = resilience_slo_ledger.list_samples("risk_detection_latency_ms")
+        assert any(sample["sampleKey"] == "slo-fence-1" for sample in slo_samples)
+        assert len(resilience_risk_observations.list_open_observations()) == 1
+        assert resilience_action_journal.get_action("act_fence_1") is not None
+        assert resilience_wave_executor.get_schedule("sched-fence-1") is not None
+        assert (resilience_cost_model.get_price_catalog() or {}).get("priceCatalogVersion") == 1
+        assert (resilience_placement_optimizer.get_realized_optimization("plan-dig-1") or {}).get("planDigest") == "plan-dig-1"
+        assert len(resilience_forecast_backtest.list_forecast_backtests("tgt-fence")) == 1
+
+        for domain, deny_write in [
+            ("resilience_policy_store", lambda: autonomous_action_policy.set_autonomous_action_policy({"enabled": False})),
+            ("resilience_slo_store", lambda: resilience_slo_ledger.record_sample("risk_detection_latency_ms", 20.0, sample_key="slo-fence-2")),
+            (
+                "resilience_risk_store",
+                lambda: resilience_risk_observations.observe_risk_snapshot(
+                    {
+                        "riskDigest": "dig-2",
+                        "generatedAt": "2026-12-05T00:01:00Z",
+                        "risks": [{"type": "DR_STALENESS", "severity": "critical", "policyId": "pol-2"}],
+                    }
+                ),
+            ),
+            ("resilience_journal_store", lambda: resilience_action_journal.update_action_state("act_fence_1", "CLAIMED")),
+            ("resilience_journal_store", lambda: resilience_action_journal.admit_and_claim_action("act_fence_1")),
+            (
+                "resilience_wave_store",
+                lambda: resilience_wave_executor.renew_runner_leases(
+                    "sched-fence-1",
+                    0,
+                    instance_id="inst-1",
+                    schedule_execution_epoch=1,
+                    wave_execution_epoch=1,
+                    runner_token="tok",
+                ),
+            ),
+            ("resilience_wave_store", lambda: resilience_wave_executor.preempt_wave_action("sched-fence-1", "act_fence_1")),
+            (
+                "resilience_cost_store",
+                lambda: resilience_cost_model.put_price_catalog(
+                    {"priceCatalogVersion": 2, "targets": {"tgt-fence": {"storagePerGibMonthUsd": 0.03}}}
+                ),
+            ),
+            (
+                "resilience_optimizer_store",
+                lambda: resilience_placement_optimizer.record_realized_optimization(
+                    "plan-dig-2",
+                    predicted_savings=5.0,
+                    realized_savings=4.0,
+                ),
+            ),
+            (
+                "resilience_capacity_store",
+                lambda: resilience_forecast_backtest.record_forecast_backtest(
+                    "tgt-fence",
+                    predicted_p50_free=1100,
+                    predicted_p90_free=900,
+                    actual_free=950,
+                    horizon_days=30,
+                    target_incarnation="inc-1",
+                    capacity_revision="rev-1",
+                ),
+            ),
+            ("resilience_capacity_store", lambda: resilience_forecast_registry.ensure_active_forecasts(observation)),
+            ("resilience_capacity_store", lambda: resilience_forecast_registry.evaluate_due_forecasts(observation)),
+        ]:
+            with pytest.raises(PythonWriterMechanicallyDeniedError, match=domain):
+                deny_write()
+    finally:
+        monkeypatch.delenv("DEEPSEEK_RUNTIME_MODE", raising=False)
+
 

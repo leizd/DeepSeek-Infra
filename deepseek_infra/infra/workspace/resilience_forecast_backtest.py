@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from deepseek_infra.core import config
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 
 CAPACITY_HISTORY_DIR = config.ROOT / ".resilience-capacity"
 CAPACITY_HISTORY_DB = CAPACITY_HISTORY_DIR / "capacity.sqlite3"
@@ -146,6 +147,7 @@ def record_forecast_backtest(
     forecast_digest: str | None = None,
     actual_observation_key: str | None = None,
 ) -> dict[str, Any]:
+    assert_python_writer_allowed("resilience_capacity_store")
     tid = str(target_id or "").strip()
     if not tid:
         raise ValueError("targetId is required")

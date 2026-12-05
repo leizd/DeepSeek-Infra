@@ -47,6 +47,10 @@ pub(crate) fn write_not_owned() -> AppError {
 pub(crate) fn require_resilience_write_authority() -> Result<(), AppError> {
     if crate::may_write_native_store("resilience_scheduler_store")
         && crate::may_write_native_store("resilience_capacity_store")
+        && crate::may_write_native_store("resilience_slo_store")
+        && crate::may_write_native_store("resilience_risk_store")
+        && crate::may_write_native_store("resilience_journal_store")
+        && crate::may_write_native_store("resilience_wave_store")
     {
         Ok(())
     } else {

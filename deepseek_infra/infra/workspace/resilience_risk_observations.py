@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from deepseek_infra.core import config
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 
 RISK_LEDGER_DIR = config.ROOT / ".resilience-risk"
 RISK_LEDGER_DB = RISK_LEDGER_DIR / "risk.sqlite3"
@@ -212,6 +213,7 @@ def _upsert_observation(
     closure_reason: str | None,
     updated_at: str,
 ) -> dict[str, Any]:
+    assert_python_writer_allowed("resilience_risk_store")
     conn.execute(
         """
         INSERT INTO resilience_risk_observations (
@@ -276,6 +278,7 @@ def observe_risk_snapshot(
     now: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Atomically observe present subjects and reconcile absent ones against coverage."""
+    assert_python_writer_allowed("resilience_risk_store")
     observed_at = _utc_iso(now)
     snapshot_digest = str(snapshot.get("riskDigest") or "")
     snapshot_generated_at = str(snapshot.get("generatedAt") or observed_at)

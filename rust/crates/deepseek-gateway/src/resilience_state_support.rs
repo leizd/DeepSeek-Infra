@@ -3293,6 +3293,9 @@ pub(crate) fn calculate_resilience_score_readonly(
 }
 
 fn open_slo_rw(root: &Path) -> Result<Connection, AppError> {
+    if !crate::may_write_native_store("resilience_slo_store") {
+        return Err(crate::resilience_plan_routes::write_not_owned());
+    }
     let dir = root.join(".resilience-slo");
     fs::create_dir_all(&dir).map_err(|_| unhandled_error())?;
     let conn = Connection::open(dir.join("slo.sqlite3")).map_err(|_| unhandled_error())?;
@@ -3389,6 +3392,9 @@ fn ensure_risk_columns(conn: &Connection) -> Result<(), AppError> {
 }
 
 fn open_risk_ledger_rw(root: &Path) -> Result<Connection, AppError> {
+    if !crate::may_write_native_store("resilience_risk_store") {
+        return Err(crate::resilience_plan_routes::write_not_owned());
+    }
     let dir = root.join(".resilience-risk");
     fs::create_dir_all(&dir).map_err(|_| unhandled_error())?;
     let conn = Connection::open(dir.join("risk.sqlite3")).map_err(|_| unhandled_error())?;
@@ -5157,6 +5163,9 @@ fn validate_action_intent(action: &Value) -> Result<(), Vec<&'static str>> {
 }
 
 pub(crate) fn open_journal_rw(root: &Path) -> Result<Connection, AppError> {
+    if !crate::may_write_native_store("resilience_journal_store") {
+        return Err(crate::resilience_plan_routes::write_not_owned());
+    }
     let dir = root.join(".resilience-journal");
     fs::create_dir_all(&dir).map_err(|_| unhandled_error())?;
     let conn = Connection::open(dir.join("journal.sqlite3")).map_err(|_| unhandled_error())?;

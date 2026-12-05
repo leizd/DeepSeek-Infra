@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator, Sequence
 
 from deepseek_infra.core import config
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 from deepseek_infra.infra.workspace import resilience_capacity_forecast, resilience_capacity_history, resilience_forecast_backtest
 
 CAPACITY_HISTORY_DIR = config.ROOT / ".resilience-capacity"
@@ -182,6 +183,7 @@ def ensure_active_forecasts(
     *,
     horizons: Sequence[int] = (30, 90),
 ) -> list[dict[str, Any]]:
+    assert_python_writer_allowed("resilience_capacity_store")
     target_id = str(observation.get("targetId") or "")
     incarnation = str(observation.get("targetIncarnation") or "")
     revision = str(observation.get("capacityRevision") or "")
@@ -256,6 +258,7 @@ def ensure_active_forecasts(
 
 
 def evaluate_due_forecasts(observation: dict[str, Any]) -> list[dict[str, Any]]:
+    assert_python_writer_allowed("resilience_capacity_store")
     target_id = str(observation.get("targetId") or "")
     incarnation = str(observation.get("targetIncarnation") or "")
     revision = str(observation.get("capacityRevision") or "")

@@ -822,7 +822,7 @@ const MEMORY_VECTOR_INDEX_NOT_REPRODUCIBLE: &str = "NATIVE_MEMORY_VECTOR_INDEX_N
 ///    4.9.4. A store that is **not** here stays refused whatever the mode says — setting the mode alone
 ///    must not be able to enable a store nobody declared — which is why the list is the second
 ///    condition rather than a detail of the first. A test pins it as a subset of the contract's.
-pub(crate) const DECLARED_NATIVE_DATA_DOMAINS: [&str; 30] = [
+pub(crate) const DECLARED_NATIVE_DATA_DOMAINS: [&str; 34] = [
     "memory_store",
     // The append-only catalog chain under `.backup-catalog/` and
     // `.backups/catalog/catalog-v1.jsonl`. Every Python mutation funnels through
@@ -887,6 +887,14 @@ pub(crate) const DECLARED_NATIVE_DATA_DOMAINS: [&str; 30] = [
     "file_cache_store",
     // Tavily search & URL fetch cache cleanup under `.search-cache/`.
     "search_cache_store",
+    // Fleet resilience SLO ledger under `.resilience-slo/slo.sqlite3`.
+    "resilience_slo_store",
+    // Fleet resilience risk observation ledger under `.resilience-risk/risk.sqlite3`.
+    "resilience_risk_store",
+    // Autonomous resilience action journal under `.resilience-journal/journal.sqlite3`.
+    "resilience_journal_store",
+    // Wave orchestration state & schedules under `.resilience-waves/waves.sqlite3`.
+    "resilience_wave_store",
 ];
 
 /// Whether this process may write the store `domain` names.
@@ -1774,6 +1782,10 @@ mod tests {
         assert!(!may_write_native_store("tool_audit_store"));
         assert!(!may_write_native_store("file_cache_store"));
         assert!(!may_write_native_store("search_cache_store"));
+        assert!(!may_write_native_store("resilience_slo_store"));
+        assert!(!may_write_native_store("resilience_risk_store"));
+        assert!(!may_write_native_store("resilience_journal_store"));
+        assert!(!may_write_native_store("resilience_wave_store"));
         // With the Go flag still set, the mode alone flips it: the store's owner is a mode question.
         let _mode = EnvGuard::with(&[("DEEPSEEK_RUNTIME_MODE", "python_disabled")]);
         assert!(python_is_de_authorised());
@@ -1795,6 +1807,10 @@ mod tests {
         assert!(may_write_native_store("tool_audit_store"));
         assert!(may_write_native_store("file_cache_store"));
         assert!(may_write_native_store("search_cache_store"));
+        assert!(may_write_native_store("resilience_slo_store"));
+        assert!(may_write_native_store("resilience_risk_store"));
+        assert!(may_write_native_store("resilience_journal_store"));
+        assert!(may_write_native_store("resilience_wave_store"));
         // A third condition, in effect: the contract declaring a domain does not make *this* gateway
         // its writer. `s3_minio_streaming` is declared python -> rust, and the gateway must still
         // refuse it — an undeclared-here store stays refused whatever the mode says.

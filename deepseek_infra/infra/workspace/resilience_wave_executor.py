@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterator
 
 from deepseek_infra.core import config
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 
 WAVE_EXECUTOR_DIR = config.ROOT / ".resilience-waves"
 WAVE_EXECUTOR_DB = WAVE_EXECUTOR_DIR / "waves.sqlite3"
@@ -333,6 +334,7 @@ def persist_planned_schedule(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Materialize a planner schedule as PLANNED waves that cannot execute yet."""
+    assert_python_writer_allowed("resilience_wave_store")
     schedule_id = str(schedule.get("scheduleId") or "")
     if not schedule_id:
         raise ValueError("scheduleId is required")
@@ -550,6 +552,7 @@ def admit_wave(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Admit a wave from production truth only; missing sources leave it PENDING."""
+    assert_python_writer_allowed("resilience_wave_store")
     timestamp = _utc_iso(now)
     with _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -764,6 +767,7 @@ def _claim_runner_epochs(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Claim schedule and wave leases together and advance both fencing epochs."""
+    assert_python_writer_allowed("resilience_wave_store")
     if lease_seconds < 1:
         raise ValueError("lease_seconds must be positive")
     current = now or datetime.now(tz=timezone.utc)
@@ -851,7 +855,7 @@ def renew_runner_leases(
     now: datetime | None = None,
 ) -> bool:
     """Atomically CAS-renew the schedule and Wave leases for one live runner."""
-
+    assert_python_writer_allowed("resilience_wave_store")
     if lease_seconds < 1:
         raise ValueError("lease_seconds must be positive")
     current = now or datetime.now(tz=timezone.utc)
@@ -1007,6 +1011,7 @@ def _claim_wave_action(
     runner_token: str,
     now: datetime | None = None,
 ) -> dict[str, Any]:
+    assert_python_writer_allowed("resilience_wave_store")
     timestamp = _utc_iso(now)
     active_states = {ACTION_CLAIMED, ACTION_EXECUTING, ACTION_OUTCOME_VERIFICATION}
     with _connect() as conn:
@@ -1073,6 +1078,7 @@ def _set_wave_state_with_fence(
     runner_token: str,
     now: datetime | None = None,
 ) -> bool:
+    assert_python_writer_allowed("resilience_wave_store")
     timestamp = _utc_iso(now)
     with _connect() as conn:
         cursor = conn.execute(
@@ -1121,6 +1127,7 @@ def _set_action_state_with_fence(
     terminal: bool = False,
     now: datetime | None = None,
 ) -> bool:
+    assert_python_writer_allowed("resilience_wave_store")
     timestamp = _utc_iso(now)
     journal_epoch = int((journal_action or {}).get("executionEpoch") or 0)
     effect_handle = (journal_action or {}).get("effectHandle")
@@ -1197,6 +1204,7 @@ def _complete_wave_with_fence(
     runner_token: str,
     now: datetime | None = None,
 ) -> bool:
+    assert_python_writer_allowed("resilience_wave_store")
     timestamp = _utc_iso(now)
     with _connect() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -1281,6 +1289,7 @@ def _fail_action_with_fence(
     runner_token: str,
     now: datetime | None = None,
 ) -> bool:
+    assert_python_writer_allowed("resilience_wave_store")
     timestamp = _utc_iso(now)
     terminal_state = str(journal_action.get("state") or "FAILED")
     updated = _set_action_state_with_fence(
@@ -1352,6 +1361,7 @@ def run_next_wave(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Admit and execute one complete Wave through the production Action Journal."""
+    assert_python_writer_allowed("resilience_wave_store")
     if heartbeat_interval_seconds is not None and heartbeat_interval_seconds <= 0:
         raise ValueError("heartbeat_interval_seconds must be positive")
     current = now or datetime.now(tz=timezone.utc)
@@ -1821,6 +1831,7 @@ def preempt_wave_action(
     *,
     now: datetime | None = None,
 ) -> dict[str, Any]:
+    assert_python_writer_allowed("resilience_wave_store")
     timestamp = _utc_iso(now)
     with _connect() as conn:
         conn.execute(

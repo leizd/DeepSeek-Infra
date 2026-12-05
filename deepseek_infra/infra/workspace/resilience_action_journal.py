@@ -30,6 +30,7 @@ from typing import Any, Iterator
 
 from deepseek_infra.core import config
 from deepseek_infra.core.errors import AppError, ErrorCode
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 from deepseek_infra.infra.workspace import (
     resilience_outcome_verifier,
     resilience_resource_locks,
@@ -181,6 +182,7 @@ def _rollback(conn: sqlite3.Connection) -> None:
 
 
 def _guard_action_journal_mutation(operation: str, *, action_id: str = "") -> None:
+    assert_python_writer_allowed("resilience_journal_store")
     from deepseek_infra.infra.workspace import resilience_simulation_capability
 
     resilience_simulation_capability.assert_mutation_allowed(
@@ -202,6 +204,7 @@ def _append_action_event(
     effect_handle: dict[str, Any] | None,
     created_at: str,
 ) -> None:
+    assert_python_writer_allowed("resilience_journal_store")
     token_digest = hashlib.sha256(claim_token.encode("utf-8")).hexdigest() if claim_token else None
     conn.execute(
         """
@@ -907,6 +910,7 @@ def renew_action_lease(
     now: datetime | None = None,
 ) -> bool:
     """CAS-renew an active action lease and all of its resource locks."""
+    assert_python_writer_allowed("resilience_journal_store")
     current = now or datetime.now(tz=timezone.utc)
     lease_until_iso = _utc_iso(current + timedelta(seconds=max(1, lease_seconds)))
     now_iso = _utc_iso(current)
@@ -1057,6 +1061,7 @@ def check_rate_limits(
                 victim = {"state": victim_state, "effectClass": victim_effect_class}
                 if not resilience_fleet_scheduler.can_preempt_action(victim):
                     return False, f"max-concurrent-actions-exceeded:{active_count}>={limits['maxConcurrentActions']}"
+                assert_python_writer_allowed("resilience_journal_store")
                 updated = conn.execute(
                     """
                     UPDATE resilience_actions

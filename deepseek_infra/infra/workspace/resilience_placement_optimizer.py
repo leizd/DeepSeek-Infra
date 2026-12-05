@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from deepseek_infra.core import config
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 from deepseek_infra.infra.workspace import resilience_cost_model
 
 OPTIMIZER_DIR = config.ROOT / ".resilience-optimizer"
@@ -166,6 +167,7 @@ def record_realized_optimization(
     realized_savings: float,
     now: datetime | None = None,
 ) -> dict[str, Any]:
+    assert_python_writer_allowed("resilience_optimizer_store")
     digest = str(plan_digest or "")
     if not digest:
         raise ValueError("planDigest is required")

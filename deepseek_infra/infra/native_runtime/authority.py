@@ -136,6 +136,17 @@ RUST_DATA_DOMAINS = frozenset(
         "search_cache_store",
         "local_rag_store",
         "browser_state_store",
+        # Resilience runtime durable stores: SLO ledger (.resilience-slo/), risk observation
+        # ledger (.resilience-risk/), action journal (.resilience-journal/), wave orchestration
+        # (.resilience-waves/), autonomous action policy (.resilience-policy/), price catalog
+        # (.resilience-cost/), and placement optimizer outcomes (.resilience-optimizer/).
+        "resilience_slo_store",
+        "resilience_risk_store",
+        "resilience_journal_store",
+        "resilience_wave_store",
+        "resilience_policy_store",
+        "resilience_cost_store",
+        "resilience_optimizer_store",
     }
 )
 

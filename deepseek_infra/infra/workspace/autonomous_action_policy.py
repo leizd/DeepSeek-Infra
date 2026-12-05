@@ -15,6 +15,7 @@ from typing import Any
 
 from deepseek_infra.core import config
 from deepseek_infra.core.errors import AppError, ErrorCode
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 
 AUTOMATION_POLICY_VERSION = 1
 POLICY_DIR = config.ROOT / ".resilience-policy"
@@ -81,6 +82,7 @@ def get_autonomous_action_policy() -> dict[str, Any]:
 
 def set_autonomous_action_policy(policy_data: dict[str, Any]) -> dict[str, Any]:
     """Update and persist the autonomous action policy with immutable safety floor enforcement."""
+    assert_python_writer_allowed("resilience_policy_store")
     POLICY_DIR.mkdir(parents=True, exist_ok=True)
     merged = dict(DEFAULT_POLICY)
     merged.update(policy_data)
@@ -116,6 +118,7 @@ def get_action_rate_limits(policy: dict[str, Any] | None = None) -> dict[str, in
 
 def set_action_rate_limits(rate_limits: dict[str, int]) -> dict[str, int]:
     """Configure action rate limits."""
+    assert_python_writer_allowed("resilience_policy_store")
     pol = get_autonomous_action_policy()
     cur_limits = dict(DEFAULT_RATE_LIMITS)
     cur_limits.update(rate_limits)
