@@ -672,7 +672,7 @@ jobs:
       - name: Build the actual native Rust worker and public gateway on this Mac
         run: |
           set -euo pipefail
-          python scripts/rust_build.py --toolchain 1.85.0 --target-dir "$CARGO_TARGET_DIR" -- build --locked -p deepseek-worker -p deepseek-gateway --bins 2>&1 | tee artifacts/macos-product/rust-build.log
+          python scripts/rust_build.py --toolchain 1.85.0 --target-dir "$CARGO_TARGET_DIR" -- build --locked -p deepseek-worker -p deepseek-gateway -p deepseek-federation --bins 2>&1 | tee artifacts/macos-product/rust-build.log
       - name: Run the actual five-binary app, file workload and graceful complete restart
         run: |
           set -euo pipefail
@@ -681,14 +681,31 @@ jobs:
           for name in deepseekd deepseek-launch deepseek-desktop; do
             cp "artifacts/macos-product-fixtures/$DEEPSEEK_MACOS_ARCH/$name" "$bin/$name"
           done
-          for name in deepseek-worker deepseek-gateway; do
+          for name in deepseek-worker deepseek-gateway deepseek-federation-node; do
             cp "$CARGO_TARGET_DIR/debug/$name" "$bin/$name"
           done
           chmod 700 "$bin/"*
-          for name in deepseekd deepseek-launch deepseek-desktop deepseek-worker deepseek-gateway; do
+          for name in deepseekd deepseek-launch deepseek-desktop deepseek-worker deepseek-gateway deepseek-federation-node; do
             otool -L "$bin/$name"
           done | tee artifacts/macos-product/direct-dynamic-dependencies.log
           python scripts/verify_native_macos_product.py --bin "$bin" --fixture artifacts/macos-product-fixtures --profile "$RUNNER_TEMP/disposable-native-macos-product-profile" --out artifacts/macos-product
+      - name: Build and verify zero-Python macOS native release bundle
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/macos-product-bin"
+          stage="$RUNNER_TEMP/macos-package-stage"
+          rm -rf "$stage"
+          mkdir -p "$stage/static"
+          git archive HEAD | tar -x -C "$stage"
+          cp -R artifacts/macos-product-fixtures/static/ui "$stage/static/ui"
+          python scripts/capture_evidence_context.py --out artifacts/macos-product/source-context.json
+          DEEPSEEK_EVIDENCE_SOURCE_CONTEXT="$GITHUB_WORKSPACE/artifacts/macos-product/source-context.json" \
+            python scripts/verify_native_package_bundle.py --root "$stage" --binaries-dir "$bin" --posix --out artifacts/macos-product/native-package-bundle.json
+      - name: Measure full-stack native zero invariants on macOS
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/macos-product-bin"
+          python scripts/measure_native_zero_invariants.py --mode full-stack --operations 5 --binaries-dir "$bin" --static-dir artifacts/macos-product-fixtures/static --bundle-root . --posix --out artifacts/macos-product/full-stack-zero-invariants.json
       - name: Return only native product reports; leave binaries, profile and compiler output in cloud
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

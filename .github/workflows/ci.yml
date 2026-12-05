@@ -726,6 +726,21 @@ jobs:
           docker run --rm -v "$stage/bin:/out" deepseek-go-builder:test sh -c "CGO_ENABLED=0 go build -ldflags='-w -s' -o /out/deepseek-desktop ./cmd/deepseek-desktop && chown $(id -u):$(id -g) /out/deepseek-desktop && chmod 0755 /out/deepseek-desktop"
           python3 scripts/verify_native_package_bundle.py --root "$stage" --binaries-dir "$stage/bin" --posix --out artifacts/native-default-image/native-package-bundle.json
           python3 scripts/measure_native_zero_invariants.py --mode full-stack --operations 5 --binaries-dir "$stage/bin" --static-dir "$stage/static" --bundle-root "$stage" --posix --out artifacts/native-default-image/full-stack-zero-invariants.json
+      - name: Verify real-process Go control-domain cutover (policy & target)
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/native-package-stage"
+          cutover_bin="$RUNNER_TEMP/native-cutover-bin"
+          rm -rf "$cutover_bin"
+          mkdir -p "$cutover_bin"
+          cp "$stage/bin/deepseek-gateway" "$stage/bin/deepseekd" "$cutover_bin/"
+          docker run --rm -v "$cutover_bin:/out" deepseek-go-builder:test sh -c "CGO_ENABLED=0 go build -ldflags='-w -s' -o /out/control-inventory-import ./cmd/control-inventory-import && CGO_ENABLED=0 go build -ldflags='-w -s' -o /out/control-domain-promotion ./cmd/control-domain-promotion && chown $(id -u):$(id -g) /out/control-inventory-import /out/control-domain-promotion && chmod 0755 /out/control-inventory-import /out/control-domain-promotion"
+          python3 scripts/verify_native_control_domain_cutover.py --binaries-dir "$cutover_bin" --static-dir "$stage/static" --include-all-control-domains --posix --out artifacts/native-default-image/control-domain-cutover.json
+      - name: Verify real-process Rust data-store cutover and rollback
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/native-package-stage"
+          python3 scripts/verify_native_rust_store_cutover.py --binaries-dir "$stage/bin" --static-dir "$stage/static" --posix --out artifacts/native-default-image/rust-store-cutover.json
       - name: Preserve native default image workload reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

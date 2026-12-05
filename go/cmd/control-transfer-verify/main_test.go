@@ -177,6 +177,95 @@ func TestTransferVerifierRefusesAChangedSource(t *testing.T) {
 	}
 }
 
+func TestTransferVerifierHandlesV2TargetHealthFixture(t *testing.T) {
+	staging := t.TempDir()
+	testdata := filepath.Join("..", "..", "internal", "store", "testdata", "target-health-v1")
+	controlDir := filepath.Join(staging, "python-copy", ".backup-control")
+	projectionDir := filepath.Join(staging, "python-copy", ".backup-targets")
+	if err := os.MkdirAll(controlDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projectionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sourceBytes, err := os.ReadFile(filepath.Join(testdata, "python_control_source_v1.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourcePath := filepath.Join(controlDir, "control.sqlite3")
+	if err := os.WriteFile(sourcePath, sourceBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projBytes, err := os.ReadFile(filepath.Join(testdata, "python_projection_targets", "t-1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectionDir, "t-1.json"), projBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	schedulerBytes, err := os.ReadFile(filepath.Join(testdata, "python_scheduler_source_v1.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedulerPath := filepath.Join(staging, "custom-scheduler", "scheduler.db")
+	if err := os.MkdirAll(filepath.Dir(schedulerPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(schedulerPath, schedulerBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(testdata, "python_target_inventory_export_v2.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := filepath.Join(staging, "target-export-v2.json")
+	if err := os.WriteFile(manifestPath, manifestBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checkpointBytes, err := os.ReadFile(filepath.Join(testdata, "python_inventory_checkpoint_v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpointPath := filepath.Join(staging, "checkpoint.json")
+	if err := os.WriteFile(checkpointPath, checkpointBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	scratch := filepath.Join(staging, "scratch")
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	repository := t.TempDir()
+	result, err := run([]string{
+		"-scratch", scratch,
+		"-domain", "target",
+		"-transfer-id", "verify-target-v2",
+		"-source-db", sourcePath,
+		"-manifest", manifestPath,
+		"-checkpoint", checkpointPath,
+		"-repository-root", repository,
+		"-projection-dir", projectionDir,
+		"-scheduler-db", schedulerPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != "pass" {
+		t.Fatalf("v2 target transfer verification failed at %q: %s", lastStep(result), result.FailureCode)
+	}
+	byName := map[string]map[string]any{}
+	for _, item := range result.Steps {
+		byName[item.Name] = item.Detail
+	}
+	if byName["import-attested-inventory"]["imported"] != 1 {
+		t.Fatalf("expected 1 imported target record, got %v", byName["import-attested-inventory"])
+	}
+	if byName["verify-go-authoritative"]["state"] != "go_authoritative" ||
+		byName["verify-rollback"]["state"] != "shadow" {
+		t.Fatalf("unexpected cutover/rollback details: %+v", byName)
+	}
+}
+
 func stepNames(result *report) []string {
 	names := make([]string, 0, len(result.Steps))
 	for _, item := range result.Steps {

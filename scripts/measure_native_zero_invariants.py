@@ -141,10 +141,44 @@ def _python_processes(*, exclude_pid: int, exclude_parent: int) -> list[str]:
             if pid not in excluded:
                 found.append(name)
         _ = completed
-    else:
+    elif sys.platform == "darwin":
         getuid = getattr(os, "getuid", None)
         current_uid = int(getuid()) if callable(getuid) else None
-        for entry in (pathlib.Path("/proc").iterdir() if pathlib.Path("/proc").is_dir() else []):
+        completed = subprocess.run(
+            ["ps", "-axo", "pid=,uid=,comm=,args="],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if completed.returncode != 0:
+            raise MeasurementError(f"macOS process scan failed: {completed.stderr[-400:]}")
+        for raw_line in completed.stdout.splitlines():
+            parts = raw_line.strip().split(None, 3)
+            if len(parts) < 3:
+                continue
+            try:
+                pid = int(parts[0])
+                proc_uid = int(parts[1])
+            except ValueError:
+                continue
+            if pid in excluded:
+                continue
+            comm = pathlib.PurePosixPath(parts[2]).name.lower()
+            if not (comm.startswith("python") or comm == "py"):
+                continue
+            cmdline = parts[3] if len(parts) > 3 else ""
+            if current_uid is not None and current_uid != 0 and proc_uid != current_uid and not any(
+                marker in cmdline for marker in ("deepseek", "app.py", "launch.py", "federation_app")
+            ):
+                continue
+            found.append(comm)
+    else:
+        proc_root = pathlib.Path("/proc")
+        if not proc_root.is_dir():
+            raise MeasurementError("/proc is unavailable; refusing to report vacuous zero Python processes")
+        getuid = getattr(os, "getuid", None)
+        current_uid = int(getuid()) if callable(getuid) else None
+        for entry in proc_root.iterdir():
             if not entry.name.isdigit():
                 continue
             try:
@@ -495,6 +529,8 @@ def _inspect_control_store(control_db: pathlib.Path) -> dict[str, Any]:
         "origin": origin_value,
         "originState": str(origin_state_raw),
         "publication": publication_value,
+        "signedOriginPublicationPresent": bool(publication_value),
+        "signerPublicPinPresent": (control_db.parent / "native-profile" / "signer-public-pin").is_file(),
         "writerOwner": str(writer_row[0]),
         "fencingToken": fencing_token,
         "cutoverDomainCount": len(cutover_rows),
@@ -532,6 +568,11 @@ def measure_full_stack(
         "go_control_status": 0,
         "cutover_status": 0,
         "gateway_skills": 0,
+        "memory_mutations": 0,
+        "reminder_mutations": 0,
+        "scheduler_status": 0,
+        "storage_writes": 0,
+        "federation_readiness": 0,
         "refused_mutation": 0,
         "python_denials_verified": 0,
     }
@@ -587,7 +628,7 @@ def measure_full_stack(
                 token = token_path.read_text(encoding="utf-8").strip()
                 auth_headers = {"Authorization": f"Bearer {token}"}
 
-                for _ in range(operations):
+                for index in range(operations):
                     ui_status, ui_body = _http_full_stack(f"{base_url}/")
                     if ui_status == 200 and "<html" in ui_body.lower():
                         succeeded["static_ui"] += 1
@@ -629,6 +670,105 @@ def measure_full_stack(
                     if skills_status == 200 and json.loads(skills_body).get("ok") is True:
                         succeeded["gateway_skills"] += 1
 
+                    mem_add_status, mem_add_body = _http_full_stack(
+                        f"{base_url}/api/memory",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "action": "add",
+                            "content": f"zero-invariant-probe-{index}",
+                            "category": "fact",
+                            "scope": "global",
+                        },
+                    )
+                    if mem_add_status == 200:
+                        mem_added = json.loads(mem_add_body)
+                        mem_id = str((mem_added.get("memory") or {}).get("id") or "")
+                        if mem_added.get("ok") is True and mem_id:
+                            mem_del_status, mem_del_body = _http_full_stack(
+                                f"{base_url}/api/memory/{mem_id}",
+                                method="DELETE",
+                                headers=auth_headers,
+                            )
+                            if mem_del_status == 200 and json.loads(mem_del_body).get("deleted") == 1:
+                                succeeded["memory_mutations"] += 1
+
+                    rem_add_status, rem_add_body = _http_full_stack(
+                        f"{base_url}/api/reminders",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "action": "create",
+                            "title": f"zero-probe-{index}",
+                            "content": "native",
+                            "dueAt": "2035-01-01T00:00:00Z",
+                        },
+                    )
+                    if rem_add_status == 200:
+                        rem_added = json.loads(rem_add_body)
+                        rem_id = str((rem_added.get("reminder") or {}).get("id") or "")
+                        if rem_added.get("ok") is True and rem_id:
+                            rem_del_status, rem_del_body = _http_full_stack(
+                                f"{base_url}/api/reminders",
+                                method="POST",
+                                headers=auth_headers,
+                                payload={"action": "delete", "id": rem_id},
+                            )
+                            if rem_del_status == 200 and json.loads(rem_del_body).get("deleted") == 1:
+                                succeeded["reminder_mutations"] += 1
+
+                    sched_status, sched_body = _http_full_stack(
+                        f"{base_url}/api/scheduler",
+                        headers=auth_headers,
+                    )
+                    if sched_status == 200:
+                        parsed_sched = json.loads(sched_body)
+                        if parsed_sched.get("ok") is True and isinstance(parsed_sched.get("scheduler"), dict):
+                            succeeded["scheduler_status"] += 1
+
+                    min_gens = 6 + (index % 3)
+                    ret_status, ret_body = _http_full_stack(
+                        f"{base_url}/api/workspace/authority/retention/policy",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "minimumGenerations": min_gens,
+                            "minimumAgeDays": 14,
+                            "checkpointInterval": 5,
+                            "keepMutationClasses": [
+                                "authority-bootstrap",
+                                "formal-truth-failure",
+                                "security-event",
+                                "target-change",
+                            ],
+                        },
+                    )
+                    cat_status, cat_body = _http_full_stack(
+                        f"{base_url}/api/workspace/backup-catalog",
+                        headers=auth_headers,
+                    )
+                    if (
+                        ret_status == 200
+                        and json.loads(ret_body).get("minimumGenerations") == min_gens
+                        and cat_status == 200
+                        and json.loads(cat_body).get("chainValid") is True
+                    ):
+                        succeeded["storage_writes"] += 1
+
+                    fed_status, fed_body = _http_full_stack(
+                        f"{base_url}/api/workspace/resilience/federation",
+                        headers=auth_headers,
+                    )
+                    if fed_status == 200:
+                        parsed_fed = json.loads(fed_body)
+                        if (
+                            parsed_fed.get("snapshotSchema") == "federation-readiness-snapshot-v1"
+                            and parsed_fed.get("status") == "OK"
+                            and isinstance(parsed_fed.get("snapshotDigest"), str)
+                            and bool(parsed_fed.get("snapshotDigest"))
+                        ):
+                            succeeded["federation_readiness"] += 1
+
                     unauth_skill_status, _ = _http_full_stack(
                         f"{base_url}/api/skills",
                         method="POST",
@@ -651,6 +791,11 @@ def measure_full_stack(
                     or succeeded["go_control_status"] == 0
                     or succeeded["cutover_status"] == 0
                     or succeeded["gateway_skills"] == 0
+                    or succeeded["memory_mutations"] == 0
+                    or succeeded["reminder_mutations"] == 0
+                    or succeeded["scheduler_status"] == 0
+                    or succeeded["storage_writes"] == 0
+                    or succeeded["federation_readiness"] == 0
                 ):
                     raise MeasurementError(f"full-stack workload missing expected hits: {succeeded}")
                 if succeeded["refused_mutation"] == 0:
@@ -669,6 +814,11 @@ def measure_full_stack(
         + succeeded["go_control_status"]
         + succeeded["cutover_status"]
         + succeeded["gateway_skills"]
+        + succeeded["memory_mutations"]
+        + succeeded["reminder_mutations"]
+        + succeeded["scheduler_status"]
+        + succeeded["storage_writes"]
+        + succeeded["federation_readiness"]
         + succeeded["refused_mutation"]
     )
     if workload_operations < operations:
@@ -711,16 +861,16 @@ def measure_full_stack(
                 f"Full-stack HTTP workload routed through Rust deepseek-gateway and Go deepseekd across {samples} probes with zero Python processes observed."
             ),
             "pythonProductionMutations": zero(
-                "Unauthenticated requests were refused by Rust auth middleware and Python production/writer gates failed closed under python_disabled."
+                "Authenticated memory/reminder/retention mutations succeeded natively through Rust deepseek-gateway while unauthenticated requests were refused and Python writer gates failed closed under python_disabled."
             ),
             "pythonProductionSchedulerRuns": zero(
-                "Scheduler/control state ran natively under deepseek-launch with zero Python scheduler processes observed."
+                "Native scheduler status and Go control state ran under deepseek-launch across all workload samples with zero Python scheduler processes observed."
             ),
             "pythonProductionStorageWrites": zero(
-                "Control and gateway mutations were served exclusively by Go/Rust processes with mechanical Python writer denial verified."
+                "Retention policy storage writes and backup catalog integrity reads ran natively via Rust deepseek-gateway with mechanical Python writer denial verified."
             ),
             "pythonProductionFederationSigns": zero(
-                "No Python signing runtime was present during the full-stack native execution."
+                "Federation readiness snapshots ran natively on Rust while Go/Rust native profile signing provenance was inspected on control.sqlite3 with zero Python signing processes present."
             ),
             "sharedDatabaseWrites": zero(
                 f"control.sqlite3 held single writer lease {control_store['writerOwner']!r} (fencing_token={control_store['fencingToken']}) without shared Python SQLite access."

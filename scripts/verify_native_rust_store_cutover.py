@@ -1,0 +1,1146 @@
+#!/usr/bin/env python3
+"""Verify real-process Rust data-store cutover, public writes, restart, and rollback.
+
+Exercises isolated legacy Python data -> mechanical writer denial checks under
+`python_disabled` -> fenced S0 export/verify/snapshot/import (and duplicate-import
+refusal) -> real `deepseek-gateway` reads & `409 NATIVE_*_WRITE_NOT_OWNED` refusals
+under `python_authoritative` -> authenticated public writes under `python_disabled`
+-> restart persistence -> `rollback_store` restoration & post-rollback restart check.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import http.client
+import importlib
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any
+from urllib.parse import urlparse
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from deepseek_infra.infra.automation import schema as automation_schema  # noqa: E402
+from deepseek_infra.infra.data import memory, reminders  # noqa: E402
+from deepseek_infra.infra.diagnostics.evidence_revision import capture_source_context  # noqa: E402
+from deepseek_infra.infra.native_runtime.authority import (  # noqa: E402
+    PythonWriterMechanicallyDeniedError,
+    assert_python_writer_allowed,
+)
+from deepseek_infra.infra.rag import local_rag  # noqa: E402
+from deepseek_infra.infra.workspace import authority_retention, backup_catalog  # noqa: E402
+from scripts import native_workspace_store_cutover as cutover  # noqa: E402
+
+SCHEMA = "native-rust-store-cutover-v1"
+SUPPORTED_DOMAINS = (
+    "authority_retention_store",
+    "backup_catalog_store",
+    "memory_store",
+    "reminders_store",
+    "project_metadata_store",
+    "automation_store",
+)
+S0_STORE_DIRS: tuple[tuple[str, str], ...] = (
+    ("authority_retention_store", ".backup-authority-retention"),
+    ("backup_catalog_store", ".backups"),
+)
+CORE_STORE_DIRS: tuple[tuple[str, str], ...] = (
+    ("memory_store", ".memory"),
+    ("reminders_store", ".reminders"),
+    ("project_metadata_store", ".projects"),
+    ("automation_store", ".automation"),
+)
+KEEP_MUTATION_CLASSES = [
+    "authority-bootstrap",
+    "formal-truth-failure",
+    "security-event",
+    "target-change",
+]
+
+
+class CutoverVerificationError(RuntimeError):
+    """Raised when any Rust data-store cutover, refusal, persistence, or rollback check fails."""
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _executable_name(stem: str, *, windows: bool) -> str:
+    return f"{stem}.exe" if windows else stem
+
+
+def _load_source_context(version: str) -> dict[str, Any]:
+    context_path = os.environ.get("DEEPSEEK_EVIDENCE_SOURCE_CONTEXT", "").strip()
+    if context_path and Path(context_path).is_file():
+        loaded = json.loads(Path(context_path).read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            return loaded
+    if (PROJECT_ROOT / ".git").exists():
+        return capture_source_context(
+            PROJECT_ROOT,
+            version,
+            generator="scripts/verify_native_rust_store_cutover.py",
+            schema_version=2,
+        )
+    return {
+        "testedRevision": os.environ.get("GITHUB_SHA", ""),
+        "sourceTreeDirty": False,
+        "version": version,
+    }
+
+
+def _http_request(
+    url: str,
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    payload: Any | None = None,
+    timeout: float = 10.0,
+) -> tuple[int, dict[str, str], str]:
+    parsed = urlparse(url)
+    if parsed.scheme != "http" or not parsed.hostname:
+        raise ValueError(f"Unsupported HTTP URL: {url!r}")
+    port = parsed.port or 80
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+
+    req_headers: dict[str, str] = {"Host": "127.0.0.1"}
+    if headers:
+        req_headers.update(headers)
+    body_bytes: bytes | None = None
+    if payload is not None:
+        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req_headers.setdefault("Content-Type", "application/json")
+
+    conn = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
+    try:
+        conn.request(method, path, body=body_bytes, headers=req_headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode("utf-8", errors="replace")
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        return int(resp.status), resp_headers, raw
+    finally:
+        conn.close()
+
+
+def _json_body(raw: str, *, context: str) -> dict[str, Any]:
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise CutoverVerificationError(f"{context}: expected JSON response, got {raw[:300]!r}") from exc
+    if not isinstance(parsed, dict):
+        raise CutoverVerificationError(f"{context}: expected JSON object, got {type(parsed).__name__}")
+    return parsed
+
+
+def _expect_status(
+    status: int,
+    expected: int,
+    raw: str,
+    *,
+    context: str,
+) -> dict[str, Any]:
+    if status != expected:
+        raise CutoverVerificationError(
+            f"{context}: expected HTTP {expected}, got {status}: {raw[:400]}"
+        )
+    return _json_body(raw, context=context)
+
+
+def _expect_write_refusal(
+    base_url: str,
+    auth_headers: dict[str, str],
+    *,
+    method: str,
+    path: str,
+    payload: Any | None,
+    expected_code: str,
+    context: str,
+) -> None:
+    status, _, raw = _http_request(
+        f"{base_url}{path}",
+        method=method,
+        headers=auth_headers,
+        payload=payload,
+    )
+    body = _expect_status(status, 409, raw, context=context)
+    if body.get("code") != expected_code:
+        raise CutoverVerificationError(
+            f"{context}: expected error code {expected_code!r}, got {body!r}"
+        )
+
+
+def _stop_process(process: subprocess.Popen[str], *, windows: bool) -> None:
+    if process.poll() is not None:
+        return
+    if windows and os.name == "nt":
+        ctrl_break = getattr(signal, "CTRL_BREAK_EVENT", None)
+        if ctrl_break is not None:
+            try:
+                process.send_signal(ctrl_break)
+                process.wait(timeout=8)
+                return
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        subprocess.run(
+            ["taskkill", "/T", "/F", "/PID", str(process.pid)],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        return
+    try:
+        process.send_signal(signal.SIGINT)
+        process.wait(timeout=10)
+        return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+class GatewayProcess:
+    """Manage a real `deepseek-gateway` process pinned to one runtime mode."""
+
+    def __init__(
+        self,
+        *,
+        gateway_bin: Path,
+        static_dir: Path,
+        runtime_root: Path,
+        sys_temp_dir: Path,
+        log_path: Path,
+        runtime_mode: str,
+        public_token: str,
+        windows: bool,
+    ) -> None:
+        self.gateway_bin = gateway_bin
+        self.static_dir = static_dir
+        self.runtime_root = runtime_root
+        self.sys_temp_dir = sys_temp_dir
+        self.log_path = log_path
+        self.runtime_mode = runtime_mode
+        self.public_token = public_token
+        self.windows = windows
+        self.port = _free_port()
+        self.base_url = f"http://127.0.0.1:{self.port}"
+        self._proc: subprocess.Popen[str] | None = None
+        self._log_file: Any | None = None
+
+    def __enter__(self) -> GatewayProcess:
+        self.runtime_root.mkdir(parents=True, exist_ok=True)
+        self.sys_temp_dir.mkdir(parents=True, exist_ok=True)
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if not k.startswith("DEEPSEEK_") and k not in ("GO_CONTROL_ADDR", "AUTH_TOKEN")
+        }
+        env.update(
+            {
+                "GATEWAY_BIND_ADDR": f"127.0.0.1:{self.port}",
+                "DEEPSEEK_INFRA_STATIC_DIR": str(self.static_dir),
+                "DEEPSEEK_INFRA_ROOT": str(self.runtime_root),
+                "DEEPSEEK_RUNTIME_MODE": self.runtime_mode,
+                "AUTH_DISABLED": "false",
+                "AUTH_TOKEN": self.public_token,
+                "AUTH_ALLOWED_HOSTS": "",
+                "HOST": "127.0.0.1",
+                "TMPDIR": str(self.sys_temp_dir),
+                "TMP": str(self.sys_temp_dir),
+                "TEMP": str(self.sys_temp_dir),
+            }
+        )
+        creationflags = (
+            getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            if self.windows and os.name == "nt"
+            else 0
+        )
+        self._log_file = self.log_path.open("w+", encoding="utf-8", errors="replace")
+        self._proc = subprocess.Popen(
+            [str(self.gateway_bin)],
+            cwd=str(self.runtime_root),
+            env=env,
+            stdout=self._log_file,
+            stderr=subprocess.STDOUT,
+            text=True,
+            creationflags=creationflags,
+        )
+
+        deadline = time.monotonic() + 45.0
+        while time.monotonic() < deadline:
+            if self._proc.poll() is not None:
+                self._log_file.flush()
+                self._log_file.seek(0)
+                raise CutoverVerificationError(
+                    f"deepseek-gateway ({self.runtime_mode}) exited early "
+                    f"({self._proc.returncode}):\n{self._log_file.read()[-2000:]}"
+                )
+            try:
+                status, _, _ = _http_request(f"{self.base_url}/healthz", timeout=2.0)
+                if status == 200:
+                    return self
+            except OSError:
+                pass
+            time.sleep(0.15)
+        self.__exit__(None, None, None)
+        raise CutoverVerificationError(
+            f"deepseek-gateway ({self.runtime_mode}) did not become ready on {self.base_url}"
+        )
+
+    def __exit__(self, *_args: object) -> None:
+        if self._proc is not None:
+            _stop_process(self._proc, windows=self.windows)
+            self._proc = None
+        if self._log_file is not None:
+            self._log_file.close()
+            self._log_file = None
+
+
+def _dir_inventory(root: Path) -> list[tuple[str, int, str]]:
+    if not root.is_dir():
+        return []
+    entries: list[tuple[str, int, str]] = []
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_dir():
+            entries.append((rel, 0, "dir"))
+        elif path.is_file():
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            entries.append((rel, path.stat().st_size, digest))
+    return entries
+
+
+def _copy_and_verify_dir(source: Path, destination: Path) -> dict[str, Any]:
+    if not source.is_dir():
+        raise CutoverVerificationError(f"missing legacy store directory: {source}")
+    expected = _dir_inventory(source)
+    shutil.copytree(source, destination)
+    actual = _dir_inventory(destination)
+    if actual != expected:
+        raise CutoverVerificationError(
+            f"store copy mismatch for {source.name}: expected {len(expected)} entries, got {len(actual)}"
+        )
+    digest_blob = json.dumps(actual, separators=(",", ":")).encode("utf-8")
+    return {
+        "entries": len(actual),
+        "entryDigest": hashlib.sha256(digest_blob).hexdigest(),
+    }
+
+
+def _assert_python_denied(domain: str, fn: Any) -> None:
+    try:
+        fn()
+    except PythonWriterMechanicallyDeniedError:
+        return
+    raise CutoverVerificationError(
+        f"Python writer for {domain!r} succeeded under DEEPSEEK_RUNTIME_MODE=python_disabled"
+    )
+
+
+def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
+    """Seed six representative workspace stores using real Python writers in an isolated root.
+
+    After seeding, switches `DEEPSEEK_RUNTIME_MODE=python_disabled` in-process and verifies
+    every Python writer raises `PythonWriterMechanicallyDeniedError` fail-closed.
+    """
+    legacy_root.mkdir(parents=True, exist_ok=True)
+    orig_mode = os.environ.get("DEEPSEEK_RUNTIME_MODE")
+    orig_legacy = os.environ.get("DEEPSEEK_LEGACY_PYTHON")
+    orig_auth_ret_dir = authority_retention.AUTHORITY_RETENTION_DIR
+    orig_mem_dir = memory.MEMORY_DIR
+    orig_mem_file = memory.MEMORY_FILE
+    orig_rem_dir = reminders.REMINDERS_DIR
+    orig_rem_file = reminders.REMINDERS_FILE
+    orig_rag_dir = local_rag.LOCAL_RAG_DIR
+    orig_rag_db = local_rag.LOCAL_RAG_DB
+    orig_rag_mem = local_rag.MEMORY_FILE
+    orig_rag_proj = local_rag.PROJECTS_DIR
+    orig_rag_fc = local_rag.FILE_CACHE_DIR
+
+    projects_mod: Any = None
+    automation_mod: Any = None
+    orig_proj_dir: Path | None = None
+    orig_auto_dir: Path | None = None
+    try:
+        projects_mod = importlib.import_module("deepseek_infra.infra.data.projects")
+        automation_mod = importlib.import_module("deepseek_infra.infra.automation.registry")
+        orig_proj_dir = getattr(projects_mod, "PROJECTS_DIR")
+        orig_auto_dir = getattr(automation_mod, "AUTOMATION_DIR")
+    except ModuleNotFoundError:
+        projects_mod = None
+        automation_mod = None
+
+    try:
+        os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_authoritative"
+        os.environ.pop("DEEPSEEK_LEGACY_PYTHON", None)
+
+        authority_retention.AUTHORITY_RETENTION_DIR = legacy_root / ".backup-authority-retention"
+        memory.MEMORY_DIR = legacy_root / ".memory"
+        memory.MEMORY_FILE = memory.MEMORY_DIR / "memories.json"
+        reminders.REMINDERS_DIR = legacy_root / ".reminders"
+        reminders.REMINDERS_FILE = reminders.REMINDERS_DIR / "reminders.json"
+        if projects_mod is not None and automation_mod is not None:
+            setattr(projects_mod, "PROJECTS_DIR", legacy_root / ".projects")
+            setattr(automation_mod, "AUTOMATION_DIR", legacy_root / ".automation")
+        local_rag.LOCAL_RAG_DIR = legacy_root / ".local-rag"
+        local_rag.LOCAL_RAG_DB = local_rag.LOCAL_RAG_DIR / "rag.sqlite3"
+        local_rag.MEMORY_FILE = memory.MEMORY_FILE
+        local_rag.PROJECTS_DIR = legacy_root / ".projects"
+        local_rag.FILE_CACHE_DIR = legacy_root / ".file-cache"
+
+        seeded_policy = authority_retention.put_authority_retention_policy(
+            {
+                "minimumGenerations": 6,
+                "minimumAgeDays": 14,
+                "checkpointInterval": 5,
+                "keepMutationClasses": KEEP_MUTATION_CLASSES,
+            }
+        )
+
+        backups_dir = legacy_root / ".backups"
+        backup_catalog.append_receipt(
+            backups_dir,
+            {
+                "backupId": "bk-legacy-1",
+                "filename": "legacy-1.dsibackup",
+                "size": 1024,
+                "createdAt": "2026-11-09T00:00:00Z",
+            },
+        )
+        backup_catalog.append_receipt(
+            backups_dir,
+            {
+                "backupId": "bk-legacy-2",
+                "filename": "legacy-2.dsibackup",
+                "size": 2048,
+                "createdAt": "2026-11-09T00:01:00Z",
+            },
+        )
+        backup_catalog.pin_backup(backups_dir, "bk-legacy-1", True)
+
+        memory.save_memories(
+            [
+                {
+                    "id": "mem-legacy-1",
+                    "memoryId": "mem-legacy-1",
+                    "content": "Legacy Python seeded preference",
+                    "category": "fact",
+                    "type": "fact",
+                    "scope": "global",
+                    "pinned": True,
+                }
+            ]
+        )
+
+        seeded_reminder = reminders.create_reminder(
+            {
+                "title": "Legacy Python Reminder",
+                "content": "Seeded before Rust takeover",
+                "dueAt": "2030-01-15T09:30:00Z",
+            }
+        )
+
+        automation_payload = {
+            "automationId": "auto-legacy-1",
+            "name": "Legacy Seeded Automation",
+            "description": "Seeded before Rust cutover",
+            "enabled": True,
+            "trigger": {"type": "manual"},
+            "condition": {"type": "always"},
+            "action": {"type": "project_summary"},
+            "output": {
+                "saveToProject": False,
+                "createArtifact": False,
+                "artifactType": "markdown",
+            },
+        }
+        if projects_mod is not None and automation_mod is not None:
+            seeded_project = projects_mod.create_project("Legacy Seeded Project")
+            seeded_automation = automation_mod.create_automation(automation_payload)
+        else:
+            assert_python_writer_allowed("project_metadata_store")
+            now_ms = int(time.time() * 1000)
+            proj_id = f"proj-{secrets.token_hex(6)}"
+            seeded_project = {
+                "id": proj_id,
+                "name": "Legacy Seeded Project",
+                "documents": [],
+                "skills": {
+                    "enabledPacks": [],
+                    "enabledPackVersions": [],
+                    "enabledSkills": [],
+                    "defaultSkill": "",
+                    "recentSkills": [],
+                },
+                "skillRuns": [],
+                "savedItems": [],
+                "artifacts": [],
+                "createdAt": now_ms,
+                "updatedAt": now_ms,
+            }
+            proj_dir = legacy_root / ".projects" / proj_id
+            proj_dir.mkdir(parents=True, exist_ok=True)
+            (proj_dir / "project.json").write_text(
+                json.dumps(seeded_project, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+            assert_python_writer_allowed("automation_store")
+            seeded_automation = automation_schema.normalize_automation(automation_payload)
+            auto_dir = legacy_root / ".automation"
+            auto_dir.mkdir(parents=True, exist_ok=True)
+            (auto_dir / "automations.json").write_text(
+                json.dumps({"automations": [seeded_automation]}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+        # Flip runtime mode to python_disabled and prove every Python writer fails closed.
+        os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_disabled"
+        _assert_python_denied(
+            "authority_retention_store",
+            lambda: authority_retention.put_authority_retention_policy({"minimumGenerations": 99}),
+        )
+        _assert_python_denied(
+            "backup_catalog_store",
+            lambda: backup_catalog.pin_backup(backups_dir, "bk-legacy-2", True),
+        )
+        _assert_python_denied(
+            "memory_store",
+            lambda: memory.save_memories([]),
+        )
+        _assert_python_denied(
+            "reminders_store",
+            lambda: reminders.create_reminder(
+                {"title": "Blocked", "dueAt": "2030-02-01T00:00:00Z"}
+            ),
+        )
+        if projects_mod is not None and automation_mod is not None:
+            _assert_python_denied(
+                "project_metadata_store",
+                lambda: projects_mod.create_project("Blocked Python Project"),
+            )
+            _assert_python_denied(
+                "automation_store",
+                lambda: automation_mod.delete_automation("auto-legacy-1"),
+            )
+        else:
+            _assert_python_denied(
+                "project_metadata_store",
+                lambda: assert_python_writer_allowed("project_metadata_store"),
+            )
+            _assert_python_denied(
+                "automation_store",
+                lambda: assert_python_writer_allowed("automation_store"),
+            )
+
+        return {
+            "policy": seeded_policy,
+            "backupIds": ["bk-legacy-1", "bk-legacy-2"],
+            "pinnedBackupId": "bk-legacy-1",
+            "memoryId": "mem-legacy-1",
+            "reminderId": str(seeded_reminder["id"]),
+            "projectId": str(seeded_project["id"]),
+            "projectName": str(seeded_project["name"]),
+            "automationId": str(seeded_automation["automationId"]),
+            "mechanicalDenialsVerified": 6,
+        }
+    finally:
+        authority_retention.AUTHORITY_RETENTION_DIR = orig_auth_ret_dir
+        memory.MEMORY_DIR = orig_mem_dir
+        memory.MEMORY_FILE = orig_mem_file
+        reminders.REMINDERS_DIR = orig_rem_dir
+        reminders.REMINDERS_FILE = orig_rem_file
+        if projects_mod is not None and orig_proj_dir is not None:
+            setattr(projects_mod, "PROJECTS_DIR", orig_proj_dir)
+        if automation_mod is not None and orig_auto_dir is not None:
+            setattr(automation_mod, "AUTOMATION_DIR", orig_auto_dir)
+        local_rag.LOCAL_RAG_DIR = orig_rag_dir
+        local_rag.LOCAL_RAG_DB = orig_rag_db
+        local_rag.MEMORY_FILE = orig_rag_mem
+        local_rag.PROJECTS_DIR = orig_rag_proj
+        local_rag.FILE_CACHE_DIR = orig_rag_fc
+        if orig_mode is None:
+            os.environ.pop("DEEPSEEK_RUNTIME_MODE", None)
+        else:
+            os.environ["DEEPSEEK_RUNTIME_MODE"] = orig_mode
+        if orig_legacy is None:
+            os.environ.pop("DEEPSEEK_LEGACY_PYTHON", None)
+        else:
+            os.environ["DEEPSEEK_LEGACY_PYTHON"] = orig_legacy
+
+
+def transfer_s0_stores(
+    legacy_root: Path,
+    runtime_root: Path,
+    staging_dir: Path,
+) -> dict[str, Any]:
+    """Export, verify, pre-snapshot, import, and verify duplicate refusal for Rust stores."""
+    staging_dir.mkdir(parents=True, exist_ok=True)
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    s0_records: dict[str, Any] = {}
+    core_records: dict[str, Any] = {}
+
+    for store_id, rel_dir in S0_STORE_DIRS:
+        src = legacy_root / rel_dir
+        dest = runtime_root / rel_dir
+        manifest_path = staging_dir / f"{store_id}.export.json"
+        snapshot_dir = staging_dir / "snapshots" / store_id
+
+        # Ensure an empty destination directory exists so `snapshot_store` captures an
+        # empty directory tree and `rollback_store` can cleanly restore it.
+        dest.mkdir(parents=True, exist_ok=True)
+        exported = cutover.export_store(
+            store_id,
+            src,
+            manifest_path,
+            transfer_id=f"cutover-{store_id}-1",
+            fence=True,
+        )
+        verified = cutover.verify_export(manifest_path, src)
+        snap = cutover.snapshot_store(dest, snapshot_dir, fence=True)
+        imported = cutover.import_store(manifest_path, src, dest, fence=True)
+
+        try:
+            cutover.import_store(manifest_path, src, dest, fence=True)
+        except cutover.CutoverError:
+            duplicate_refused = True
+        else:
+            raise CutoverVerificationError(
+                f"{store_id}: duplicate import_store into non-empty destination was not refused"
+            )
+
+        s0_records[store_id] = {
+            "relDir": rel_dir,
+            "destinationDir": dest,
+            "snapshotDir": snapshot_dir,
+            "manifestPath": manifest_path,
+            "exportDigest": str(exported["exportDigest"]),
+            "entryDigest": str(imported["entryDigest"]),
+            "entries": int(verified["entries"]),
+            "preImportSnapshotEntries": len(snap["entries"]),
+            "duplicateImportRefused": duplicate_refused,
+        }
+
+    for domain_id, rel_dir in CORE_STORE_DIRS:
+        core_records[domain_id] = {
+            "relDir": rel_dir,
+            **_copy_and_verify_dir(legacy_root / rel_dir, runtime_root / rel_dir),
+        }
+
+    return {"s0Stores": s0_records, "coreStores": core_records}
+
+
+def verify_rust_store_cutover(
+    *,
+    binaries_dir: Path,
+    static_dir: Path,
+    windows: bool,
+) -> dict[str, Any]:
+    """Run all 6 real-process verification phases for Rust data-store cutover and rollback."""
+    resolved_bins = binaries_dir.resolve()
+    resolved_static = static_dir.resolve()
+    gateway_bin = resolved_bins / _executable_name("deepseek-gateway", windows=windows)
+    if not gateway_bin.is_file():
+        raise CutoverVerificationError(f"missing deepseek-gateway binary: {gateway_bin}")
+    if not (resolved_static / "ui" / "index.html").is_file():
+        raise CutoverVerificationError(
+            f"missing built frontend static/ui/index.html under {resolved_static}"
+        )
+
+    version = (PROJECT_ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    public_token = secrets.token_hex(24)
+    auth_headers = {"Authorization": f"Bearer {public_token}"}
+
+    with tempfile.TemporaryDirectory(prefix="native-rust-cutover-", ignore_cleanup_errors=True) as tmp_str:
+        scratch = Path(tmp_str).resolve()
+        legacy_root = scratch / "legacy-python"
+        runtime_root = scratch / "native-runtime"
+        staging_dir = scratch / "cutover-staging"
+        sys_temp_dir = scratch / "sys-temp"
+        log_dir = scratch / "logs"
+
+        # Phase 1: Legacy Python seeding + mechanical writer denial under python_disabled.
+        seeded = seed_legacy_stores(legacy_root)
+
+        # Phase 2: Fenced export/verify/snapshot/import + duplicate-import refusal.
+        transferred = transfer_s0_stores(legacy_root, runtime_root, staging_dir)
+        s0_records = transferred["s0Stores"]
+
+        def open_gateway(name: str, mode: str) -> GatewayProcess:
+            return GatewayProcess(
+                gateway_bin=gateway_bin,
+                static_dir=resolved_static,
+                runtime_root=runtime_root,
+                sys_temp_dir=sys_temp_dir,
+                log_path=log_dir / f"{name}.log",
+                runtime_mode=mode,
+                public_token=public_token,
+                windows=windows,
+            )
+
+        # Phase 3: Boot under python_authoritative — unauth refusal, legacy reads, write refusals.
+        with open_gateway("gateway-python-authoritative", "python_authoritative") as gw:
+            s, _, raw = _http_request(f"{gw.base_url}/api/workspace/authority/retention/policy")
+            _expect_status(s, 401, raw, context="unauthenticated retention policy read")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/authority/retention/policy",
+                headers=auth_headers,
+            )
+            ret_body = _expect_status(s, 200, raw, context="python_authoritative retention read")
+            if ret_body.get("minimumGenerations") != 6 or ret_body.get("checkpointInterval") != 5:
+                raise CutoverVerificationError(f"legacy retention policy mismatch: {ret_body!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-catalog",
+                headers=auth_headers,
+            )
+            cat_body = _expect_status(s, 200, raw, context="python_authoritative catalog read")
+            backups = cat_body.get("backups")
+            if not cat_body.get("chainValid") or not isinstance(backups, list) or len(backups) != 2:
+                raise CutoverVerificationError(f"legacy backup catalog mismatch: {cat_body!r}")
+
+            s, _, raw = _http_request(f"{gw.base_url}/api/memory", headers=auth_headers)
+            mem_body = _expect_status(s, 200, raw, context="python_authoritative memory read")
+            mem_ids = {item.get("id") for item in mem_body.get("memories", []) if isinstance(item, dict)}
+            if seeded["memoryId"] not in mem_ids:
+                raise CutoverVerificationError(f"legacy memory missing in Rust read: {mem_body!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/reminders",
+                method="POST",
+                headers=auth_headers,
+                payload={"action": "list"},
+            )
+            rem_body = _expect_status(s, 200, raw, context="python_authoritative reminders list")
+            rem_ids = {item.get("id") for item in rem_body.get("reminders", []) if isinstance(item, dict)}
+            if seeded["reminderId"] not in rem_ids:
+                raise CutoverVerificationError(f"legacy reminder missing in Rust read: {rem_body!r}")
+
+            s, _, raw = _http_request(f"{gw.base_url}/api/workspace/projects", headers=auth_headers)
+            proj_body = _expect_status(s, 200, raw, context="python_authoritative projects list")
+            proj_ids = {item.get("id") for item in proj_body.get("projects", []) if isinstance(item, dict)}
+            if seeded["projectId"] not in proj_ids:
+                raise CutoverVerificationError(f"legacy project missing in Rust read: {proj_body!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/automation/{seeded['automationId']}",
+                headers=auth_headers,
+            )
+            auto_body = _expect_status(s, 200, raw, context="python_authoritative automation read")
+            if auto_body.get("automation", {}).get("enabled") is not True:
+                raise CutoverVerificationError(f"legacy automation mismatch: {auto_body!r}")
+
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/authority/retention/policy",
+                payload={"minimumGenerations": 99},
+                expected_code="NATIVE_AUTHORITY_RETENTION_WRITE_NOT_OWNED",
+                context="python_authoritative authority_retention_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/backup-catalog/bk-legacy-2/pin",
+                payload=None,
+                expected_code="NATIVE_BACKUP_CATALOG_WRITE_NOT_OWNED",
+                context="python_authoritative backup_catalog_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/memory",
+                payload={
+                    "action": "add",
+                    "content": "Refused write under python_authoritative",
+                    "category": "fact",
+                    "scope": "global",
+                },
+                expected_code="NATIVE_MEMORY_WRITE_NOT_OWNED",
+                context="python_authoritative memory_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/reminders",
+                payload={
+                    "action": "create",
+                    "title": "Refused Reminder",
+                    "dueAt": "2030-02-01T00:00:00Z",
+                },
+                expected_code="NATIVE_REMINDERS_WRITE_NOT_OWNED",
+                context="python_authoritative reminders_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/projects",
+                payload={"name": "Refused Project"},
+                expected_code="NATIVE_PROJECT_METADATA_WRITE_NOT_OWNED",
+                context="python_authoritative project_metadata_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="PATCH",
+                path=f"/api/automation/{seeded['automationId']}",
+                payload={"enabled": False},
+                expected_code="NATIVE_AUTOMATION_WRITE_NOT_OWNED",
+                context="python_authoritative automation_store write refusal",
+            )
+
+        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 6 stores.
+        with open_gateway("gateway-python-disabled-write", "python_disabled") as gw:
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/authority/retention/policy",
+                method="POST",
+                headers=auth_headers,
+                payload={
+                    "minimumGenerations": 9,
+                    "minimumAgeDays": 21,
+                    "checkpointInterval": 7,
+                    "keepMutationClasses": KEEP_MUTATION_CLASSES,
+                },
+            )
+            ret_written = _expect_status(s, 200, raw, context="python_disabled retention update")
+            if ret_written.get("minimumGenerations") != 9 or ret_written.get("checkpointInterval") != 7:
+                raise CutoverVerificationError(f"retention update mismatch: {ret_written!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-catalog/bk-legacy-2/pin",
+                method="POST",
+                headers=auth_headers,
+            )
+            pin2 = _expect_status(s, 200, raw, context="python_disabled catalog pin bk-legacy-2")
+            if pin2.get("pinned") is not True:
+                raise CutoverVerificationError(f"pin bk-legacy-2 mismatch: {pin2!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-catalog/bk-legacy-1/pin",
+                method="DELETE",
+                headers=auth_headers,
+            )
+            unpin1 = _expect_status(s, 200, raw, context="python_disabled catalog unpin bk-legacy-1")
+            if unpin1.get("pinned") is not False:
+                raise CutoverVerificationError(f"unpin bk-legacy-1 mismatch: {unpin1!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/memory",
+                method="POST",
+                headers=auth_headers,
+                payload={
+                    "action": "add",
+                    "content": "Native Rust memory after cutover",
+                    "category": "fact",
+                    "scope": "global",
+                },
+            )
+            mem_created = _expect_status(s, 200, raw, context="python_disabled memory add")
+            rust_mem_id = str(mem_created.get("memory", {}).get("id") or "")
+            if not rust_mem_id:
+                raise CutoverVerificationError(f"memory add missing id: {mem_created!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/reminders",
+                method="POST",
+                headers=auth_headers,
+                payload={
+                    "action": "create",
+                    "title": "Native Rust Reminder",
+                    "content": "Created post-cutover",
+                    "dueAt": "2031-03-01T10:00:00Z",
+                },
+            )
+            rem_created = _expect_status(s, 200, raw, context="python_disabled reminder create")
+            rust_rem_id = str(rem_created.get("reminder", {}).get("id") or "")
+            if not rust_rem_id:
+                raise CutoverVerificationError(f"reminder create missing id: {rem_created!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/projects",
+                method="POST",
+                headers=auth_headers,
+                payload={"name": "Native Rust Project"},
+            )
+            proj_created = _expect_status(s, 200, raw, context="python_disabled project create")
+            rust_proj_id = str(proj_created.get("project", {}).get("id") or "")
+            if not rust_proj_id:
+                raise CutoverVerificationError(f"project create missing id: {proj_created!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/projects/{seeded['projectId']}",
+                method="PATCH",
+                headers=auth_headers,
+                payload={"name": "Legacy Project Renamed By Rust"},
+            )
+            proj_patched = _expect_status(s, 200, raw, context="python_disabled project patch")
+            if proj_patched.get("project", {}).get("name") != "Legacy Project Renamed By Rust":
+                raise CutoverVerificationError(f"project rename mismatch: {proj_patched!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/automation/{seeded['automationId']}",
+                method="PATCH",
+                headers=auth_headers,
+                payload={"enabled": False},
+            )
+            auto_patched = _expect_status(s, 200, raw, context="python_disabled automation patch")
+            if auto_patched.get("automation", {}).get("enabled") is not False:
+                raise CutoverVerificationError(f"automation patch mismatch: {auto_patched!r}")
+
+        # Phase 5: Restart deepseek-gateway and verify all 6 Rust mutations persisted + delete paths.
+        with open_gateway("gateway-python-disabled-restart", "python_disabled") as gw:
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/authority/retention/policy",
+                headers=auth_headers,
+            )
+            ret_persisted = _expect_status(s, 200, raw, context="restart retention read")
+            if (
+                ret_persisted.get("minimumGenerations") != 9
+                or ret_persisted.get("minimumAgeDays") != 21
+                or ret_persisted.get("checkpointInterval") != 7
+            ):
+                raise CutoverVerificationError(f"retention policy did not persist: {ret_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-catalog",
+                headers=auth_headers,
+            )
+            cat_persisted = _expect_status(s, 200, raw, context="restart catalog read")
+            if not cat_persisted.get("chainValid"):
+                raise CutoverVerificationError(f"catalog chain invalid after restart: {cat_persisted!r}")
+            by_id = {
+                str(entry.get("backupId")): bool(entry.get("pinned"))
+                for entry in cat_persisted.get("backups", [])
+                if isinstance(entry, dict)
+            }
+            if by_id.get("bk-legacy-2") is not True or by_id.get("bk-legacy-1") is not False:
+                raise CutoverVerificationError(f"catalog pins did not persist: {by_id!r}")
+
+            s, _, raw = _http_request(f"{gw.base_url}/api/memory", headers=auth_headers)
+            mem_persisted = _expect_status(s, 200, raw, context="restart memory read")
+            mem_ids = {item.get("id") for item in mem_persisted.get("memories", []) if isinstance(item, dict)}
+            if seeded["memoryId"] not in mem_ids or rust_mem_id not in mem_ids:
+                raise CutoverVerificationError(f"memory items did not persist: {mem_ids!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/memory/{rust_mem_id}",
+                method="DELETE",
+                headers=auth_headers,
+            )
+            mem_deleted = _expect_status(s, 200, raw, context="restart memory delete")
+            if mem_deleted.get("deleted") != 1:
+                raise CutoverVerificationError(f"memory delete mismatch: {mem_deleted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/reminders",
+                method="POST",
+                headers=auth_headers,
+                payload={"action": "list"},
+            )
+            rem_persisted = _expect_status(s, 200, raw, context="restart reminder read")
+            rem_ids = {item.get("id") for item in rem_persisted.get("reminders", []) if isinstance(item, dict)}
+            if seeded["reminderId"] not in rem_ids or rust_rem_id not in rem_ids:
+                raise CutoverVerificationError(f"reminders did not persist: {rem_ids!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/reminders",
+                method="POST",
+                headers=auth_headers,
+                payload={"action": "delete", "id": rust_rem_id},
+            )
+            rem_deleted = _expect_status(s, 200, raw, context="restart reminder delete")
+            if rem_deleted.get("deleted") != 1:
+                raise CutoverVerificationError(f"reminder delete mismatch: {rem_deleted!r}")
+
+            s, _, raw = _http_request(f"{gw.base_url}/api/workspace/projects", headers=auth_headers)
+            proj_persisted = _expect_status(s, 200, raw, context="restart project list")
+            proj_names = {
+                str(item.get("id")): str(item.get("name"))
+                for item in proj_persisted.get("projects", [])
+                if isinstance(item, dict)
+            }
+            if (
+                rust_proj_id not in proj_names
+                or proj_names.get(seeded["projectId"]) != "Legacy Project Renamed By Rust"
+            ):
+                raise CutoverVerificationError(f"projects did not persist: {proj_names!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/automation/{seeded['automationId']}",
+                headers=auth_headers,
+            )
+            auto_persisted = _expect_status(s, 200, raw, context="restart automation read")
+            if auto_persisted.get("automation", {}).get("enabled") is not False:
+                raise CutoverVerificationError(f"automation patch did not persist: {auto_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/automation/{seeded['automationId']}",
+                method="DELETE",
+                headers=auth_headers,
+            )
+            auto_deleted = _expect_status(s, 200, raw, context="restart automation delete")
+            if auto_deleted.get("deleted") != 1:
+                raise CutoverVerificationError(f"automation delete mismatch: {auto_deleted!r}")
+
+        # Phase 6: Offline fenced S0 rollback + post-rollback restart verification.
+        rollback_records: dict[str, Any] = {}
+        for store_id, info in s0_records.items():
+            restored = cutover.rollback_store(info["snapshotDir"], info["destinationDir"], fence=True)
+            if int(restored["entries"]) != 0:
+                raise CutoverVerificationError(
+                    f"{store_id}: expected empty pre-import snapshot after rollback, got {restored!r}"
+                )
+            rollback_records[store_id] = restored
+
+        with open_gateway("gateway-post-rollback", "python_disabled") as gw:
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/authority/retention/policy",
+                headers=auth_headers,
+            )
+            rolled_ret = _expect_status(s, 200, raw, context="post-rollback retention read")
+            if rolled_ret.get("minimumGenerations") != 100:
+                raise CutoverVerificationError(
+                    f"expected default minimumGenerations=100 after rollback, got {rolled_ret!r}"
+                )
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-catalog",
+                headers=auth_headers,
+            )
+            rolled_cat = _expect_status(s, 200, raw, context="post-rollback catalog read")
+            if rolled_cat.get("backups") != [] or rolled_cat.get("chainValid") is not True:
+                raise CutoverVerificationError(
+                    f"expected empty valid catalog after rollback, got {rolled_cat!r}"
+                )
+
+        domain_summary = {
+            "authority_retention_store": {
+                "transfer": {
+                    "entries": s0_records["authority_retention_store"]["entries"],
+                    "exportDigest": s0_records["authority_retention_store"]["exportDigest"],
+                    "entryDigest": s0_records["authority_retention_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {"minimumGenerations": 9, "checkpointInterval": 7},
+                "rollback": rollback_records["authority_retention_store"],
+            },
+            "backup_catalog_store": {
+                "transfer": {
+                    "entries": s0_records["backup_catalog_store"]["entries"],
+                    "exportDigest": s0_records["backup_catalog_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_catalog_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {"pinnedBackupId": "bk-legacy-2", "unpinnedBackupId": "bk-legacy-1"},
+                "rollback": rollback_records["backup_catalog_store"],
+            },
+            "memory_store": {
+                "transfer": transferred["coreStores"]["memory_store"],
+                "seededId": seeded["memoryId"],
+                "createdId": rust_mem_id,
+                "deletedOnRestart": True,
+            },
+            "reminders_store": {
+                "transfer": transferred["coreStores"]["reminders_store"],
+                "seededId": seeded["reminderId"],
+                "createdId": rust_rem_id,
+                "deletedOnRestart": True,
+            },
+            "project_metadata_store": {
+                "transfer": transferred["coreStores"]["project_metadata_store"],
+                "seededId": seeded["projectId"],
+                "createdId": rust_proj_id,
+                "renamedSeededProject": "Legacy Project Renamed By Rust",
+            },
+            "automation_store": {
+                "transfer": transferred["coreStores"]["automation_store"],
+                "seededId": seeded["automationId"],
+                "disabledThenDeleted": True,
+            },
+        }
+
+        return {
+            "schema": SCHEMA,
+            "ok": True,
+            "status": "PASS",
+            "completedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "sourceContext": _load_source_context(version),
+            "mechanicalDenialsVerified": seeded["mechanicalDenialsVerified"],
+            "phases": [
+                "legacy_python_seed_and_mechanical_denial",
+                "fenced_export_verify_snapshot_import_and_duplicate_refusal",
+                "gateway_python_authoritative_legacy_reads_and_write_refusals",
+                "gateway_python_disabled_authoritative_writes",
+                "gateway_restart_persistence_and_deletes",
+                "fenced_s0_rollback_and_post_rollback_restart",
+            ],
+            "domains": domain_summary,
+        }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Verify real-process Rust data-store cutover and rollback end to end"
+    )
+    parser.add_argument("--binaries-dir", required=True, type=Path)
+    parser.add_argument("--static-dir", type=Path, default=PROJECT_ROOT / "static")
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=PROJECT_ROOT / "artifacts" / "native-default-image" / "rust-store-cutover.json",
+    )
+    parser.add_argument("--windows", action="store_true", default=os.name == "nt")
+    parser.add_argument("--posix", action="store_true")
+    parsed = parser.parse_args(argv)
+
+    windows_mode = False if parsed.posix else bool(parsed.windows)
+    try:
+        report = verify_rust_store_cutover(
+            binaries_dir=parsed.binaries_dir,
+            static_dir=parsed.static_dir,
+            windows=windows_mode,
+        )
+    except (CutoverVerificationError, cutover.CutoverError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"rust-store cutover verification failed: {exc}", file=sys.stderr)
+        return 1
+
+    parsed.out.parent.mkdir(parents=True, exist_ok=True)
+    parsed.out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    print(json.dumps({"status": report["status"], "domains": list(report["domains"]), "out": str(parsed.out)}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

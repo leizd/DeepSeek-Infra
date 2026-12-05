@@ -95,6 +95,8 @@ func run(args []string) (*report, error) {
 	manifest := flags.String("manifest", "", "absolute path to the fenced export manifest for that copy")
 	checkpointPath := flags.String("checkpoint", "", "absolute path to the control-authority-v1 checkpoint the export was taken under")
 	repository := flags.String("repository-root", "", "absolute repository root to stay outside of")
+	projectionDir := flags.String("projection-dir", "", "optional absolute path to legacy projection directory for nonstandard layouts")
+	schedulerDB := flags.String("scheduler-db", "", "optional absolute path to fenced scheduler SQLite for v2 target exports")
 	if err := flags.Parse(args); err != nil {
 		return nil, err
 	}
@@ -115,6 +117,12 @@ func run(args []string) (*report, error) {
 		if !filepath.IsAbs(value) {
 			return nil, fmt.Errorf("--%s must be absolute", name)
 		}
+	}
+	if *projectionDir != "" && !filepath.IsAbs(*projectionDir) {
+		return nil, errors.New("--projection-dir must be absolute when supplied")
+	}
+	if *schedulerDB != "" && !filepath.IsAbs(*schedulerDB) {
+		return nil, errors.New("--scheduler-db must be absolute when supplied")
 	}
 	if *domain != "policy" && *domain != "target" {
 		return nil, errors.New("--domain must be policy or target")
@@ -178,7 +186,7 @@ func run(args []string) (*report, error) {
 		result.fail("read-export-manifest", "MANIFEST_UNREADABLE")
 		return result, nil
 	}
-	attestation, err := store.AttestPythonInventorySources(*sourceDB, "", "", raw)
+	attestation, err := store.AttestPythonInventorySources(*sourceDB, *projectionDir, *schedulerDB, raw)
 	if err != nil {
 		// Carry the underlying reason. Reporting only a code turns every distinct
 		// attestation refusal into the same opaque failure, which makes a real

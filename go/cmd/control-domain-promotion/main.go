@@ -30,6 +30,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/leizd/DeepSeek-Infra/go/internal/store"
@@ -133,22 +134,67 @@ func readStrictJSON(path string, maximum int64, destination any) error {
 	return nil
 }
 
+func isLowerSHA256Hex(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		ch := value[i]
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func run(args []string) (map[string]any, error) {
 	flags := flag.NewFlagSet("control-domain-promotion", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
+	printPublicKey := flags.Bool("print-public-key", false, "derive and print the base64url public key and signerKeyId from DEEPSEEK_PROMOTION_PRIVATE_KEY_FILE")
 	requestPath := flags.String("request", "", "explicit JSON transition request")
 	cutoverPath := flags.String("cutover", "", "explicit live cutover record JSON read from the store")
 	checkpointPath := flags.String("checkpoint", "", "explicit control-authority-v1 checkpoint JSON, the live authority tip")
 	output := flags.String("output", "", "absolute path for the canonical signed artifact")
 	fleetID := flags.String("fleet-id", "", "deployment fleet ID the artifact is bound to")
 	environment := flags.String("environment", "", "deployment environment the artifact is bound to")
+	inventoryManifestDigest := flags.String("inventory-manifest-digest", "", "optional 64-hex manifestDigest from the attested Python inventory import")
+	inventorySourceDigest := flags.String("inventory-source-digest", "", "optional 64-hex sourceDigest from the attested Python inventory import")
 	issuedAt := flags.Int64("issued-at", 0, "unix seconds the artifact is issued; defaults to now")
 	if err := flags.Parse(args); err != nil {
 		return nil, err
 	}
+	if *printPublicKey {
+		if flags.NArg() != 0 || *requestPath != "" || *cutoverPath != "" || *checkpointPath != "" ||
+			*output != "" || *fleetID != "" || *environment != "" ||
+			*inventoryManifestDigest != "" || *inventorySourceDigest != "" || *issuedAt != 0 {
+			return nil, errors.New("-print-public-key cannot be combined with signing flags")
+		}
+		keyPath, err := privateKeyPath()
+		if err != nil {
+			return nil, err
+		}
+		private, err := loadPrivateKey(keyPath)
+		if err != nil {
+			return nil, err
+		}
+		public := base64.RawURLEncoding.EncodeToString(private.Public().(ed25519.PublicKey))
+		keyID, err := store.SignerKeyIDForPublicKey(public)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"publicKey":   public,
+			"signerKeyId": keyID,
+		}, nil
+	}
 	if flags.NArg() != 0 || *requestPath == "" || *cutoverPath == "" || *checkpointPath == "" ||
 		*output == "" || *fleetID == "" || *environment == "" {
 		return nil, errors.New("request, cutover, checkpoint, output, fleet-id and environment are required")
+	}
+	manifestDigest := strings.TrimSpace(*inventoryManifestDigest)
+	sourceDigest := strings.TrimSpace(*inventorySourceDigest)
+	if (manifestDigest != "" || sourceDigest != "") && (!isLowerSHA256Hex(manifestDigest) || !isLowerSHA256Hex(sourceDigest)) {
+		return nil, errors.New("inventory-manifest-digest and inventory-source-digest must both be provided as 64-character lowercase hex digests")
 	}
 	if !filepath.IsAbs(*output) {
 		return nil, errors.New("output must be absolute")
@@ -207,6 +253,8 @@ func run(args []string) (map[string]any, error) {
 		now = time.Now().Unix()
 	}
 	artifact := store.PromotionArtifactForTransition(transition, current, now, *fleetID, *environment)
+	artifact.InventoryManifestDigest = manifestDigest
+	artifact.InventorySourceDigest = sourceDigest
 	raw, err := store.SignPromotionArtifact(artifact, private)
 	if err != nil {
 		return nil, err
@@ -215,7 +263,7 @@ func run(args []string) (map[string]any, error) {
 		return nil, err
 	}
 	sum := sha256.Sum256(raw)
-	return map[string]any{
+	summary := map[string]any{
 		"domain":              artifact.Domain,
 		"transferId":          artifact.TransferID,
 		"fromState":           artifact.From,
@@ -232,7 +280,12 @@ func run(args []string) (map[string]any, error) {
 		"signerKeyId":         artifact.SignerKeyID,
 		"artifactDigest":      hex.EncodeToString(sum[:]),
 		"output":              *output,
-	}, nil
+	}
+	if manifestDigest != "" {
+		summary["inventoryManifestDigest"] = manifestDigest
+		summary["inventorySourceDigest"] = sourceDigest
+	}
+	return summary, nil
 }
 
 func main() {

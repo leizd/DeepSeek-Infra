@@ -269,6 +269,208 @@ func TestSignerOutputVerifiesUnderTheStoreKey(t *testing.T) {
 	}
 }
 
+func TestPrintPublicKeyDerivesMatchingKeyID(t *testing.T) {
+	dir := t.TempDir()
+	public, private := newSigningKey(t)
+	keyFile(t, dir, private)
+
+	result, err := run([]string{"-print-public-key"})
+	if err != nil {
+		t.Fatalf("-print-public-key failed: %v", err)
+	}
+	wantPublic := base64.RawURLEncoding.EncodeToString(public)
+	if result["publicKey"] != wantPublic {
+		t.Fatalf("publicKey = %v, want %q", result["publicKey"], wantPublic)
+	}
+	wantKeyID, err := store.SignerKeyIDForPublicKey(wantPublic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result["signerKeyId"] != wantKeyID {
+		t.Fatalf("signerKeyId = %v, want %q", result["signerKeyId"], wantKeyID)
+	}
+	if _, err := run([]string{"-print-public-key", "-fleet-id", "fleet-a"}); err == nil {
+		t.Fatal("expected -print-public-key with extra signing flags to fail")
+	}
+}
+
+func TestSignerRefusesPartialOrMalformedInventoryDigests(t *testing.T) {
+	dir := t.TempDir()
+	_, private := newSigningKey(t)
+	keyFile(t, dir, private)
+	writeJSON(t, filepath.Join(dir, "cutover.json"), store.CutoverRecord{
+		Domain: "policy", State: store.CutoverDualEvaluate, Revision: 2, Epoch: 2, FencingToken: 2,
+	})
+	writeJSON(t, filepath.Join(dir, "checkpoint.json"), validCheckpoint(t, 1))
+	writeJSON(t, filepath.Join(dir, "request.json"), request{
+		Domain: "policy", TransferID: "t-inv-bad", To: string(store.CutoverGoAuthoritative),
+		ExpectedRevision: 2, ExpectedEpoch: 2, FencingToken: 2,
+	})
+	validDigest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	cases := [][]string{
+		{"-inventory-manifest-digest", validDigest},
+		{"-inventory-source-digest", validDigest},
+		{"-inventory-manifest-digest", "not-hex", "-inventory-source-digest", validDigest},
+		{"-inventory-manifest-digest", validDigest, "-inventory-source-digest", "ABCD" + validDigest[4:]},
+	}
+	for _, extra := range cases {
+		args := []string{
+			"-request", filepath.Join(dir, "request.json"),
+			"-cutover", filepath.Join(dir, "cutover.json"),
+			"-checkpoint", filepath.Join(dir, "checkpoint.json"),
+			"-output", filepath.Join(dir, "promotion.json"),
+			"-fleet-id", "fleet-a",
+			"-environment", "test",
+		}
+		args = append(args, extra...)
+		if _, err := run(args); err == nil {
+			t.Fatalf("expected invalid inventory digest args %v to fail", extra)
+		}
+		if _, statErr := os.Stat(filepath.Join(dir, "promotion.json")); statErr == nil {
+			t.Fatalf("refused inventory digest args %v still wrote promotion.json", extra)
+		}
+	}
+}
+
+func TestSignerBindsInventoryDigestsAndPassesStoreVerification(t *testing.T) {
+	dir := t.TempDir()
+	public, private := newSigningKey(t)
+	keyFile(t, dir, private)
+	publicEncoded := base64.RawURLEncoding.EncodeToString(public)
+
+	testdata := filepath.Join("..", "..", "internal", "store", "testdata")
+	checkpointRaw, err := os.ReadFile(filepath.Join(testdata, "python_inventory_checkpoint_v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var checkpoint store.AuthorityCheckpoint
+	if err := json.Unmarshal(checkpointRaw, &checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	sourceBytes, err := os.ReadFile(filepath.Join(testdata, "python_control_source_v1.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestBytes, err := os.ReadFile(filepath.Join(testdata, "python_policy_inventory_export_v1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceControlDir := filepath.Join(dir, "python-copy", ".backup-control")
+	projectionDir := filepath.Join(dir, "python-copy", ".backup-policies")
+	if err := os.MkdirAll(sourceControlDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projectionDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sourceDB := filepath.Join(sourceControlDir, "control.sqlite3")
+	if err := os.WriteFile(sourceDB, sourceBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	projFile, err := os.ReadFile(filepath.Join(testdata, "python_projection_policies", "p-1.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(projectionDir, "p-1.json"), projFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	control, err := store.OpenControl(store.OpenOptions{
+		Path:                     filepath.Join(dir, "go-store"),
+		Owner:                    "promo-cli-test",
+		AuthorizeCutover:         true,
+		PromotionSignerPublicKey: publicEncoded,
+		FleetID:                  "fleet-a",
+		Environment:              "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer control.Close()
+	if _, _, err := control.ClaimControlAuthority(&checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	idle, err := control.GetCutover("policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dualReq := store.CutoverTransition{
+		Domain:           "policy",
+		To:               store.CutoverDualEvaluate,
+		ExpectedRevision: idle.Revision,
+		ExpectedEpoch:    idle.Epoch,
+		FencingToken:     idle.FencingToken,
+		TransferID:       "promo-cli-dual",
+		Authority:        &checkpoint,
+	}
+	if _, err := control.TransitionCutover(dualReq); err != nil {
+		t.Fatal(err)
+	}
+	attestation, err := store.AttestPythonInventorySources(sourceDB, "", "", manifestBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported, err := control.ImportAttestedPythonInventory(manifestBytes, attestation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dual, err := control.GetCutover("policy")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	checkpointPath := filepath.Join(dir, "checkpoint.json")
+	if err := os.WriteFile(checkpointPath, checkpointRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeJSON(t, filepath.Join(dir, "cutover.json"), dual)
+	writeJSON(t, filepath.Join(dir, "request.json"), request{
+		Domain:           "policy",
+		TransferID:       imported.TransferID,
+		To:               string(store.CutoverGoAuthoritative),
+		ExpectedRevision: dual.Revision,
+		ExpectedEpoch:    dual.Epoch,
+		FencingToken:     dual.FencingToken,
+	})
+	outputPath := filepath.Join(dir, "promotion-inventory.json")
+	result, err := run([]string{
+		"-request", filepath.Join(dir, "request.json"),
+		"-cutover", filepath.Join(dir, "cutover.json"),
+		"-checkpoint", checkpointPath,
+		"-output", outputPath,
+		"-fleet-id", "fleet-a",
+		"-environment", "test",
+		"-inventory-manifest-digest", imported.ManifestDigest,
+		"-inventory-source-digest", imported.SourceDigest,
+	})
+	if err != nil {
+		t.Fatalf("signing inventory-bound promotion failed: %v", err)
+	}
+	if result["inventoryManifestDigest"] != imported.ManifestDigest || result["inventorySourceDigest"] != imported.SourceDigest {
+		t.Fatalf("unexpected inventory digest summary: %v", result)
+	}
+	signedBytes, err := os.ReadFile(outputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	promoted, err := control.TransitionCutover(store.CutoverTransition{
+		Domain:           "policy",
+		To:               store.CutoverGoAuthoritative,
+		ExpectedRevision: dual.Revision,
+		ExpectedEpoch:    dual.Epoch,
+		FencingToken:     dual.FencingToken,
+		TransferID:       imported.TransferID,
+		Authority:        &checkpoint,
+		Promotion:        signedBytes,
+	})
+	if err != nil {
+		t.Fatalf("TransitionCutover rejected CLI-signed promotion artifact: %v", err)
+	}
+	if promoted.State != store.CutoverGoAuthoritative || promoted.Owner != "go" {
+		t.Fatalf("unexpected promoted cutover state: %+v", promoted)
+	}
+}
+
 func contains(haystack, needle string) bool {
 	return len(haystack) >= len(needle) && (haystack == needle ||
 		len(needle) == 0 || indexOf(haystack, needle) >= 0)

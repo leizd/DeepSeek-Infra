@@ -179,6 +179,25 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 200, json.dumps({"domain": "policy", "owner": "go", "state": "python_disabled"})
         if url.endswith("/api/skills"):
             return 200, json.dumps({"ok": True, "skills": [{"id": "s1"}]})
+        if url.endswith("/api/memory") and method == "POST":
+            return 200, json.dumps({"ok": True, "memory": {"id": "mem-1"}})
+        if url.endswith("/api/memory/mem-1") and method == "DELETE":
+            return 200, json.dumps({"ok": True, "deleted": 1})
+        if url.endswith("/api/reminders") and method == "POST":
+            assert isinstance(payload, dict)
+            if payload.get("action") == "create":
+                return 200, json.dumps({"ok": True, "reminder": {"id": "rem-1"}})
+            if payload.get("action") == "delete":
+                return 200, json.dumps({"ok": True, "deleted": 1})
+        if url.endswith("/api/scheduler") and method == "GET":
+            return 200, json.dumps({"ok": True, "scheduler": {"enabled": True}})
+        if url.endswith("/api/workspace/authority/retention/policy") and method == "POST":
+            assert isinstance(payload, dict)
+            return 200, json.dumps({"retentionPolicyVersion": 1, "minimumGenerations": payload["minimumGenerations"]})
+        if url.endswith("/api/workspace/backup-catalog") and method == "GET":
+            return 200, json.dumps({"backups": [], "chainValid": True})
+        if url.endswith("/api/workspace/resilience/federation") and method == "GET":
+            return 200, json.dumps({"snapshotSchema": "federation-readiness-snapshot-v1", "status": "OK", "snapshotDigest": "digest-1"})
         raise AssertionError(f"unexpected http call {method} {url}")
 
     monkeypatch.setattr(harness.subprocess, "Popen", fake_popen)
@@ -209,9 +228,15 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     assert doc["authorityMode"] == "python_disabled"
     assert doc["banner"] == {"mode": "authoritative", "mutationAuthority": True, "productionMutation": True, "owner": "go"}
     assert doc["controlStore"]["fencingToken"] == 7
+    assert doc["controlStore"]["signedOriginPublicationPresent"] is True
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["gateway_config"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["go_control_status"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["cutover_status"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["memory_mutations"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["reminder_mutations"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["scheduler_status"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["storage_writes"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["federation_readiness"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["python_denials_verified"] == 6
 
     import signal
@@ -232,3 +257,48 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     monkeypatch.setattr(harness, "_python_processes", lambda **_: ["python.exe"])
     with pytest.raises(harness.MeasurementError, match="unexpected Python runtime processes"):
         harness.measure_full_stack(operations=1, binaries_dir=bins, static_dir=static_dir, windows=True)
+
+
+def test_macos_process_probe_detects_stray_python_and_excludes_harness_pids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    ps_output = "\n".join(
+        [
+            "  100   501 /usr/bin/python3 /usr/bin/python3 scripts/measure_native_zero_invariants.py",
+            "   99   501 python3.12 python3.12 -m pytest",
+            "  200   501 /tmp/bin/deepseekd /tmp/bin/deepseekd",
+            "  300     0 /usr/bin/python3 /usr/libexec/system_helper.py",
+            "  301     0 /usr/bin/python3 /opt/deepseek/app.py",
+            "  400   501 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.12 -m http.server",
+        ]
+    )
+    monkeypatch.setattr(harness.os, "name", "posix")
+    monkeypatch.setattr(harness.sys, "platform", "darwin")
+    monkeypatch.setattr(harness.os, "getuid", lambda: 501, raising=False)
+    monkeypatch.setattr(
+        harness.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=ps_output, stderr=""),
+    )
+
+    found = harness._python_processes(exclude_pid=100, exclude_parent=99)
+    assert found == ["python3", "python3.12"]
+
+
+def test_posix_process_probe_fails_closed_when_proc_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(harness.os, "name", "posix")
+    monkeypatch.setattr(harness.sys, "platform", "linux")
+    missing_proc = tmp_path / "missing-proc"
+    monkeypatch.setattr(
+        harness.pathlib,
+        "Path",
+        lambda value: missing_proc if value == "/proc" else Path(value),
+    )
+
+    with pytest.raises(harness.MeasurementError, match="/proc"):
+        harness._python_processes(exclude_pid=100, exclude_parent=99)
