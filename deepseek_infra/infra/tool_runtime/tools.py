@@ -2048,6 +2048,9 @@ def load_fetch_url_cache(url: str) -> dict[str, Any] | None:
 
 
 def save_fetch_url_cache(url: str, result: dict[str, Any]) -> None:
+    from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
+
+    assert_python_writer_allowed("search_cache_store")
     SEARCH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     path = fetch_url_cache_path(url)
     path.write_text(json.dumps({"url": url, "fetchedAt": time.time(), "result": result}, ensure_ascii=False), encoding="utf-8")

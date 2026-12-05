@@ -29,6 +29,7 @@ from deepseek_infra.core.config import (
 )
 from deepseek_infra.core.errors import AppError, ErrorCode
 from deepseek_infra.core.utils import format_upstream_error, query_tokens
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 
 logger = logging.getLogger("deepseek_infra.search")
 
@@ -616,6 +617,7 @@ def load_search_cache(query: str) -> dict[str, Any] | None:
 
 
 def cleanup_search_cache() -> None:
+    assert_python_writer_allowed("search_cache_store")
     if not SEARCH_CACHE_DIR.exists():
         return
 
@@ -634,6 +636,7 @@ def cleanup_search_cache() -> None:
 
 
 def save_search_cache(query: str, data: dict[str, Any]) -> None:
+    assert_python_writer_allowed("search_cache_store")
     SEARCH_CACHE_DIR.mkdir(parents=True, exist_ok=True)
     cleanup_search_cache()
     path = SEARCH_CACHE_DIR / f"{search_cache_key(query)}.json"

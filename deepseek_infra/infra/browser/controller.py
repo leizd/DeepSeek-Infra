@@ -16,6 +16,7 @@ from urllib.parse import urljoin, urlsplit
 from deepseek_infra.core.errors import AppError, ErrorCode
 from deepseek_infra.infra.browser import downloads
 from deepseek_infra.infra.browser.session import BrowserSession
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 
 _controllers: dict[str, "BrowserController"] = {}
 _lock = threading.RLock()
@@ -97,6 +98,7 @@ class PlaywrightController(BrowserController):
     kind = "playwright"
 
     def __init__(self, session: BrowserSession) -> None:
+        assert_python_writer_allowed("browser_state_store")
         from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
         from playwright.sync_api import sync_playwright
 

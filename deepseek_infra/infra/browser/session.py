@@ -11,6 +11,7 @@ from typing import Any
 
 from deepseek_infra.core import config
 from deepseek_infra.core.errors import AppError, ErrorCode
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 from deepseek_infra.infra.workspace.schema import new_id, utc_now, validate_project_id, validate_workspace_id
 
 BROWSER_SESSION_STATUSES = {"idle", "running", "closed", "failed"}
@@ -59,6 +60,7 @@ class BrowserSession:
 
 
 def create_session(*, project_id: str = "", headless: bool | None = None, engine: str = "playwright") -> BrowserSession:
+    assert_python_writer_allowed("browser_state_store")
     close_expired_sessions()
     safe_project_id = validate_project_id(project_id) if project_id else ""
     session_id = new_id("browser")
@@ -108,6 +110,7 @@ def close_session(session_id: str, *, remove_profile: bool = True) -> BrowserSes
     finally:
         session.touch(status="closed")
         if remove_profile:
+            assert_python_writer_allowed("browser_state_store")
             try:
                 shutil.rmtree(Path(session.profile_dir), ignore_errors=True)
             except OSError:

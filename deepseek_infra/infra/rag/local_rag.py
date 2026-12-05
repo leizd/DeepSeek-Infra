@@ -11,9 +11,10 @@ import sqlite3
 import struct
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Iterator, Sequence
 
 from deepseek_infra.core.config import (
     FILE_CACHE_DIR,
@@ -33,7 +34,12 @@ from deepseek_infra.core.config import (
     MEMORY_FILE,
     PROJECTS_DIR,
 )
-from deepseek_infra.core.utils import query_tokens
+from deepseek_infra.core.utils import open_sqlite_read_only, query_tokens
+from deepseek_infra.infra.native_runtime.authority import (
+    RuntimeMode,
+    assert_python_writer_allowed,
+    get_runtime_mode,
+)
 from deepseek_infra.infra.rust_core import rag_client as _rust_rag
 
 logger = logging.getLogger("deepseek_infra.local_rag")
@@ -409,6 +415,7 @@ def sqlite_vec_available() -> bool:
 
 
 def connect_db() -> sqlite3.Connection:
+    assert_python_writer_allowed("local_rag_store")
     LOCAL_RAG_DIR.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(LOCAL_RAG_DB)
     conn.row_factory = sqlite3.Row
@@ -430,6 +437,7 @@ def load_sqlite_vec(conn: sqlite3.Connection) -> bool:
 
 
 def initialize_schema(conn: sqlite3.Connection, *, vec_loaded: bool) -> bool:
+    assert_python_writer_allowed("local_rag_store")
     conn.execute(
         f"""
         CREATE TABLE IF NOT EXISTS {META_TABLE} (
@@ -513,9 +521,37 @@ def db_ready() -> tuple[sqlite3.Connection, bool]:
     return conn, vector_table_ready
 
 
+@contextmanager
+def _read_connection() -> Iterator[tuple[sqlite3.Connection | None, bool]]:
+    if get_runtime_mode() == RuntimeMode.PYTHON_DISABLED:
+        ro_conn = open_sqlite_read_only(LOCAL_RAG_DB, row_factory=True)
+        if ro_conn is None:
+            yield None, False
+            return
+        try:
+            has_vec = (
+                ro_conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    (VECTOR_TABLE,),
+                ).fetchone()
+                is not None
+            )
+            vec_ready = has_vec and load_sqlite_vec(ro_conn)
+            yield ro_conn, vec_ready
+        finally:
+            ro_conn.close()
+        return
+    conn, vec_ready = db_ready()
+    try:
+        yield conn, vec_ready
+    finally:
+        conn.close()
+
+
 def upsert_items(items: list[dict[str, Any]]) -> int:
     if not LOCAL_RAG_ENABLED or not items:
         return 0
+    assert_python_writer_allowed("local_rag_store")
     with _db_lock:
         try:
             conn, vector_table_ready = db_ready()
@@ -601,6 +637,7 @@ def upsert_item(conn: sqlite3.Connection, item: dict[str, Any], *, vector_table_
 def delete_items(*, collection: str, source_id: str = "", project_id: str = "", scope: str = "") -> int:
     if not LOCAL_RAG_ENABLED:
         return 0
+    assert_python_writer_allowed("local_rag_store")
     with _db_lock:
         try:
             conn, vector_table_ready = db_ready()
@@ -790,8 +827,9 @@ def search(
         return []
     with _db_lock:
         try:
-            conn, vector_table_ready = db_ready()
-            try:
+            with _read_connection() as (conn, vector_table_ready):
+                if conn is None:
+                    return []
                 return _search_db(
                     conn,
                     query,
@@ -802,8 +840,6 @@ def search(
                     scopes=scopes,
                     vector_table_ready=vector_table_ready,
                 )
-            finally:
-                conn.close()
         except Exception as exc:
             set_last_error(f"search failed: {exc}")
             return []
@@ -983,11 +1019,10 @@ def get_chunk(item_id: str) -> sqlite3.Row | None:
         return None
     with _db_lock:
         try:
-            conn, _ = db_ready()
-            try:
+            with _read_connection() as (conn, _):
+                if conn is None:
+                    return None
                 return conn.execute(f"SELECT * FROM {ITEM_TABLE} WHERE item_id = ?", (item_id,)).fetchone()
-            finally:
-                conn.close()
         except Exception as exc:
             set_last_error(f"chunk read failed: {exc}")
             return None
@@ -1091,8 +1126,9 @@ def status() -> dict[str, Any]:
         return payload
     with _db_lock:
         try:
-            conn, vector_table_ready = db_ready()
-            try:
+            with _read_connection() as (conn, vector_table_ready):
+                if conn is None:
+                    return payload
                 payload["vectorTableAvailable"] = vector_table_ready
                 payload["indexedItems"] = int(conn.execute(f"SELECT COUNT(*) FROM {ITEM_TABLE}").fetchone()[0])
                 payload["indexedFiles"] = int(
@@ -1104,14 +1140,13 @@ def status() -> dict[str, Any]:
                 payload["indexedMemories"] = int(
                     conn.execute(f"SELECT COUNT(*) FROM {ITEM_TABLE} WHERE collection = ?", (COLLECTION_MEMORY,)).fetchone()[0]
                 )
-            finally:
-                conn.close()
         except Exception as exc:
             payload["lastError"] = f"status failed: {exc}"
     return payload
 
 
 def rebuild_index() -> dict[str, Any]:
+    assert_python_writer_allowed("local_rag_store")
     delete_items(collection=COLLECTION_FILES)
     delete_items(collection=COLLECTION_MEDIA)
     delete_items(collection=COLLECTION_MEMORY)

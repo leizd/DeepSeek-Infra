@@ -822,7 +822,7 @@ const MEMORY_VECTOR_INDEX_NOT_REPRODUCIBLE: &str = "NATIVE_MEMORY_VECTOR_INDEX_N
 ///    4.9.4. A store that is **not** here stays refused whatever the mode says — setting the mode alone
 ///    must not be able to enable a store nobody declared — which is why the list is the second
 ///    condition rather than a detail of the first. A test pins it as a subset of the contract's.
-pub(crate) const DECLARED_NATIVE_DATA_DOMAINS: [&str; 28] = [
+pub(crate) const DECLARED_NATIVE_DATA_DOMAINS: [&str; 30] = [
     "memory_store",
     // The append-only catalog chain under `.backup-catalog/` and
     // `.backups/catalog/catalog-v1.jsonl`. Every Python mutation funnels through
@@ -883,6 +883,10 @@ pub(crate) const DECLARED_NATIVE_DATA_DOMAINS: [&str; 28] = [
     "budget_ledger_store",
     // Append-only tool/external-MCP policy audit journal under `.tool-audit/audit.jsonl`.
     "tool_audit_store",
+    // Extracted file cache cleanup under `.file-cache/`.
+    "file_cache_store",
+    // Tavily search & URL fetch cache cleanup under `.search-cache/`.
+    "search_cache_store",
 ];
 
 /// Whether this process may write the store `domain` names.
@@ -1768,6 +1772,8 @@ mod tests {
         assert!(!may_write_native_store("scheduler_dlq_store"));
         assert!(!may_write_native_store("budget_ledger_store"));
         assert!(!may_write_native_store("tool_audit_store"));
+        assert!(!may_write_native_store("file_cache_store"));
+        assert!(!may_write_native_store("search_cache_store"));
         // With the Go flag still set, the mode alone flips it: the store's owner is a mode question.
         let _mode = EnvGuard::with(&[("DEEPSEEK_RUNTIME_MODE", "python_disabled")]);
         assert!(python_is_de_authorised());
@@ -1787,6 +1793,8 @@ mod tests {
         assert!(may_write_native_store("scheduler_dlq_store"));
         assert!(may_write_native_store("budget_ledger_store"));
         assert!(may_write_native_store("tool_audit_store"));
+        assert!(may_write_native_store("file_cache_store"));
+        assert!(may_write_native_store("search_cache_store"));
         // A third condition, in effect: the contract declaring a domain does not make *this* gateway
         // its writer. `s3_minio_streaming` is declared python -> rust, and the gateway must still
         // refuse it — an undeclared-here store stays refused whatever the mode says.
@@ -2569,6 +2577,23 @@ mod tests {
             assert_eq!(background_workers::recover_scheduler_orphans(root), 0);
             assert_eq!(backup_drain_routes::process_pending_drains(root, 4), 0);
 
+            {
+                use std::io::Write;
+                let stale_mtime =
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
+                for rel in [".file-cache/old.json", ".search-cache/old.json"] {
+                    let path = root.join(rel);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    let mut file = std::fs::File::create(&path).unwrap();
+                    file.write_all(b"{}").unwrap();
+                    file.flush().unwrap();
+                    file.set_modified(stale_mtime).unwrap();
+                }
+            }
+            assert!(!background_workers::run_cache_cleanup_once(root));
+            assert!(root.join(".file-cache/old.json").is_file());
+            assert!(root.join(".search-cache/old.json").is_file());
+
             let (status, resp) = post_json("/api/semantic-cache", r#"{"action":"clear"}"#).await;
             assert_eq!(status, StatusCode::CONFLICT);
             let error: serde_json::Value = serde_json::from_str(&resp).unwrap();
@@ -2650,6 +2675,23 @@ mod tests {
             assert_eq!(status, StatusCode::OK);
             let cleared: serde_json::Value = serde_json::from_str(&resp).unwrap();
             assert_eq!(cleared["ok"], json!(true));
+
+            {
+                use std::io::Write;
+                let stale_mtime =
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 86_400);
+                for rel in [".file-cache/old.json", ".search-cache/old.json"] {
+                    let path = root.join(rel);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    let mut file = std::fs::File::create(&path).unwrap();
+                    file.write_all(b"{}").unwrap();
+                    file.flush().unwrap();
+                    file.set_modified(stale_mtime).unwrap();
+                }
+            }
+            assert!(background_workers::run_cache_cleanup_once(root));
+            assert!(!root.join(".file-cache/old.json").exists());
+            assert!(!root.join(".search-cache/old.json").exists());
         }
     }
 }

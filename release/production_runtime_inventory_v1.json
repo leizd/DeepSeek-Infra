@@ -276,7 +276,11 @@
     "request_queue_store",
     "scheduler_dlq_store",
     "budget_ledger_store",
-    "tool_audit_store"
+    "tool_audit_store",
+    "file_cache_store",
+    "search_cache_store",
+    "local_rag_store",
+    "browser_state_store"
   ],
   "ownership_domains_current_owner_rust": [
     "public_http_listener",

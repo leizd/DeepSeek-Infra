@@ -12,12 +12,14 @@ from urllib.parse import unquote, urlsplit
 
 from deepseek_infra.core import config
 from deepseek_infra.core.errors import AppError, ErrorCode
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 from deepseek_infra.infra.workspace.schema import safe_filename
 
 EXECUTABLE_SUFFIXES = {".bat", ".cmd", ".com", ".exe", ".msi", ".ps1", ".scr", ".sh"}
 
 
 def isolated_download_dir(session_id: str) -> Path:
+    assert_python_writer_allowed("browser_state_store")
     safe = safe_filename(session_id, default="browser")
     directory = config.BROWSER_DOWNLOADS_DIR / safe
     directory.mkdir(parents=True, exist_ok=True)
@@ -74,6 +76,7 @@ def fetch_download(session_id: str, url: str) -> dict[str, Any]:
 
 
 def save_download_bytes(session_id: str, filename: str, data: bytes, *, source_url: str = "") -> dict[str, Any]:
+    assert_python_writer_allowed("browser_state_store")
     raw = data if isinstance(data, bytes) else b""
     if len(raw) > config.BROWSER_DOWNLOAD_MAX_BYTES:
         raise AppError("Browser download exceeds the configured byte limit", code=ErrorCode.UPLOAD_TOO_LARGE, status=413)

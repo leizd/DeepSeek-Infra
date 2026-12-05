@@ -129,6 +129,13 @@ RUST_DATA_DOMAINS = frozenset(
         "scheduler_dlq_store",
         "budget_ledger_store",
         "tool_audit_store",
+        # Extracted upload cache (.file-cache/), web search & URL-fetch cache (.search-cache/),
+        # local vector/BM25 SQLite index (.local-rag/), and isolated browser audit/downloads/
+        # profile state (.browser-audit/, .browser-downloads/, .browser-profiles/).
+        "file_cache_store",
+        "search_cache_store",
+        "local_rag_store",
+        "browser_state_store",
     }
 )
 

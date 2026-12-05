@@ -5,13 +5,20 @@ import sqlite3
 
 import pytest
 
+from deepseek_infra.core import config
+from deepseek_infra.core.errors import AppError
+from deepseek_infra.infra.browser import (
+    controller as browser_controller,
+    downloads as browser_downloads,
+    safety as browser_safety,
+    session as browser_session,
+)
 from deepseek_infra.infra.native_runtime.authority import PythonWriterMechanicallyDeniedError
 from deepseek_infra.infra.observability import observability
-from deepseek_infra.infra.skills import evidence
-from deepseek_infra.infra.tool_runtime import generated_files
-from deepseek_infra.core.errors import AppError
-from deepseek_infra.infra.skills import analytics, registry, runner
-from deepseek_infra.infra.workspace import mutation_gate
+from deepseek_infra.infra.rag import files, local_rag
+from deepseek_infra.infra.skills import analytics, evidence, registry, runner
+from deepseek_infra.infra.tool_runtime import generated_files, search, tools
+from deepseek_infra.infra.workspace import mutation_gate, projects
 
 
 def write_retained(path: Path) -> None:
@@ -309,4 +316,180 @@ def test_auxiliary_runtime_stores_deny_python_writes_while_preserving_reads(
         with pytest.raises(PythonWriterMechanicallyDeniedError, match="tool_audit_store"):
             deny_audit()
     assert len(tool_policy.read_recent_audit(10)) == 2
+
+
+def test_cache_rag_and_browser_stores_deny_python_writes_while_preserving_reads(
+    tmp_settings: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    try:
+        # 1. Empty workspace under python_disabled: reads return empty/missing without creating dot-dirs; writes deny.
+        monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", "python_disabled")
+        assert files.FILE_CACHE_DIR.exists() is False
+        assert search.SEARCH_CACHE_DIR.exists() is False
+        assert local_rag.LOCAL_RAG_DIR.exists() is False
+        assert config.BROWSER_AUDIT_DIR.exists() is False
+        assert config.BROWSER_DOWNLOADS_DIR.exists() is False
+        assert config.BROWSER_PROFILES_DIR.exists() is False
+
+        with pytest.raises(AppError):
+            files.load_cached_file("0" * 32)
+        assert search.load_search_cache("missing native query") is None
+        assert tools.load_fetch_url_cache("https://example.com/missing") is None
+        assert local_rag.status()["indexedItems"] == 0
+        assert local_rag.search("native rust", collection=local_rag.COLLECTION_FILES) == []
+        assert local_rag.get_chunk("chunk-missing") is None
+
+        assert files.FILE_CACHE_DIR.exists() is False
+        assert search.SEARCH_CACHE_DIR.exists() is False
+        assert local_rag.LOCAL_RAG_DIR.exists() is False
+
+        for domain, deny_empty in [
+            ("file_cache_store", files.cleanup_file_cache),
+            ("search_cache_store", search.cleanup_search_cache),
+            ("local_rag_store", local_rag.connect_db),
+            (
+                "browser_state_store",
+                lambda: browser_safety.audit_decision(
+                    browser_safety.BrowserSafetyDecision("read_page", browser_safety.ALLOW, "low"),
+                    {"action": "read_page"},
+                ),
+            ),
+        ]:
+            with pytest.raises(PythonWriterMechanicallyDeniedError, match=domain):
+                deny_empty()
+
+        # 2. Populate all four store families in default Python-authoritative mode.
+        monkeypatch.delenv("DEEPSEEK_RUNTIME_MODE", raising=False)
+        project = projects.create_project("Cache Scope")
+        project_id = str(project["projectId"])
+        global_file_id = files.cache_file_chunks(
+            "global.pdf",
+            "application/pdf",
+            8,
+            "pdf",
+            "native fastcdc chunk",
+            [{"index": 0, "text": "native fastcdc chunk", "start": 0, "end": 20}],
+            source_bytes=b"%PDF-1.4",
+            page_count=1,
+        )
+        project_file_id = files.cache_file_chunks(
+            "project.txt",
+            "text/plain",
+            5,
+            "text",
+            "project scoped chunk",
+            [{"index": 0, "text": "project scoped chunk", "start": 0, "end": 20}],
+            source_bytes=b"hello",
+            project_id=project_id,
+        )
+        search.save_search_cache("native rust", {"status": "done", "results": [{"title": "T"}]})
+        tools.save_fetch_url_cache("https://example.com/native", {"title": "Native Example", "text": "ok"})
+        local_rag.upsert_items(
+            [
+                {
+                    "item_id": "chunk-native-1",
+                    "collection": local_rag.COLLECTION_FILES,
+                    "source_id": global_file_id,
+                    "project_id": "",
+                    "chunk_index": 0,
+                    "name": "global.pdf",
+                    "kind": "pdf",
+                    "scope": "global",
+                    "text": "native fastcdc chunk for rag readback",
+                    "metadata": {"lineStart": 1, "lineEnd": 1, "page": 1},
+                }
+            ]
+        )
+        browser_safety.audit_decision(
+            browser_safety.BrowserSafetyDecision("read_page", browser_safety.ALLOW, "low"),
+            {"action": "read_page"},
+        )
+        session = browser_session.create_session(engine="static")
+        profile_marker = Path(session.profile_dir) / "profile-state.json"
+        profile_marker.parent.mkdir(parents=True, exist_ok=True)
+        profile_marker.write_text('{"preserved": true}', encoding="utf-8")
+        saved_download = browser_downloads.save_download_bytes(
+            session.browser_session_id,
+            "report.txt",
+            b"downloaded",
+            source_url="https://example.com/report.txt",
+        )
+        assert Path(saved_download["path"]).is_file()
+
+        # 3. Switch to python_disabled: read handback stays functional (without writing PNG sidecars) and writes deny.
+        monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", "python_disabled")
+
+        assert files.load_cached_file(global_file_id)["name"] == "global.pdf"
+        assert files.load_cached_file(project_file_id, project_id=project_id)["name"] == "project.txt"
+        rendered_png = b"\x89PNG\r\n\x1a\nhandback"
+        monkeypatch.setattr(files, "render_pdf_page_png", lambda *_args, **_kwargs: (rendered_png, 1, 1))
+        _, png_bytes, rendered_page, total_pages = files.file_page_image(global_file_id, page=1, scale=1.0)
+        assert (png_bytes, rendered_page, total_pages) == (rendered_png, 1, 1)
+        assert not (files.FILE_CACHE_DIR / f"{global_file_id}.page-1-100.png").exists()
+
+        assert search.load_search_cache("native rust") == {"status": "done", "results": [{"title": "T"}]}
+        assert tools.load_fetch_url_cache("https://example.com/native") == {"title": "Native Example", "text": "ok"}
+        assert local_rag.status()["indexedItems"] >= 1
+        assert local_rag.search("native fastcdc", collection=local_rag.COLLECTION_FILES)
+        loaded_chunk = local_rag.get_chunk("chunk-native-1")
+        assert loaded_chunk is not None and loaded_chunk["item_id"] == "chunk-native-1"
+        verified = local_rag.verify_citation("chunk-native-1", "native fastcdc chunk")
+        assert verified["grounded"] is True
+
+        for domain, deny_write in [
+            (
+                "file_cache_store",
+                lambda: files.cache_file_chunks(
+                    "denied.txt",
+                    "text/plain",
+                    6,
+                    "text",
+                    "denied",
+                    [{"index": 0, "text": "denied", "start": 0, "end": 6}],
+                    source_bytes=b"denied",
+                ),
+            ),
+            (
+                "project_metadata_store",
+                lambda: files.cache_file_chunks(
+                    "denied-proj.txt",
+                    "text/plain",
+                    6,
+                    "text",
+                    "denied",
+                    [{"index": 0, "text": "denied", "start": 0, "end": 6}],
+                    source_bytes=b"denied",
+                    project_id=project_id,
+                ),
+            ),
+            ("file_cache_store", files.cleanup_file_cache),
+            ("search_cache_store", lambda: search.save_search_cache("denied", {"status": "done"})),
+            ("search_cache_store", search.cleanup_search_cache),
+            ("search_cache_store", lambda: tools.save_fetch_url_cache("https://example.com/denied", {"title": "Denied"})),
+            ("local_rag_store", local_rag.connect_db),
+            ("local_rag_store", lambda: local_rag.upsert_items([{"item_id": "denied", "text": "denied"}])),
+            ("local_rag_store", lambda: local_rag.delete_items(collection=local_rag.COLLECTION_FILES)),
+            ("local_rag_store", local_rag.rebuild_index),
+            (
+                "browser_state_store",
+                lambda: browser_safety.audit_decision(
+                    browser_safety.BrowserSafetyDecision("read_page", browser_safety.ALLOW, "low"),
+                    {"action": "denied"},
+                ),
+            ),
+            ("browser_state_store", lambda: browser_downloads.isolated_download_dir(session.browser_session_id)),
+            ("browser_state_store", lambda: browser_downloads.save_download_bytes(session.browser_session_id, "x.txt", b"x")),
+            ("browser_state_store", lambda: browser_session.create_session(engine="static")),
+            ("browser_state_store", lambda: browser_session.close_session(session.browser_session_id, remove_profile=True)),
+            ("browser_state_store", lambda: browser_controller.PlaywrightController(session)),
+        ]:
+            with pytest.raises(PythonWriterMechanicallyDeniedError, match=domain):
+                deny_write()
+
+        # Session close with remove_profile=True must preserve the profile when denied.
+        assert profile_marker.is_file()
+    finally:
+        monkeypatch.delenv("DEEPSEEK_RUNTIME_MODE", raising=False)
+        browser_session.reset_sessions_for_tests()
+        browser_controller._controllers.clear()
 

@@ -13,6 +13,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from deepseek_infra.core import config
+from deepseek_infra.infra.native_runtime.authority import assert_python_writer_allowed
 from deepseek_infra.infra.workspace.schema import redact_value, utc_now
 
 ALLOW = "allow"
@@ -183,6 +184,7 @@ def audit_decision(
     outcome: str = "",
     media_ids: list[str] | None = None,
 ) -> None:
+    assert_python_writer_allowed("browser_state_store")
     entry = {
         "ts": utc_now(),
         "sessionId": session_id or str(payload.get("sessionId") or ""),

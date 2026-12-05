@@ -37,6 +37,11 @@ from deepseek_infra.core.config import (
 from deepseek_infra.core.errors import AppError, ErrorCode
 from deepseek_infra.core.utils import query_tokens, score_chunk
 from deepseek_infra.infra.gateway.context_taint import file_context_guard_line as context_taint_file_guard_line
+from deepseek_infra.infra.native_runtime.authority import (
+    RuntimeMode,
+    assert_python_writer_allowed,
+    get_runtime_mode,
+)
 from deepseek_infra.infra.rag import local_rag
 from deepseek_infra.infra.rag.document_preparation import (
     log_rag_document_preparation,
@@ -543,6 +548,7 @@ def cache_file_chunks(
     page_texts: list[dict[str, Any]] | None = None,
     file_id: str | None = None,
 ) -> str:
+    assert_python_writer_allowed("project_metadata_store" if project_id else "file_cache_store")
     target_dir = project_file_cache_dir(project_id) if project_id else FILE_CACHE_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
     file_id = file_id or file_content_id(filename, source_bytes)
@@ -584,6 +590,7 @@ def file_content_id(filename: str, source_bytes: bytes) -> str:
 
 
 def cleanup_file_cache() -> None:
+    assert_python_writer_allowed("file_cache_store")
     if not FILE_CACHE_DIR.exists():
         return
 
@@ -784,10 +791,11 @@ def file_page_image(
     if rendered_page != requested_page:
         requested_page = rendered_page
         cache_path = source_path.with_name(f"{file_id}.page-{requested_page}-{scale_key}.png")
-    try:
-        cache_path.write_bytes(png)
-    except OSError:
-        pass
+    if get_runtime_mode() != RuntimeMode.PYTHON_DISABLED:
+        try:
+            cache_path.write_bytes(png)
+        except OSError:
+            pass
     return cached, png, requested_page, page_count
 
 

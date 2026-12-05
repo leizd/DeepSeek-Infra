@@ -102,12 +102,18 @@ fn instance_id() -> String {
 
 /// Run `.file-cache` and `.search-cache` pruning once under `python_disabled`.
 pub fn run_cache_cleanup_once(root: &Path) -> bool {
-    if !crate::python_is_de_authorised() {
+    let clean_files = crate::may_write_native_store("file_cache_store");
+    let clean_search = crate::may_write_native_store("search_cache_store");
+    if !clean_files && !clean_search {
         return false;
     }
-    cleanup_file_cache(root);
-    let now_epoch = now_unix_secs() as i64;
-    cleanup_search_cache(root, now_epoch);
+    if clean_files {
+        cleanup_file_cache(root);
+    }
+    if clean_search {
+        let now_epoch = now_unix_secs() as i64;
+        cleanup_search_cache(root, now_epoch);
+    }
     true
 }
 
