@@ -87,3 +87,29 @@ fn large_image_capture_does_not_use_the_old_library_byte_cutoff() {
     }
     assert_eq!(count, 129 * 1024 * 1024);
 }
+
+#[test]
+fn build_places_temporary_image_under_canonical_temp_dir_for_open_verified() {
+    let image = Image::build(|output| {
+        output
+            .write_all(b"canonical-temp-check")
+            .map_err(|_| invalid())?;
+        Ok(())
+    })
+    .unwrap();
+    let expected_dir = fs::canonicalize(std::env::temp_dir()).unwrap();
+    match &image {
+        Image::Temporary { file, .. } => {
+            assert!(
+                file.path().starts_with(&expected_dir),
+                "expected temp image under {:?}, got {:?}",
+                expected_dir,
+                file.path()
+            );
+            reject_links(file.path()).unwrap();
+        }
+        _ => panic!("expected temporary image"),
+    }
+    image.verify().unwrap();
+    assert_eq!(image.bytes_for_test(), b"canonical-temp-check");
+}

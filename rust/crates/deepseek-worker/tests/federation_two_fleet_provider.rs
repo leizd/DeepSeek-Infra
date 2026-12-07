@@ -131,6 +131,15 @@ fn fed_bin() -> String {
     }
 }
 
+fn minio_federation_configured() -> bool {
+    std::env::var("DEEPSEEK_NATIVE_FED_FLEET_A_ENDPOINTS")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty())
+        && std::env::var("DEEPSEEK_NATIVE_FED_FLEET_B_ENDPOINTS")
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty())
+}
+
 fn split_two_endpoints(env_name: &str) -> [String; 2] {
     let raw = std::env::var(env_name).unwrap_or_else(|_| panic!("{env_name} must be set"));
     let parts: Vec<String> = raw
@@ -453,6 +462,9 @@ async fn verify_remote_minio_objects(
 
 #[tokio::test]
 async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
+    if !minio_federation_configured() {
+        return;
+    }
     let endpoints_a = split_two_endpoints("DEEPSEEK_NATIVE_FED_FLEET_A_ENDPOINTS");
     let endpoints_b = split_two_endpoints("DEEPSEEK_NATIVE_FED_FLEET_B_ENDPOINTS");
     let fed_bucket = std::env::var("DEEPSEEK_NATIVE_FED_BUCKET")

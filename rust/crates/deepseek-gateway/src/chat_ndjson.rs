@@ -365,19 +365,16 @@ fn prepare_chat(
         Ok(assembly) => assembly.with_router_settings(router.clone()),
         Err(error) => return Err(error),
     };
-    // A `rag_vec` table would change which memories this turn retrieves, and this
-    // process cannot evaluate a `vec0` MATCH; the OpenAI route refuses for the same
-    // reason rather than serving the cosine fallback, whose hits differ in membership.
+    // When `rag_vec` exists, verify that statically linked `sqlite-vec` can evaluate a
+    // `vec0` MATCH; refuse only if the table is unreadable rather than silently serving
+    // the cosine fallback.
     let memory_index = deepseek_policy::memory_index::MemoryIndex::open(assembly.root());
-    if memory_index
+    if let Some(Err(error)) = memory_index
         .as_ref()
-        .is_some_and(|index| index.vector_table_ready)
+        .map(deepseek_policy::memory_index::MemoryIndex::verify_vector_table_readable)
     {
         return Err(AppError {
-            message: "The memory index has a rag_vec table, so sqlite-vec distances would \
-                      change which memories this turn retrieves; refusing rather than \
-                      serving the cosine fallback."
-                .to_string(),
+            message: error.to_string(),
             code: CHAT_FILE_INDEX_NOT_READY,
             status: 501,
         });
@@ -401,16 +398,22 @@ fn prepare_chat(
                     status: 501,
                 });
             }
+            let vector_error = std::cell::RefCell::new(None);
             let provider =
                 |query: &str, scopes: &[String]| -> std::collections::HashMap<String, i64> {
                     match &memory_index {
-                        Some(index) => deepseek_policy::memory_index::memory_vector_hits(
+                        Some(index) => match deepseek_policy::memory_index::memory_vector_hits(
                             index,
                             query,
                             scopes,
                             deepseek_policy::memory::MEMORY_RETRIEVE_LIMIT * 2,
-                        )
-                        .unwrap_or_default(),
+                        ) {
+                            Ok(hits) => hits,
+                            Err(error) => {
+                                *vector_error.borrow_mut() = Some(error);
+                                std::collections::HashMap::new()
+                            }
+                        },
                         None => std::collections::HashMap::new(),
                     }
                 };
@@ -429,6 +432,13 @@ fn prepare_chat(
                     Some(borrowed),
                 )
             };
+            if let Some(error) = vector_error.into_inner() {
+                return Err(AppError {
+                    message: error.to_string(),
+                    code: CHAT_FILE_INDEX_NOT_READY,
+                    status: 501,
+                });
+            }
             Ok(memory_state)
         });
     if consulted_file_index {

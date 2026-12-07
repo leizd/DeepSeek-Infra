@@ -165,7 +165,12 @@ impl Image {
         write: impl FnOnce(&mut dyn Write) -> Result<(), Status>,
     ) -> Result<Self, Status> {
         let _phase = crate::media_phase_timing::Phase::start("image.build");
-        let mut file = tempfile::NamedTempFile::new().map_err(|_| invalid())?;
+        // Canonicalize the OS temp directory before creating the temporary image so
+        // system symlinked temp roots (for example macOS `/var/folders/...` -> `/private/var/folders/...`)
+        // do not trip `open_verified`'s `reject_links` ancestor check while still
+        // rejecting any symlink planted inside the resolved temp directory.
+        let temp_dir = fs::canonicalize(std::env::temp_dir()).map_err(|_| invalid())?;
+        let mut file = tempfile::NamedTempFile::new_in(&temp_dir).map_err(|_| invalid())?;
         let mut output = BufWriter::with_capacity(64 * 1024, DigestWriter::new(file.as_file_mut()));
         write(&mut output)?;
         output.flush().map_err(|_| invalid())?;

@@ -989,20 +989,16 @@ async fn chat_completions(
 
     let assembly = assembly_env::NativeAssembly::from_env().map_err(openai_app_error)?;
 
-    // A deployment that installed the optional `sqlite-vec` extra has a `rag_vec` table, and
-    // the oracle would blend its distances into every memory score. This process cannot
-    // evaluate a `vec0` MATCH, so it refuses rather than serving the cosine fallback, whose
-    // hits differ in *membership*, not just order.
+    // When `rag_vec` exists, verify that statically linked `sqlite-vec` can evaluate a
+    // `vec0` MATCH; refuse only if the table is unreadable rather than serving the
+    // cosine fallback, whose hits differ in *membership*, not just order.
     let memory_index = deepseek_policy::memory_index::MemoryIndex::open(assembly.root());
-    if memory_index
+    if let Some(Err(error)) = memory_index
         .as_ref()
-        .is_some_and(|index| index.vector_table_ready)
+        .map(deepseek_policy::memory_index::MemoryIndex::verify_vector_table_readable)
     {
         return Err(openai_app_error(AppError {
-            message: "The memory index has a rag_vec table, so sqlite-vec distances would \
-                      change which memories this turn retrieves; refusing rather than \
-                      serving the cosine fallback."
-                .to_string(),
+            message: error.to_string(),
             code: MEMORY_VECTOR_INDEX_NOT_REPRODUCIBLE,
             status: 501,
         }));
@@ -1052,18 +1048,21 @@ async fn chat_completions(
                 });
             }
 
+            let vector_error = std::cell::RefCell::new(None);
             let provider = |query: &str, scopes: &[String]| -> HashMap<String, i64> {
                 match &memory_index {
-                    // `vector_table_ready` was already refused above, so this read cannot be
-                    // the un-reproducible branch; the fallback is unreachable rather than
-                    // swallowed, which is why it is safe here.
-                    Some(index) => deepseek_policy::memory_index::memory_vector_hits(
+                    Some(index) => match deepseek_policy::memory_index::memory_vector_hits(
                         index,
                         query,
                         scopes,
                         memory::MEMORY_RETRIEVE_LIMIT * 2,
-                    )
-                    .unwrap_or_default(),
+                    ) {
+                        Ok(hits) => hits,
+                        Err(error) => {
+                            *vector_error.borrow_mut() = Some(error);
+                            HashMap::new()
+                        }
+                    },
                     None => HashMap::new(),
                 }
             };
@@ -1076,6 +1075,13 @@ async fn chat_completions(
             } else {
                 memory::prepare_memory_state_read_only(&prepared.payload, &root, Some(borrowed))
             };
+            if let Some(error) = vector_error.into_inner() {
+                return Err(AppError {
+                    message: error.to_string(),
+                    code: MEMORY_VECTOR_INDEX_NOT_REPRODUCIBLE,
+                    status: 501,
+                });
+            }
             let assembled =
                 native_chat::assemble_openai_chat(prepared, streaming, &memory_state, env)?;
             Ok(NativeChat {

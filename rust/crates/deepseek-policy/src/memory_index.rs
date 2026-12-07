@@ -243,6 +243,22 @@ impl MemoryIndex {
         })
     }
 
+    /// Verify that an existing `rag_vec` table can execute a `vec0` `MATCH`.
+    ///
+    /// Returns `Ok(())` when no `rag_vec` table exists or when statically linked
+    /// `sqlite-vec` can evaluate a probe query against `rag_vec`; returns
+    /// [`MemoryIndexError::VectorTableNotReadable`] if `rag_vec` exists but cannot
+    /// be queried as `vec0` (for example, a corrupt or non-`vec0` table).
+    pub fn verify_vector_table_readable(&self) -> Result<(), MemoryIndexError> {
+        if !self.vector_table_ready {
+            return Ok(());
+        }
+        let probe = vec![0.0; self.dimensions];
+        self.vector_match(COLLECTION_MEMORY, &probe, &[], 1)
+            .map(|_| ())
+            .map_err(|error| MemoryIndexError::VectorTableNotReadable(error.to_string()))
+    }
+
     /// `search_memories_index(query, scopes=…, limit=…)` for one query.
     ///
     /// Mirrors `search` + `_search_db`: a blank query returns nothing, and a read
@@ -926,6 +942,10 @@ mod tests {
         write_fixture(&root, true);
         let index = MemoryIndex::open(&root).expect("the fixture index opens");
         assert!(index.vector_table_ready);
+        assert!(matches!(
+            index.verify_vector_table_readable(),
+            Err(MemoryIndexError::VectorTableNotReadable(_))
+        ));
 
         let scopes = vec!["global".to_string()];
         let error = index
@@ -937,6 +957,47 @@ mod tests {
         assert!(error.to_string().contains("vec0"));
         // And it survives the provider adapter rather than becoming a silent `{}`.
         assert!(memory_vector_hits(&index, "react", &scopes, 24).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_real_sqlite_vec_table_is_verified_and_scored() {
+        let root = scratch("real-vec0");
+        write_fixture(&root, false);
+        crate::sqlite_vec_runtime::register().unwrap();
+        let connection = Connection::open(local_rag_db(&root)).unwrap();
+        connection
+            .execute_batch(
+                "CREATE VIRTUAL TABLE rag_vec USING vec0(
+                    item_id TEXT,
+                    collection TEXT,
+                    source_id TEXT,
+                    project_id TEXT,
+                    scope TEXT,
+                    embedding float[64]
+                );",
+            )
+            .unwrap();
+        let content = "我喜欢简洁直接的回答风格";
+        let blob = vector_blob(&hash_text_embedding(content, 64));
+        connection
+            .execute(
+                "INSERT INTO rag_vec(rowid, item_id, collection, source_id, project_id, scope, embedding)
+                 VALUES (1, 'memory-1', 'memory', 'm-style', '', 'global', ?1)",
+                rusqlite::params![blob],
+            )
+            .unwrap();
+        connection.close().unwrap();
+
+        let index = MemoryIndex::open(&root).expect("the real vec0 index opens");
+        assert!(index.vector_table_ready);
+        index
+            .verify_vector_table_readable()
+            .expect("embedded sqlite-vec should evaluate vec0 MATCH");
+        let scopes = vec!["global".to_string()];
+        let hits = memory_vector_hits(&index, content, &scopes, 24)
+            .expect("real vec0 table must serve memory_vector_hits");
+        assert!(hits.get("m-style").copied().unwrap_or(0) >= 100, "{hits:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }
