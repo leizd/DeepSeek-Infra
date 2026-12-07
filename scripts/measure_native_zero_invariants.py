@@ -821,7 +821,49 @@ def measure_full_stack(
                         headers=auth_headers,
                         payload={"action": "builtin"},
                     )
-                    if skills_status == 200 and json.loads(skills_body).get("ok") is True:
+                    skill_id = f"zero-skill-{index}"
+                    skill_payload = {
+                        "skillId": skill_id,
+                        "name": f"Zero Skill {index}",
+                        "description": "Native full-stack custom skill check",
+                        "version": "1.0.0",
+                        "systemPrompt": "Verify skills natively.",
+                        "inputSchema": {"type": "object", "properties": {}},
+                        "outputSchema": {"type": "object", "properties": {}},
+                        "allowedTools": [],
+                        "memoryPolicy": {"scope": "none", "read": False, "write": False},
+                        "artifactPolicy": {"autoSave": False, "types": []},
+                        "projectBinding": {"enabled": False},
+                        "disabled": False,
+                    }
+                    skill_cr_status, skill_cr_body = _http_full_stack(
+                        f"{base_url}/api/skills",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"action": "create", "skill": skill_payload},
+                    )
+                    skill_get_status, skill_get_body = _http_full_stack(
+                        f"{base_url}/api/skills",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"action": "get", "skillId": skill_id},
+                    )
+                    skill_del_status, skill_del_body = _http_full_stack(
+                        f"{base_url}/api/skills",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"action": "delete", "skillId": skill_id},
+                    )
+                    if (
+                        skills_status == 200
+                        and json.loads(skills_body).get("ok") is True
+                        and skill_cr_status == 200
+                        and (json.loads(skill_cr_body).get("skill") or {}).get("skillId") == skill_id
+                        and skill_get_status == 200
+                        and (json.loads(skill_get_body).get("skill") or {}).get("skillId") == skill_id
+                        and skill_del_status == 200
+                        and json.loads(skill_del_body).get("ok") is True
+                    ):
                         succeeded["gateway_skills"] += 1
 
                     mem_add_status, mem_add_body = _http_full_stack(
@@ -1083,10 +1125,28 @@ def measure_full_stack(
                             done_ev = done_events[-1]
                             diag = done_ev.get("diagnostics") or {}
                             tools_used = diag.get("toolsUsed") or []
+                            trace_id = str(diag.get("traceId") or "")
+                            trace_ok = False
+                            if trace_id:
+                                tr_status, tr_body = _http_full_stack(
+                                    f"{base_url}/api/traces/{trace_id}",
+                                    headers=auth_headers,
+                                )
+                                trx_status, trx_body = _http_full_stack(
+                                    f"{base_url}/api/traces/{trace_id}/export.json",
+                                    headers=auth_headers,
+                                )
+                                trace_ok = (
+                                    tr_status == 200
+                                    and (json.loads(tr_body).get("trace") or {}).get("traceId") == trace_id
+                                    and trx_status == 200
+                                    and json.loads(trx_body).get("schemaVersion") == "trace-export.v1"
+                                )
                             if (
                                 "42" in str(done_ev.get("content") or "")
                                 and int(diag.get("toolCalls", 0)) >= 1
                                 and "python_eval" in tools_used
+                                and trace_ok
                             ):
                                 succeeded["streaming_chat_tool_loop"] += 1
 
@@ -1251,6 +1311,11 @@ def measure_full_stack(
                         "/api/workspace/resilience/capacity-forecast",
                         "/api/workspace/backup-rebalances",
                         "/api/workspace/backup-retirements",
+                        "/api/workspace/backup-runs",
+                        "/api/workspace/backup-target-capabilities",
+                        "/api/workspace/backups/capabilities",
+                        "/api/workspace/resilience/readiness",
+                        "/api/workspace/resilience/optimizer",
                         "/api/workspace/restores",
                     ):
                         sub_status, sub_body = _http_full_stack(f"{base_url}{sub_path}", headers=auth_headers)

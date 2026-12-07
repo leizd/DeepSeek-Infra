@@ -180,7 +180,15 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
         if url.endswith("/api/cutover/status?domain=policy"):
             return 200, json.dumps({"domain": "policy", "owner": "go", "state": "python_disabled"})
         if url.endswith("/api/skills"):
-            return 200, json.dumps({"ok": True, "skills": [{"id": "s1"}]})
+            assert isinstance(payload, dict)
+            action = payload.get("action")
+            if action == "builtin":
+                return 200, json.dumps({"ok": True, "skills": [{"id": "s1"}]})
+            if action in {"create", "get"}:
+                sid = str((payload.get("skill") or {}).get("skillId") if action == "create" else payload.get("skillId"))
+                return 200, json.dumps({"ok": True, "skill": {"skillId": sid}})
+            if action == "delete":
+                return 200, json.dumps({"ok": True, "deleted": True})
         if url.endswith("/api/memory") and method == "POST":
             return 200, json.dumps({"ok": True, "memory": {"id": "mem-1"}})
         if url.endswith("/api/rag/status") and method == "GET":
@@ -239,11 +247,15 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
                             "id": "mock-chat-2",
                             "model": "deepseek-v4-pro",
                             "content": "Native Rust tool answer: 42.",
-                            "diagnostics": {"toolCalls": 1, "toolsUsed": ["python_eval"]},
+                            "diagnostics": {"toolCalls": 1, "toolsUsed": ["python_eval"], "traceId": "tr-full-1"},
                         }
                     ),
                 ]
             ) + "\n"
+        if url.endswith("/api/traces/tr-full-1") and method == "GET":
+            return 200, json.dumps({"ok": True, "trace": {"traceId": "tr-full-1"}})
+        if url.endswith("/api/traces/tr-full-1/export.json") and method == "GET":
+            return 200, json.dumps({"schemaVersion": "trace-export.v1", "trace": {"traceId": "tr-full-1"}})
         if url.endswith("/api/workspace/projects") and method == "POST":
             return 200, json.dumps({"ok": True, "project": {"id": "proj-1"}})
         if url.endswith("/api/workspace/exports") and method == "POST":
@@ -296,6 +308,11 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
                 "/api/workspace/resilience/capacity-forecast",
                 "/api/workspace/backup-rebalances",
                 "/api/workspace/backup-retirements",
+                "/api/workspace/backup-runs",
+                "/api/workspace/backup-target-capabilities",
+                "/api/workspace/backups/capabilities",
+                "/api/workspace/resilience/readiness",
+                "/api/workspace/resilience/optimizer",
                 "/api/workspace/restores",
             )
         ) and method == "GET":
@@ -338,6 +355,7 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["gateway_config"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["go_control_status"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["cutover_status"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["gateway_skills"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["memory_mutations"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["reminder_mutations"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["scheduler_status"] == 2
