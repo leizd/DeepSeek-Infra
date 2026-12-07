@@ -225,6 +225,25 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 200, json.dumps({"object": "list", "data": [{"id": "deepseek-chat"}]})
         if url.endswith("/v1/chat/completions") and method == "POST":
             return 400, json.dumps({"code": "missing_api_key", "error": "DEEPSEEK_API_KEY is required"})
+        if url.endswith("/api/chat") and method == "POST":
+            assert isinstance(payload, dict)
+            assert payload.get("stream") is True
+            assert payload.get("apiKey") == "mock-native-key"
+            return 200, "\n".join(
+                [
+                    json.dumps({"type": "system_note", "text": "正在调用本地工具：python_eval\n\n"}),
+                    json.dumps({"type": "content", "text": "Native Rust tool answer: 42."}),
+                    json.dumps(
+                        {
+                            "type": "done",
+                            "id": "mock-chat-2",
+                            "model": "deepseek-v4-pro",
+                            "content": "Native Rust tool answer: 42.",
+                            "diagnostics": {"toolCalls": 1, "toolsUsed": ["python_eval"]},
+                        }
+                    ),
+                ]
+            ) + "\n"
         if url.endswith("/api/workspace/projects") and method == "POST":
             return 200, json.dumps({"ok": True, "project": {"id": "proj-1"}})
         if url.endswith("/api/workspace/exports") and method == "POST":
@@ -274,6 +293,10 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     assert doc["banner"] == {"mode": "authoritative", "mutationAuthority": True, "productionMutation": True, "owner": "go"}
     assert doc["controlStore"]["fencingToken"] == 7
     assert doc["controlStore"]["signedOriginPublicationPresent"] is True
+    popen_env = seen["env"]
+    assert isinstance(popen_env, dict)
+    assert str(popen_env.get("DEEPSEEK_API_URL", "")).startswith("http://127.0.0.1:")
+    assert "DEEPSEEK_API_KEY" not in popen_env
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["gateway_config"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["go_control_status"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["cutover_status"] == 2
@@ -285,6 +308,7 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["mcp_jsonrpc"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["a2a_protocol"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["chat_models_validation"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["streaming_chat_tool_loop"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["rag_reindex_and_citation"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["project_and_export_writes"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["observability_and_subsystem_reads"] == 2
@@ -308,6 +332,78 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     monkeypatch.setattr(harness, "_python_processes", lambda **_: ["python.exe"])
     with pytest.raises(harness.MeasurementError, match="unexpected Python runtime processes"):
         harness.measure_full_stack(operations=1, binaries_dir=bins, static_dir=static_dir, windows=True)
+
+
+def test_mock_upstream_llm_server_drives_two_round_tool_sse() -> None:
+    import json
+    import urllib.error
+    import urllib.request
+
+    with harness._mock_upstream_llm_server() as (upstream_url, stats):
+        unauth_req = urllib.request.Request(
+            upstream_url,
+            data=json.dumps({"messages": [{"role": "user", "content": "hi"}]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as unauth_exc:
+            urllib.request.urlopen(unauth_req, timeout=5)
+        assert unauth_exc.value.code == 401
+
+        auth_headers = {
+            "Authorization": "Bearer mock-native-key",
+            "Content-Type": "application/json",
+        }
+        round1_req = urllib.request.Request(
+            upstream_url,
+            data=json.dumps({"messages": [{"role": "user", "content": "6 * 7"}]}).encode("utf-8"),
+            headers=auth_headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(round1_req, timeout=5) as resp1:
+            assert resp1.status == 200
+            assert "text/event-stream" in resp1.headers.get("Content-Type", "")
+            sse1 = resp1.read().decode("utf-8")
+        assert '"python_eval"' in sse1
+        assert "data: [DONE]" in sse1
+
+        bad_round2_req = urllib.request.Request(
+            upstream_url,
+            data=json.dumps(
+                {
+                    "messages": [
+                        {"role": "user", "content": "6 * 7"},
+                        {"role": "tool", "content": '{"result":"99"}'},
+                    ]
+                }
+            ).encode("utf-8"),
+            headers=auth_headers,
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as bad_exc:
+            urllib.request.urlopen(bad_round2_req, timeout=5)
+        assert bad_exc.value.code == 400
+
+        round2_req = urllib.request.Request(
+            upstream_url,
+            data=json.dumps(
+                {
+                    "messages": [
+                        {"role": "user", "content": "6 * 7"},
+                        {"role": "tool", "content": '{"result":"42"}'},
+                    ]
+                }
+            ).encode("utf-8"),
+            headers=auth_headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(round2_req, timeout=5) as resp2:
+            assert resp2.status == 200
+            sse2 = resp2.read().decode("utf-8")
+        assert "Native Rust tool answer: 42." in sse2
+        assert "data: [DONE]" in sse2
+        assert stats["requests"] == 2
+        assert stats["tool_rounds_verified"] == 1
 
 
 def test_macos_process_probe_detects_stray_python_and_excludes_harness_pids(

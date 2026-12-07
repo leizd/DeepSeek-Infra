@@ -34,7 +34,10 @@ operation counts, the sample count, and what was actually executed.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+import contextlib
 from contextlib import closing
+import http.server
 import json
 import os
 import pathlib
@@ -44,6 +47,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -390,6 +394,7 @@ def _full_stack_env(
     runtime_root: pathlib.Path,
     static_dir: pathlib.Path,
     bundle_root: pathlib.Path | None,
+    upstream_api_url: str | None = None,
 ) -> dict[str, str]:
     env = dict(os.environ)
     for key in (
@@ -407,6 +412,7 @@ def _full_stack_env(
         "CONDA_PREFIX",
         "PYTHONSTARTUP",
         "DEEPSEEK_API_KEY",
+        "DEEPSEEK_API_URL",
     ):
         env.pop(key, None)
     env["DEEPSEEK_NATIVE_BIN"] = str(binaries_dir)
@@ -414,10 +420,143 @@ def _full_stack_env(
     env["DEEPSEEK_INFRA_STATIC_DIR"] = str(static_dir)
     if bundle_root is not None:
         env["DEEPSEEK_INFRA_BUNDLE_ROOT"] = str(bundle_root)
+    if upstream_api_url is not None:
+        env["DEEPSEEK_API_URL"] = upstream_api_url
     env["DEEPSEEK_RUNTIME_MODE"] = "python_disabled"
     env["DEEPSEEK_NATIVE_GATEWAY_HOST"] = "127.0.0.1"
     env["DEEPSEEK_GATEWAY_UPSTREAM_HOST"] = "127.0.0.1"
     return env
+
+
+@contextlib.contextmanager
+def _mock_upstream_llm_server() -> Iterator[tuple[str, dict[str, int]]]:
+    """Run an in-process loopback SSE upstream driving a real native python_eval tool round."""
+    lock = threading.Lock()
+    stats = {"requests": 0, "tool_rounds_verified": 0}
+
+    class _MockUpstreamHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:  # noqa: N802
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self._send_bytes(400, "application/json", b'{"error":"invalid content-length"}')
+                return
+            raw_body = self.rfile.read(content_length) if content_length > 0 else b"{}"
+            if self.headers.get("Authorization") != "Bearer mock-native-key":
+                self._send_bytes(401, "application/json", b'{"error":"unauthorized"}')
+                return
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send_bytes(400, "application/json", b'{"error":"invalid json"}')
+                return
+            if not isinstance(payload, dict):
+                self._send_bytes(400, "application/json", b'{"error":"object required"}')
+                return
+
+            messages = payload.get("messages")
+            if not isinstance(messages, list):
+                self._send_bytes(400, "application/json", b'{"error":"messages required"}')
+                return
+
+            tool_messages = [
+                msg for msg in messages if isinstance(msg, dict) and msg.get("role") == "tool"
+            ]
+            if not tool_messages:
+                round1_chunk: dict[str, Any] = {
+                    "id": "mock-chat-1",
+                    "model": "deepseek-v4-pro",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "delta": {
+                                "role": "assistant",
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_mock_eval_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "python_eval",
+                                            "arguments": '{"expression":"6 * 7"}',
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                }
+                sse_body = (
+                    f"data: {json.dumps(round1_chunk, separators=(',', ':'))}\n\n"
+                    "data: [DONE]\n\n"
+                ).encode("utf-8")
+                with lock:
+                    stats["requests"] += 1
+                self._send_bytes(200, "text/event-stream; charset=utf-8", sse_body)
+                return
+
+            combined_tool_output = "\n".join(str(msg.get("content") or "") for msg in tool_messages)
+            if "42" not in combined_tool_output:
+                self._send_bytes(
+                    400,
+                    "application/json",
+                    b'{"error":"expected native python_eval result 42"}',
+                )
+                return
+
+            round2_chunk: dict[str, Any] = {
+                "id": "mock-chat-2",
+                "model": "deepseek-v4-pro",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {
+                            "role": "assistant",
+                            "content": "Native Rust tool answer: 42.",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18},
+            }
+            sse_body = (
+                f"data: {json.dumps(round2_chunk, separators=(',', ':'))}\n\n"
+                "data: [DONE]\n\n"
+            ).encode("utf-8")
+            with lock:
+                stats["requests"] += 1
+                stats["tool_rounds_verified"] += 1
+            self._send_bytes(200, "text/event-stream; charset=utf-8", sse_body)
+
+        def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            _ = format, args
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockUpstreamHandler)
+    server.daemon_threads = True
+    thread = threading.Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.1},
+        daemon=True,
+    )
+    thread.start()
+    try:
+        port = int(server.server_address[1])
+        yield f"http://127.0.0.1:{port}/chat/completions", stats
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
 
 
 def _http_full_stack(
@@ -433,7 +572,7 @@ def _http_full_stack(
         req_headers.setdefault("Content-Type", "application/json")
     request = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=5) as response:
+        with urllib.request.urlopen(request, timeout=15) as response:
             return response.status, response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
@@ -577,6 +716,7 @@ def measure_full_stack(
         "mcp_jsonrpc": 0,
         "a2a_protocol": 0,
         "chat_models_validation": 0,
+        "streaming_chat_tool_loop": 0,
         "rag_reindex_and_citation": 0,
         "project_and_export_writes": 0,
         "observability_and_subsystem_reads": 0,
@@ -586,7 +726,10 @@ def measure_full_stack(
     samples = 0
     control_status_payload: dict[str, Any] = {}
 
-    with tempfile.TemporaryDirectory(prefix="deepseek-full-stack-zero-", ignore_cleanup_errors=True) as tmp_str:
+    with (
+        _mock_upstream_llm_server() as (mock_llm_url, mock_llm_stats),
+        tempfile.TemporaryDirectory(prefix="deepseek-full-stack-zero-", ignore_cleanup_errors=True) as tmp_str,
+    ):
         tmp_dir = pathlib.Path(tmp_str).resolve()
         runtime_root = tmp_dir / "runtime-root"
         clean_cwd = tmp_dir / "clean-cwd"
@@ -606,6 +749,7 @@ def measure_full_stack(
                     runtime_root=runtime_root,
                     static_dir=resolved_static,
                     bundle_root=resolved_bundle,
+                    upstream_api_url=mock_llm_url,
                 ),
                 stdout=log_file,
                 stderr=subprocess.STDOUT,
@@ -906,6 +1050,43 @@ def measure_full_stack(
                     ):
                         succeeded["chat_models_validation"] += 1
 
+                    stream_chat_status, stream_chat_body = _http_full_stack(
+                        f"{base_url}/api/chat",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "model": "deepseek-v4-pro",
+                            "apiKey": "mock-native-key",
+                            "stream": True,
+                            "cascade": False,
+                            "thinkingEnabled": False,
+                            "searchEnabled": False,
+                            "messages": [{"role": "user", "content": f"Compute 6 * 7 (probe {index})"}],
+                        },
+                    )
+                    if stream_chat_status == 200:
+                        ndjson_events: list[dict[str, Any]] = []
+                        for raw_line in stream_chat_body.splitlines():
+                            stripped = raw_line.strip()
+                            if not stripped:
+                                continue
+                            parsed_ev = json.loads(stripped)
+                            if isinstance(parsed_ev, dict):
+                                ndjson_events.append(parsed_ev)
+                        error_events = [ev for ev in ndjson_events if ev.get("type") == "error"]
+                        content_events = [ev for ev in ndjson_events if ev.get("type") == "content"]
+                        done_events = [ev for ev in ndjson_events if ev.get("type") == "done"]
+                        if not error_events and content_events and done_events:
+                            done_ev = done_events[-1]
+                            diag = done_ev.get("diagnostics") or {}
+                            tools_used = diag.get("toolsUsed") or []
+                            if (
+                                "42" in str(done_ev.get("content") or "")
+                                and int(diag.get("toolCalls", 0)) >= 1
+                                and "python_eval" in tools_used
+                            ):
+                                succeeded["streaming_chat_tool_loop"] += 1
+
                     proj_status, proj_body = _http_full_stack(
                         f"{base_url}/api/workspace/projects",
                         method="POST",
@@ -998,6 +1179,7 @@ def measure_full_stack(
                     or succeeded["mcp_jsonrpc"] == 0
                     or succeeded["a2a_protocol"] == 0
                     or succeeded["chat_models_validation"] == 0
+                    or succeeded["streaming_chat_tool_loop"] == 0
                     or succeeded["rag_reindex_and_citation"] == 0
                     or succeeded["project_and_export_writes"] == 0
                     or succeeded["observability_and_subsystem_reads"] == 0
@@ -1027,6 +1209,7 @@ def measure_full_stack(
         + succeeded["mcp_jsonrpc"]
         + succeeded["a2a_protocol"]
         + succeeded["chat_models_validation"]
+        + succeeded["streaming_chat_tool_loop"]
         + succeeded["rag_reindex_and_citation"]
         + succeeded["project_and_export_writes"]
         + succeeded["observability_and_subsystem_reads"]
@@ -1042,6 +1225,7 @@ def measure_full_stack(
         "operations": workload_operations,
         "samples": samples,
         "succeeded": succeeded,
+        "mockUpstreamLlm": dict(mock_llm_stats),
         "controlStore": control_store,
         "pythonProcessesObserved": [],
     }
