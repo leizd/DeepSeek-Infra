@@ -720,6 +720,7 @@ def measure_full_stack(
         "rag_reindex_and_citation": 0,
         "project_and_export_writes": 0,
         "automation_lifecycle": 0,
+        "backup_dr_drill": 0,
         "ssrf_policy_refusal": 0,
         "observability_and_subsystem_reads": 0,
         "refused_mutation": 0,
@@ -1186,6 +1187,50 @@ def measure_full_stack(
                     if 400 <= fetch_refused_status < 500:
                         succeeded["ssrf_policy_refusal"] += 1
 
+                    drill_status, drill_body = _http_full_stack(
+                        f"{base_url}/api/workspace/disaster-recovery/drills/run",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"targetId": "managed-local"},
+                    )
+                    drill_doc = json.loads(drill_body) if drill_status == 200 else {}
+                    bsess_status, bsess_body = _http_full_stack(
+                        f"{base_url}/api/workspace/backups",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"mode": "full", "coveragePolicy": "best-effort"},
+                    )
+                    bsess_doc = json.loads(bsess_body) if bsess_status == 200 else {}
+                    bk_sess_id = str(bsess_doc.get("backupId") or "")
+                    bsess_get_ok = False
+                    bsess_del_ok = False
+                    if bk_sess_id.startswith("backup_"):
+                        bget_status, bget_body = _http_full_stack(
+                            f"{base_url}/api/workspace/backups/{bk_sess_id}",
+                            headers=auth_headers,
+                        )
+                        bsess_get_ok = (
+                            bget_status == 200 and json.loads(bget_body).get("backupId") == bk_sess_id
+                        )
+                        bdel_status, _ = _http_full_stack(
+                            f"{base_url}/api/workspace/backups/{bk_sess_id}",
+                            method="DELETE",
+                            headers=auth_headers,
+                        )
+                        bsess_del_ok = bdel_status == 200
+                    if (
+                        drill_status == 200
+                        and drill_doc.get("status") == "success"
+                        and str(drill_doc.get("drillId") or "").startswith("drill_")
+                        and (drill_doc.get("proof") or {}).get("schema") == "dr-readiness-proof-v1"
+                        and (drill_doc.get("proof") or {}).get("cleanupCompleted") is True
+                        and bsess_status == 200
+                        and bsess_doc.get("ok") is True
+                        and bsess_get_ok
+                        and bsess_del_ok
+                    ):
+                        succeeded["backup_dr_drill"] += 1
+
                     sub_ok = True
                     for sub_path in (
                         "/api/traces",
@@ -1202,6 +1247,11 @@ def measure_full_stack(
                         "/api/workspace/disaster-recovery/status",
                         "/api/workspace/resilience/snapshot",
                         "/api/workspace/resilience/forecast",
+                        "/api/workspace/resilience/waves",
+                        "/api/workspace/resilience/capacity-forecast",
+                        "/api/workspace/backup-rebalances",
+                        "/api/workspace/backup-retirements",
+                        "/api/workspace/restores",
                     ):
                         sub_status, sub_body = _http_full_stack(f"{base_url}{sub_path}", headers=auth_headers)
                         if sub_status != 200 or not isinstance(json.loads(sub_body), dict):
@@ -1252,6 +1302,7 @@ def measure_full_stack(
                     or succeeded["rag_reindex_and_citation"] == 0
                     or succeeded["project_and_export_writes"] == 0
                     or succeeded["automation_lifecycle"] == 0
+                    or succeeded["backup_dr_drill"] == 0
                     or succeeded["ssrf_policy_refusal"] == 0
                     or succeeded["observability_and_subsystem_reads"] == 0
                 ):
@@ -1284,6 +1335,7 @@ def measure_full_stack(
         + succeeded["rag_reindex_and_citation"]
         + succeeded["project_and_export_writes"]
         + succeeded["automation_lifecycle"]
+        + succeeded["backup_dr_drill"]
         + succeeded["ssrf_policy_refusal"]
         + succeeded["observability_and_subsystem_reads"]
         + succeeded["refused_mutation"]

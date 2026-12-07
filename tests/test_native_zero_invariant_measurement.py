@@ -262,6 +262,20 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 200, json.dumps({"ok": True, "deleted": 1})
         if url.endswith("/api/fetch-url") and method == "POST":
             return 403, json.dumps({"code": "ssrf_blocked", "error": "Private loopback blocked"})
+        if url.endswith("/api/workspace/disaster-recovery/drills/run") and method == "POST":
+            return 200, json.dumps(
+                {
+                    "status": "success",
+                    "drillId": "drill_full01",
+                    "proof": {"schema": "dr-readiness-proof-v1", "cleanupCompleted": True},
+                }
+            )
+        if url.endswith("/api/workspace/backups") and method == "POST":
+            return 200, json.dumps({"ok": True, "backupId": "backup_full01"})
+        if url.endswith("/api/workspace/backups/backup_full01") and method == "GET":
+            return 200, json.dumps({"ok": True, "backupId": "backup_full01", "phase": "preparing"})
+        if url.endswith("/api/workspace/backups/backup_full01") and method == "DELETE":
+            return 200, json.dumps({"ok": True, "deleted": True})
         if url.endswith(
             (
                 "/api/traces",
@@ -278,6 +292,11 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
                 "/api/workspace/disaster-recovery/status",
                 "/api/workspace/resilience/snapshot",
                 "/api/workspace/resilience/forecast",
+                "/api/workspace/resilience/waves",
+                "/api/workspace/resilience/capacity-forecast",
+                "/api/workspace/backup-rebalances",
+                "/api/workspace/backup-retirements",
+                "/api/workspace/restores",
             )
         ) and method == "GET":
             return 200, json.dumps({"ok": True})
@@ -331,6 +350,7 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["rag_reindex_and_citation"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["project_and_export_writes"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["automation_lifecycle"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["backup_dr_drill"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["ssrf_policy_refusal"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["observability_and_subsystem_reads"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["python_denials_verified"] == 6

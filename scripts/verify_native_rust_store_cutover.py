@@ -58,8 +58,11 @@ SUPPORTED_DOMAINS = (
     "backup_catalog_store",
     "backup_dr_ledger_store",
     "backup_drain_store",
+    "backup_replication_store",
+    "backup_retention_store",
     "backup_retirement_store",
     "backup_write_continuity_store",
+    "restore_staging_store",
     "memory_store",
     "reminders_store",
     "project_metadata_store",
@@ -77,8 +80,11 @@ S0_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("backup_catalog_store", ".backups"),
     ("backup_dr_ledger_store", ".backup-dr"),
     ("backup_drain_store", ".backup-drains"),
+    ("backup_replication_store", ".backup-rebalance"),
+    ("backup_retention_store", ".backup-retention"),
     ("backup_retirement_store", ".backup-retirements"),
     ("backup_write_continuity_store", ".backup-continuity"),
+    ("restore_staging_store", ".restore-staging"),
 )
 CORE_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("memory_store", ".memory"),
@@ -567,6 +573,9 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     retirement_mod: Any = None
     continuity_mod: Any = None
     drain_mod: Any = None
+    backups_mod: Any = None
+    replication_mod: Any = None
+    retention_mod: Any = None
     orig_proj_dir: Path | None = None
     orig_auto_dir: Path | None = None
     orig_skills_dir: Path | None = None
@@ -581,6 +590,10 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     orig_drain_db: Path | None = None
     orig_drain_dirs_alias: Path | None = None
     orig_drain_dbs_alias: Path | None = None
+    orig_restore_dir: Path | None = None
+    orig_rebalance_dir: Path | None = None
+    orig_replication_dir: Path | None = None
+    orig_retention_dir: Path | None = None
     try:
         projects_mod = importlib.import_module("deepseek_infra.infra.data.projects")
         automation_mod = importlib.import_module("deepseek_infra.infra.automation.registry")
@@ -622,6 +635,22 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         orig_drain_dbs_alias = getattr(drain_mod, "DRAINS_DB")
     except ModuleNotFoundError:
         drain_mod = None
+    try:
+        backups_mod = importlib.import_module("deepseek_infra.infra.workspace.backups")
+        orig_restore_dir = getattr(backups_mod, "RESTORE_DIR")
+    except ModuleNotFoundError:
+        backups_mod = None
+    try:
+        replication_mod = importlib.import_module("deepseek_infra.infra.workspace.backup_replication")
+        orig_rebalance_dir = getattr(replication_mod, "REBALANCE_DIR")
+        orig_replication_dir = getattr(replication_mod, "REPLICATION_DIR")
+    except ModuleNotFoundError:
+        replication_mod = None
+    try:
+        retention_mod = importlib.import_module("deepseek_infra.infra.workspace.backup_retention")
+        orig_retention_dir = getattr(retention_mod, "BACKUP_RETENTION_DIR")
+    except ModuleNotFoundError:
+        retention_mod = None
 
     try:
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_authoritative"
@@ -663,6 +692,17 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             setattr(drain_mod, "DRAIN_DB", drain_db)
             setattr(drain_mod, "DRAINS_DIR", drain_dir)
             setattr(drain_mod, "DRAINS_DB", drain_db)
+        restore_dir = legacy_root / ".restore-staging"
+        if backups_mod is not None:
+            setattr(backups_mod, "RESTORE_DIR", restore_dir)
+        rebalance_dir = legacy_root / ".backup-rebalance"
+        replication_dir = legacy_root / ".backup-replication"
+        if replication_mod is not None:
+            setattr(replication_mod, "REBALANCE_DIR", rebalance_dir)
+            setattr(replication_mod, "REPLICATION_DIR", replication_dir)
+        retention_dir = legacy_root / ".backup-retention"
+        if retention_mod is not None:
+            setattr(retention_mod, "BACKUP_RETENTION_DIR", retention_dir)
         local_rag.LOCAL_RAG_DIR = legacy_root / ".local-rag"
         local_rag.LOCAL_RAG_DB = local_rag.LOCAL_RAG_DIR / "rag.sqlite3"
         local_rag.MEMORY_FILE = memory.MEMORY_FILE
@@ -721,7 +761,98 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             ciphertext_bytes=1024,
             logical_bytes=2048,
         )
+        backup_dr_ledger.record_logical_recovery_copy(
+            target_id="tg-rep-src",
+            policy_id="pol-rep-1",
+            backup_id="bk-rep-1",
+            committed_at="2026-11-09T00:00:00Z",
+            state="healthy",
+            recoverable=True,
+            metadata={"physicalBytes": 31},
+        )
         _checkpoint_sqlite(backup_dr_ledger.EVIDENCE_DB)
+
+        assert_python_writer_allowed("restore_staging_store")
+        legacy_restore_entry_dir = restore_dir / "restore_legacy01"
+        legacy_restore_entry_dir.mkdir(parents=True, exist_ok=True)
+        (legacy_restore_entry_dir / "plan.json").write_text(
+            json.dumps(
+                {
+                    "restoreId": "restore_legacy01",
+                    "phase": "inspected",
+                    "encrypted": False,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (legacy_restore_entry_dir / "drill-result.json").write_text(
+            json.dumps(
+                {
+                    "drillId": "restore_legacy01",
+                    "targetId": "managed-local",
+                    "backupId": "bk-legacy-1",
+                    "result": "success",
+                    "bytesRestored": 128,
+                    "observedAt": "2026-11-09T00:00:00Z",
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        legacy_rebalance_doc = {
+            "schemaVersion": 1,
+            "jobId": "rebalance_legacy01",
+            "resilienceActionId": None,
+            "policyId": "pol-rep-1",
+            "backupId": "bk-rep-legacy",
+            "sourceTargetId": "tg-rep-src",
+            "destTargetId": "tg-rep-dst",
+            "reason": "failure-domain-diversity",
+            "pruneSourceAfter": False,
+            "phase": "complete",
+            "bytesTransferred": 64,
+            "createdAt": "2026-11-09T00:00:00Z",
+            "updatedAt": "2026-11-09T00:00:00Z",
+        }
+        if replication_mod is not None:
+            replication_mod._atomic_write(rebalance_dir / "rebalance_legacy01.json", legacy_rebalance_doc)
+        else:
+            assert_python_writer_allowed("backup_replication_store")
+            rebalance_dir.mkdir(parents=True, exist_ok=True)
+            (rebalance_dir / "rebalance_legacy01.json").write_text(
+                json.dumps(legacy_rebalance_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+        legacy_retention_doc = {
+            "schemaVersion": 1,
+            "retentionPolicyId": "ret-legacy-1",
+            "keepLast": 2,
+            "keepHourly": 0,
+            "keepDaily": 0,
+            "keepWeekly": 0,
+            "keepMonthly": 0,
+            "maxAgeDays": None,
+            "maxTotalBytes": None,
+            "trashGraceHours": 24,
+            "protectPinned": True,
+            "minimumHealthyCopies": 1,
+        }
+        if retention_mod is not None:
+            retention_mod.put_retention_policy("ret-legacy-1", legacy_retention_doc)
+        else:
+            assert_python_writer_allowed("backup_retention_store")
+            retention_dir.mkdir(parents=True, exist_ok=True)
+            (retention_dir / "ret-legacy-1.json").write_text(
+                json.dumps(legacy_retention_doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
 
         drain_job_id_legacy = f"drain_{secrets.token_hex(8)}"
         if drain_mod is not None:
@@ -1022,6 +1153,39 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 committed_at="2026-11-09T00:00:00Z",
             ),
         )
+        if backups_mod is not None:
+            _assert_python_denied(
+                "restore_staging_store",
+                lambda: backups_mod.recover_interrupted_restores(),
+            )
+        else:
+            _assert_python_denied(
+                "restore_staging_store",
+                lambda: assert_python_writer_allowed("restore_staging_store"),
+            )
+        if replication_mod is not None:
+            _assert_python_denied(
+                "backup_replication_store",
+                lambda: replication_mod._atomic_write(
+                    rebalance_dir / "rebalance_blocked.json",
+                    {"jobId": "rebalance_blocked"},
+                ),
+            )
+        else:
+            _assert_python_denied(
+                "backup_replication_store",
+                lambda: assert_python_writer_allowed("backup_replication_store"),
+            )
+        if retention_mod is not None:
+            _assert_python_denied(
+                "backup_retention_store",
+                lambda: retention_mod.put_retention_policy("ret-blocked", {"keepLast": 1}),
+            )
+        else:
+            _assert_python_denied(
+                "backup_retention_store",
+                lambda: assert_python_writer_allowed("backup_retention_store"),
+            )
         if drain_mod is not None:
             _assert_python_denied(
                 "backup_drain_store",
@@ -1149,6 +1313,14 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             "drainTargetRust": "tg-drain-rust",
             "retirementJobId": retirement_job_id,
             "continuityPolicyId": "pol-cont-1",
+            "restoreLegacyId": "restore_legacy01",
+            "rebalancePolicyId": "pol-rep-1",
+            "rebalanceLegacyJobId": "rebalance_legacy01",
+            "rebalanceSourceTarget": "tg-rep-src",
+            "rebalanceDestTarget": "tg-rep-dst",
+            "rebalanceBackupId": "bk-rep-1",
+            "retentionPolicyId": "pol-ret-1",
+            "retentionRuleId": "ret-legacy-1",
             "memoryId": "mem-legacy-1",
             "ragMemoryItemId": "memory:mem-legacy-1",
             "reminderId": str(seeded_reminder["id"]),
@@ -1193,6 +1365,15 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 setattr(drain_mod, "DRAINS_DIR", orig_drain_dirs_alias)
             if orig_drain_dbs_alias is not None:
                 setattr(drain_mod, "DRAINS_DB", orig_drain_dbs_alias)
+        if backups_mod is not None and orig_restore_dir is not None:
+            setattr(backups_mod, "RESTORE_DIR", orig_restore_dir)
+        if replication_mod is not None:
+            if orig_rebalance_dir is not None:
+                setattr(replication_mod, "REBALANCE_DIR", orig_rebalance_dir)
+            if orig_replication_dir is not None:
+                setattr(replication_mod, "REPLICATION_DIR", orig_replication_dir)
+        if retention_mod is not None and orig_retention_dir is not None:
+            setattr(retention_mod, "BACKUP_RETENTION_DIR", orig_retention_dir)
         local_rag.LOCAL_RAG_DIR = orig_rag_dir
         local_rag.LOCAL_RAG_DB = orig_rag_db
         local_rag.MEMORY_FILE = orig_rag_mem
@@ -1314,8 +1495,9 @@ def verify_rust_store_cutover(
 
         policies_dir = runtime_root / ".backup-policies"
         policies_dir.mkdir(parents=True, exist_ok=True)
-        (policies_dir / "pol-cont-1.json").write_text(
-            json.dumps(
+        for pid, pol_doc in (
+            (
+                "pol-cont-1",
                 {
                     "policyId": "pol-cont-1",
                     "name": "Continuity Policy",
@@ -1323,12 +1505,40 @@ def verify_rust_store_cutover(
                     "targetId": "managed-local",
                     "policyRevision": 2,
                 },
-                ensure_ascii=False,
-                indent=2,
+            ),
+            (
+                seeded["rebalancePolicyId"],
+                {
+                    "policyId": seeded["rebalancePolicyId"],
+                    "name": "Rebalance Policy",
+                    "primaryTargetId": seeded["rebalanceSourceTarget"],
+                    "targetId": seeded["rebalanceSourceTarget"],
+                    "replication": {
+                        "enabled": True,
+                        "minFailureDomains": 2,
+                        "targets": [
+                            {"targetId": seeded["rebalanceSourceTarget"]},
+                            {"targetId": seeded["rebalanceDestTarget"]},
+                        ],
+                    },
+                },
+            ),
+            (
+                seeded["retentionPolicyId"],
+                {
+                    "policyId": seeded["retentionPolicyId"],
+                    "name": "Retention Policy",
+                    "primaryTargetId": "managed-local",
+                    "targetId": "managed-local",
+                    "retentionPolicyId": seeded["retentionRuleId"],
+                    "timezone": "UTC",
+                },
+            ),
+        ):
+            (policies_dir / f"{pid}.json").write_text(
+                json.dumps(pol_doc, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
             )
-            + "\n",
-            encoding="utf-8",
-        )
         targets_dir = runtime_root / ".backup-targets"
         targets_dir.mkdir(parents=True, exist_ok=True)
         for tid in (seeded["drainTargetLegacy"], seeded["drainTargetRust"]):
@@ -1349,6 +1559,41 @@ def verify_rust_store_cutover(
                 + "\n",
                 encoding="utf-8",
             )
+        for tid, fd_name in (
+            (seeded["rebalanceSourceTarget"], "az-1"),
+            (seeded["rebalanceDestTarget"], "az-2"),
+        ):
+            target_root_dir = runtime_root / f"target-store-{tid}"
+            target_root_dir.mkdir(parents=True, exist_ok=True)
+            (targets_dir / f"{tid}.json").write_text(
+                json.dumps(
+                    {
+                        "targetId": tid,
+                        "name": f"Rebalance Target {tid}",
+                        "kind": "filesystem",
+                        "path": str(target_root_dir),
+                        "failureDomain": fd_name,
+                        "drainState": "active",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+        rep_src_root = runtime_root / f"target-store-{seeded['rebalanceSourceTarget']}"
+        rep_payload = b"native-rebalance-payload-bytes\n"
+        (rep_src_root / "backups").mkdir(parents=True, exist_ok=True)
+        (rep_src_root / "backups" / "rep-1.dsibackup").write_bytes(rep_payload)
+        backup_catalog.append_receipt(
+            rep_src_root,
+            {
+                "backupId": seeded["rebalanceBackupId"],
+                "filename": "rep-1.dsibackup",
+                "size": len(rep_payload),
+                "createdAt": "2026-11-09T00:00:00Z",
+            },
+        )
 
         def open_gateway(name: str, mode: str) -> GatewayProcess:
             return GatewayProcess(
@@ -1520,6 +1765,50 @@ def verify_rust_store_cutover(
             ):
                 raise CutoverVerificationError(f"legacy drain job mismatch: {drain_read!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/restores",
+                headers=auth_headers,
+            )
+            restores_read = _expect_status(s, 200, raw, context="python_authoritative restores list")
+            restore_ids = {
+                item.get("restoreId")
+                for item in restores_read.get("restores", [])
+                if isinstance(item, dict)
+            }
+            if seeded["restoreLegacyId"] not in restore_ids:
+                raise CutoverVerificationError(f"legacy restore plan missing: {restores_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/disaster-recovery/drills/{seeded['restoreLegacyId']}",
+                headers=auth_headers,
+            )
+            drill_read = _expect_status(s, 200, raw, context="python_authoritative dr drill read")
+            if drill_read.get("result") != "success":
+                raise CutoverVerificationError(f"legacy dr drill result mismatch: {drill_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-rebalances?policyId={seeded['rebalancePolicyId']}",
+                headers=auth_headers,
+            )
+            reb_read = _expect_status(s, 200, raw, context="python_authoritative backup rebalances list")
+            reb_ids = {
+                item.get("jobId")
+                for item in reb_read.get("rebalances", [])
+                if isinstance(item, dict)
+            }
+            if seeded["rebalanceLegacyJobId"] not in reb_ids:
+                raise CutoverVerificationError(f"legacy rebalance job missing: {reb_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/retention/preview",
+                method="POST",
+                headers=auth_headers,
+                payload={"policyId": seeded["retentionPolicyId"]},
+            )
+            ret_preview_legacy = _expect_status(s, 200, raw, context="python_authoritative retention preview")
+            if not str(ret_preview_legacy.get("retentionRunId") or ""):
+                raise CutoverVerificationError(f"legacy retention preview mismatch: {ret_preview_legacy!r}")
+
             rust_skill_payload = _build_skill_payload("skill-rust-1", "Native Rust Skill")
 
             _expect_write_refusal(
@@ -1675,8 +1964,44 @@ def verify_rust_store_cutover(
                 expected_code="NATIVE_BACKUP_DRAIN_WRITE_NOT_OWNED",
                 context="python_authoritative backup_drain_store write refusal",
             )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/disaster-recovery/drills/run",
+                payload={"targetId": "managed-local"},
+                expected_code="NATIVE_RESTORE_STAGING_STORE_WRITE_NOT_OWNED",
+                context="python_authoritative restore_staging_store drill write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/backups",
+                payload={"mode": "full", "coveragePolicy": "best-effort"},
+                expected_code="NATIVE_RESTORE_STAGING_STORE_WRITE_NOT_OWNED",
+                context="python_authoritative restore_staging_store backup session refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/backup-rebalances",
+                payload={"policyId": seeded["rebalancePolicyId"]},
+                expected_code="NATIVE_BACKUP_REPLICATION_WRITE_NOT_OWNED",
+                context="python_authoritative backup_replication_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/retention/apply",
+                payload={"policyId": seeded["retentionPolicyId"], "dryRun": True},
+                expected_code="NATIVE_BACKUP_RETENTION_WRITE_NOT_OWNED",
+                context="python_authoritative backup_retention_store write refusal",
+            )
 
-        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 17 stores.
+        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 20 stores.
         with open_gateway("gateway-python-disabled-write", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -1909,7 +2234,75 @@ def verify_rust_store_cutover(
             ):
                 raise CutoverVerificationError(f"backup drain start mismatch: {drain_started!r}")
 
-        # Phase 5: Restart deepseek-gateway and verify all 17 Rust store mutations persisted + delete paths.
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/disaster-recovery/drills/run",
+                method="POST",
+                headers=auth_headers,
+                payload={"targetId": "managed-local", "backupId": "bk-legacy-1"},
+            )
+            drill_ran = _expect_status(s, 200, raw, context="python_disabled restore_staging_store drill run")
+            rust_drill_id = str(drill_ran.get("drillId") or "")
+            if (
+                drill_ran.get("status") != "success"
+                or not rust_drill_id.startswith("drill_")
+                or drill_ran.get("proof", {}).get("schema") != "dr-readiness-proof-v1"
+                or drill_ran.get("proof", {}).get("cleanupCompleted") is not True
+            ):
+                raise CutoverVerificationError(f"dr drill run mismatch: {drill_ran!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-rebalances",
+                method="POST",
+                headers=auth_headers,
+                payload={"policyId": seeded["rebalancePolicyId"]},
+            )
+            reb_ran = _expect_status(s, 200, raw, context="python_disabled backup rebalance trigger")
+            if reb_ran.get("status") != "completed" or int(reb_ran.get("jobsCreated", 0)) < 1:
+                raise CutoverVerificationError(f"backup rebalance trigger mismatch: {reb_ran!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-rebalances?policyId={seeded['rebalancePolicyId']}",
+                headers=auth_headers,
+            )
+            reb_after_write = _expect_status(s, 200, raw, context="python_disabled backup rebalance list")
+            rust_reb_jobs = [
+                item
+                for item in reb_after_write.get("rebalances", [])
+                if isinstance(item, dict) and item.get("jobId") != seeded["rebalanceLegacyJobId"]
+            ]
+            if (
+                len(rust_reb_jobs) != 1
+                or rust_reb_jobs[0].get("phase") != "complete"
+                or rust_reb_jobs[0].get("destTargetId") != seeded["rebalanceDestTarget"]
+                or int(rust_reb_jobs[0].get("bytesTransferred", 0)) <= 0
+            ):
+                raise CutoverVerificationError(f"backup rebalance job mismatch: {reb_after_write!r}")
+            rust_rebalance_job_id = str(rust_reb_jobs[0]["jobId"])
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/retention/preview",
+                method="POST",
+                headers=auth_headers,
+                payload={"policyId": seeded["retentionPolicyId"]},
+            )
+            ret_preview = _expect_status(s, 200, raw, context="python_disabled retention preview")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/retention/apply",
+                method="POST",
+                headers=auth_headers,
+                payload={
+                    "policyId": seeded["retentionPolicyId"],
+                    "dryRun": False,
+                    "preview": ret_preview,
+                },
+            )
+            ret_applied = _expect_status(s, 200, raw, context="python_disabled retention apply")
+            rust_retention_run_id = str(ret_applied.get("applied", {}).get("retentionRunId") or "")
+            if not rust_retention_run_id or ret_applied.get("applied", {}).get("trashed") != []:
+                raise CutoverVerificationError(f"retention apply mismatch: {ret_applied!r}")
+
+        # Phase 5: Restart deepseek-gateway and verify all 20 Rust store mutations persisted + delete paths.
         with open_gateway("gateway-python-disabled-restart", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -2112,6 +2505,45 @@ def verify_rust_store_cutover(
             if drain_cancelled.get("phase") != "cancelled":
                 raise CutoverVerificationError(f"backup drain cancel mismatch: {drain_cancelled!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/restores",
+                headers=auth_headers,
+            )
+            restores_persisted = _expect_status(s, 200, raw, context="restart restores list")
+            restore_ids_persisted = {
+                item.get("restoreId")
+                for item in restores_persisted.get("restores", [])
+                if isinstance(item, dict)
+            }
+            if seeded["restoreLegacyId"] not in restore_ids_persisted or rust_drill_id not in restore_ids_persisted:
+                raise CutoverVerificationError(f"restore staging entries did not persist: {restores_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-rebalances?policyId={seeded['rebalancePolicyId']}",
+                headers=auth_headers,
+            )
+            reb_persisted = _expect_status(s, 200, raw, context="restart backup rebalance list")
+            reb_ids_persisted = {
+                item.get("jobId")
+                for item in reb_persisted.get("rebalances", [])
+                if isinstance(item, dict)
+            }
+            if (
+                seeded["rebalanceLegacyJobId"] not in reb_ids_persisted
+                or rust_rebalance_job_id not in reb_ids_persisted
+            ):
+                raise CutoverVerificationError(f"backup rebalance jobs did not persist: {reb_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/retention/preview",
+                method="POST",
+                headers=auth_headers,
+                payload={"policyId": seeded["retentionPolicyId"]},
+            )
+            ret_preview_persisted = _expect_status(s, 200, raw, context="restart retention preview")
+            if not str(ret_preview_persisted.get("retentionRunId") or ""):
+                raise CutoverVerificationError(f"retention preview failed on restart: {ret_preview_persisted!r}")
+
         # Phase 6: Offline fenced S0 rollback + post-rollback restart verification.
         rollback_records: dict[str, Any] = {}
         for store_id, info in s0_records.items():
@@ -2178,6 +2610,36 @@ def verify_rust_store_cutover(
             )
             _expect_status(s, 404, raw, context="post-rollback backup drain missing check")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/restores",
+                headers=auth_headers,
+            )
+            rolled_restores = _expect_status(s, 200, raw, context="post-rollback restores list")
+            if rolled_restores.get("restores") != []:
+                raise CutoverVerificationError(f"expected empty restores after rollback: {rolled_restores!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/disaster-recovery/drills/{seeded['restoreLegacyId']}",
+                headers=auth_headers,
+            )
+            _expect_status(s, 404, raw, context="post-rollback dr drill missing check")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-rebalances?policyId={seeded['rebalancePolicyId']}",
+                headers=auth_headers,
+            )
+            rolled_rebalances = _expect_status(s, 200, raw, context="post-rollback backup rebalances list")
+            if rolled_rebalances.get("rebalances") != []:
+                raise CutoverVerificationError(f"expected empty rebalances after rollback: {rolled_rebalances!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/retention/preview",
+                method="POST",
+                headers=auth_headers,
+                payload={"policyId": seeded["retentionPolicyId"]},
+            )
+            _expect_status(s, 404, raw, context="post-rollback retention policy missing check")
+
         domain_summary = {
             "authority_retention_store": {
                 "transfer": {
@@ -2222,6 +2684,46 @@ def verify_rust_store_cutover(
                     "cancelledAfterRestart": True,
                 },
                 "rollback": rollback_records["backup_drain_store"],
+            },
+            "backup_replication_store": {
+                "transfer": {
+                    "entries": s0_records["backup_replication_store"]["entries"],
+                    "exportDigest": s0_records["backup_replication_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_replication_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {
+                    "jobId": rust_rebalance_job_id,
+                    "policyId": seeded["rebalancePolicyId"],
+                    "backupId": seeded["rebalanceBackupId"],
+                },
+                "rollback": rollback_records["backup_replication_store"],
+            },
+            "backup_retention_store": {
+                "transfer": {
+                    "entries": s0_records["backup_retention_store"]["entries"],
+                    "exportDigest": s0_records["backup_retention_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_retention_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {
+                    "retentionRunId": rust_retention_run_id,
+                    "policyId": seeded["retentionPolicyId"],
+                },
+                "rollback": rollback_records["backup_retention_store"],
+            },
+            "restore_staging_store": {
+                "transfer": {
+                    "entries": s0_records["restore_staging_store"]["entries"],
+                    "exportDigest": s0_records["restore_staging_store"]["exportDigest"],
+                    "entryDigest": s0_records["restore_staging_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {
+                    "drillId": rust_drill_id,
+                    "seededRestoreId": seeded["restoreLegacyId"],
+                },
+                "rollback": rollback_records["restore_staging_store"],
             },
             "backup_retirement_store": {
                 "transfer": {
