@@ -258,10 +258,37 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 200, json.dumps({"schemaVersion": "trace-export.v1", "trace": {"traceId": "tr-full-1"}})
         if url.endswith("/api/workspace/projects") and method == "POST":
             return 200, json.dumps({"ok": True, "project": {"id": "proj-1"}})
+        if url.endswith("/api/workspace/projects/proj-1/provenance") and method == "GET":
+            return 200, json.dumps({"ok": True, "projectId": "proj-1"})
         if url.endswith("/api/workspace/exports") and method == "POST":
             return 200, json.dumps({"ok": True, "export": {"exportId": "exp-1"}})
         if url.endswith("/api/workspace/exports/exp-1/download") and method == "GET":
             return 200, json.dumps({"title": "zero-export", "messages": [{"role": "user", "content": "native parity check"}]})
+        if url.endswith("/api/agent-runs") and method == "POST":
+            assert isinstance(payload, dict)
+            if not payload:
+                return 400, json.dumps({"code": "AGENT_RUN_REQUEST_INVALID", "error": "invalid"})
+            return 200, json.dumps({"runId": "run_full0001", "run": {"runId": "run_full0001", "status": "created"}})
+        if url.endswith("/api/agent-runs/run_full0001") and method == "GET":
+            return 200, json.dumps({"ok": True, "run": {"runId": "run_full0001", "status": "created"}})
+        if url.endswith("/api/agent-runs/run_full0001/events") and method == "GET":
+            return 200, json.dumps({"ok": True, "events": [{"type": "run_status", "status": "created"}]})
+        if url.endswith("/api/agent-runs/run_full0001/cancel") and method == "POST":
+            return 200, json.dumps({"cancelled": True, "run": {"runId": "run_full0001", "status": "cancelled"}})
+        if url.endswith("/api/conversations/search") and method == "POST":
+            assert isinstance(payload, dict)
+            conv_id = str((payload.get("conversations") or [{}])[0].get("id") or "")
+            return 200, json.dumps({"results": [{"id": conv_id, "matches": [{"kind": "message", "snippet": "needle"}]}]})
+        if url.endswith("/api/edge/route-preview") and method == "POST":
+            return 200, json.dumps({"useEdge": False, "reason": "cloud_forced", "mode": "cloud"})
+        if url.endswith("/api/edge/reload") and method == "POST":
+            return 200, json.dumps({"ok": True, "edgeInference": {"loaded": False}})
+        if url.endswith("/api/title") and method == "POST":
+            assert isinstance(payload, dict) and payload.get("userMessage")
+            return 200, json.dumps({"title": "Native Rust Summary"})
+        if url.endswith("/api/compress-context") and method == "POST":
+            assert isinstance(payload, dict) and len(payload.get("messages") or []) == 2
+            return 200, json.dumps({"summary": "Native Rust Summary", "compressedMessageCount": 2})
         if url.endswith("/api/automation/templates") and method == "GET":
             return 200, json.dumps({"ok": True, "templates": [{"templateId": "daily_project_summary"}]})
         if url.endswith("/api/automation/templates/daily_project_summary") and method == "POST":
@@ -314,6 +341,11 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
                 "/api/workspace/resilience/readiness",
                 "/api/workspace/resilience/optimizer",
                 "/api/workspace/restores",
+                "/api/workspace/backup-mirrors",
+                "/api/mcp/external/tools",
+                "/api/workspace/backup-transfer-budget",
+                "/api/workspace/disaster-recovery/slo",
+                "/a2a/agents",
             )
         ) and method == "GET":
             return 200, json.dumps({"ok": True})
@@ -365,6 +397,9 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["a2a_protocol"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["chat_models_validation"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["streaming_chat_tool_loop"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["agent_run_lifecycle"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["conversation_search_and_edge"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["title_and_context_compression"] == 1
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["rag_reindex_and_citation"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["project_and_export_writes"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["automation_lifecycle"] == 2
@@ -461,8 +496,27 @@ def test_mock_upstream_llm_server_drives_two_round_tool_sse() -> None:
             sse2 = resp2.read().decode("utf-8")
         assert "Native Rust tool answer: 42." in sse2
         assert "data: [DONE]" in sse2
-        assert stats["requests"] == 2
+
+        non_stream_req = urllib.request.Request(
+            upstream_url,
+            data=json.dumps(
+                {
+                    "model": "deepseek-v4-flash",
+                    "stream": False,
+                    "messages": [{"role": "user", "content": "Summarize this"}],
+                }
+            ).encode("utf-8"),
+            headers=auth_headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(non_stream_req, timeout=5) as resp3:
+            assert resp3.status == 200
+            assert "application/json" in resp3.headers.get("Content-Type", "")
+            non_stream_doc = json.loads(resp3.read().decode("utf-8"))
+        assert non_stream_doc["choices"][0]["message"]["content"] == "Native Rust Summary"
+        assert stats["requests"] == 3
         assert stats["tool_rounds_verified"] == 1
+        assert stats["non_stream_requests"] == 1
 
 
 def test_macos_process_probe_detects_stray_python_and_excludes_harness_pids(

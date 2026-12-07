@@ -430,9 +430,9 @@ def _full_stack_env(
 
 @contextlib.contextmanager
 def _mock_upstream_llm_server() -> Iterator[tuple[str, dict[str, int]]]:
-    """Run an in-process loopback SSE upstream driving a real native python_eval tool round."""
+    """Run an in-process loopback SSE/JSON upstream driving native chat, title, and compression."""
     lock = threading.Lock()
-    stats = {"requests": 0, "tool_rounds_verified": 0}
+    stats = {"requests": 0, "tool_rounds_verified": 0, "non_stream_requests": 0}
 
     class _MockUpstreamHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -459,6 +459,35 @@ def _mock_upstream_llm_server() -> Iterator[tuple[str, dict[str, int]]]:
             messages = payload.get("messages")
             if not isinstance(messages, list):
                 self._send_bytes(400, "application/json", b'{"error":"messages required"}')
+                return
+
+            if payload.get("stream") is False:
+                non_stream_body = json.dumps(
+                    {
+                        "id": "mock-nonstream-1",
+                        "model": str(payload.get("model") or "deepseek-v4-flash"),
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "Native Rust Summary",
+                                },
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": 8,
+                            "completion_tokens": 3,
+                            "total_tokens": 11,
+                        },
+                    },
+                    separators=(",", ":"),
+                ).encode("utf-8")
+                with lock:
+                    stats["requests"] += 1
+                    stats["non_stream_requests"] += 1
+                self._send_bytes(200, "application/json; charset=utf-8", non_stream_body)
                 return
 
             tool_messages = [
@@ -717,6 +746,9 @@ def measure_full_stack(
         "a2a_protocol": 0,
         "chat_models_validation": 0,
         "streaming_chat_tool_loop": 0,
+        "agent_run_lifecycle": 0,
+        "conversation_search_and_edge": 0,
+        "title_and_context_compression": 0,
         "rag_reindex_and_citation": 0,
         "project_and_export_writes": 0,
         "automation_lifecycle": 0,
@@ -1156,6 +1188,16 @@ def measure_full_stack(
                         headers=auth_headers,
                         payload={"name": f"zero-proj-{index}"},
                     )
+                    proj_id = str(
+                        ((json.loads(proj_body).get("project") or {}) if proj_status == 200 else {}).get("id") or ""
+                    )
+                    prov_ok = False
+                    if proj_id:
+                        prov_status, prov_body = _http_full_stack(
+                            f"{base_url}/api/workspace/projects/{proj_id}/provenance",
+                            headers=auth_headers,
+                        )
+                        prov_ok = prov_status == 200 and isinstance(json.loads(prov_body), dict)
                     exp_status, exp_body = _http_full_stack(
                         f"{base_url}/api/workspace/exports",
                         method="POST",
@@ -1180,12 +1222,155 @@ def measure_full_stack(
                     if (
                         proj_status == 200
                         and json.loads(proj_body).get("ok") is True
-                        and bool((json.loads(proj_body).get("project") or {}).get("id"))
+                        and bool(proj_id)
+                        and prov_ok
                         and exp_status == 200
                         and json.loads(exp_body).get("ok") is True
                         and dl_ok
                     ):
                         succeeded["project_and_export_writes"] += 1
+
+                    ag_bad_status, ag_bad_body = _http_full_stack(
+                        f"{base_url}/api/agent-runs",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={},
+                    )
+                    ag_cr_status, ag_cr_body = _http_full_stack(
+                        f"{base_url}/api/agent-runs",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "payload": {
+                                "messages": [{"role": "user", "content": f"Native agent check {index}"}],
+                            },
+                            "agentPreset": "plan",
+                        },
+                    )
+                    ag_run_id = str((json.loads(ag_cr_body) if ag_cr_status == 200 else {}).get("runId") or "")
+                    if (
+                        ag_bad_status == 400
+                        and json.loads(ag_bad_body).get("code") == "AGENT_RUN_REQUEST_INVALID"
+                        and ag_cr_status == 200
+                        and ag_run_id.startswith("run_")
+                    ):
+                        ag_get_status, ag_get_body = _http_full_stack(
+                            f"{base_url}/api/agent-runs/{ag_run_id}",
+                            headers=auth_headers,
+                        )
+                        ag_ev_status, ag_ev_body = _http_full_stack(
+                            f"{base_url}/api/agent-runs/{ag_run_id}/events",
+                            headers=auth_headers,
+                        )
+                        ag_can_status, ag_can_body = _http_full_stack(
+                            f"{base_url}/api/agent-runs/{ag_run_id}/cancel",
+                            method="POST",
+                            headers=auth_headers,
+                            payload={},
+                        )
+                        ag_can_doc = json.loads(ag_can_body) if ag_can_status in (200, 409) else {}
+                        cancel_ok = (
+                            (ag_can_status == 200 and ag_can_doc.get("cancelled") is True)
+                            or (ag_can_status == 409 and ag_can_doc.get("code") == "NATIVE_AGENT_ACTION_CONFLICT")
+                        )
+                        if (
+                            ag_get_status == 200
+                            and json.loads(ag_get_body).get("ok") is True
+                            and (json.loads(ag_get_body).get("run") or {}).get("runId") == ag_run_id
+                            and ag_ev_status == 200
+                            and json.loads(ag_ev_body).get("ok") is True
+                            and isinstance(json.loads(ag_ev_body).get("events"), list)
+                            and len(json.loads(ag_ev_body).get("events")) >= 1
+                            and cancel_ok
+                        ):
+                            succeeded["agent_run_lifecycle"] += 1
+
+                    csearch_status, csearch_body = _http_full_stack(
+                        f"{base_url}/api/conversations/search",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "query": "needle",
+                            "conversations": [
+                                {
+                                    "id": f"conv-{index}",
+                                    "title": "Native Search Needle",
+                                    "messages": [
+                                        {
+                                            "id": "m1",
+                                            "role": "user",
+                                            "content": "needle inside native rust",
+                                        }
+                                    ],
+                                }
+                            ],
+                        },
+                    )
+                    edge_prev_status, edge_prev_body = _http_full_stack(
+                        f"{base_url}/api/edge/route-preview",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "edgeMode": "cloud",
+                            "messages": [{"role": "user", "content": "hello"}],
+                        },
+                    )
+                    edge_rel_status, edge_rel_body = _http_full_stack(
+                        f"{base_url}/api/edge/reload",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"action": "unload"},
+                    )
+                    csearch_results = (json.loads(csearch_body) if csearch_status == 200 else {}).get("results") or []
+                    edge_prev_doc = json.loads(edge_prev_body) if edge_prev_status == 200 else {}
+                    if (
+                        csearch_status == 200
+                        and len(csearch_results) == 1
+                        and csearch_results[0].get("id") == f"conv-{index}"
+                        and len(csearch_results[0].get("matches") or []) >= 1
+                        and edge_prev_status == 200
+                        and edge_prev_doc.get("useEdge") is False
+                        and edge_prev_doc.get("reason") == "cloud_forced"
+                        and edge_rel_status == 200
+                        and isinstance(json.loads(edge_rel_body), dict)
+                    ):
+                        succeeded["conversation_search_and_edge"] += 1
+
+                    if index == 0:
+                        title_status, title_body = _http_full_stack(
+                            f"{base_url}/api/title",
+                            method="POST",
+                            headers=auth_headers,
+                            payload={
+                                "apiKey": "mock-native-key",
+                                "userMessage": "Verify native Rust title generation",
+                                "assistantMessage": "Native title reply",
+                            },
+                        )
+                        comp_status, comp_body = _http_full_stack(
+                            f"{base_url}/api/compress-context",
+                            method="POST",
+                            headers=auth_headers,
+                            payload={
+                                "apiKey": "mock-native-key",
+                                "messages": [
+                                    {"role": "user", "content": "First turn"},
+                                    {"role": "assistant", "content": "Second turn"},
+                                ],
+                            },
+                        )
+                        title_doc = json.loads(title_body) if title_status == 200 else {}
+                        comp_doc = json.loads(comp_body) if comp_status == 200 else {}
+                        if (
+                            title_status == 200
+                            and isinstance(title_doc.get("title"), str)
+                            and bool(title_doc.get("title", "").strip())
+                            and comp_status == 200
+                            and isinstance(comp_doc.get("summary"), str)
+                            and bool(comp_doc.get("summary", "").strip())
+                            and comp_doc.get("compressedMessageCount") == 2
+                        ):
+                            succeeded["title_and_context_compression"] += 1
 
                     tpl_status, tpl_body = _http_full_stack(
                         f"{base_url}/api/automation/templates",
@@ -1317,6 +1502,11 @@ def measure_full_stack(
                         "/api/workspace/resilience/readiness",
                         "/api/workspace/resilience/optimizer",
                         "/api/workspace/restores",
+                        "/api/workspace/backup-mirrors",
+                        "/api/mcp/external/tools",
+                        "/api/workspace/backup-transfer-budget",
+                        "/api/workspace/disaster-recovery/slo",
+                        "/a2a/agents",
                     ):
                         sub_status, sub_body = _http_full_stack(f"{base_url}{sub_path}", headers=auth_headers)
                         if sub_status != 200 or not isinstance(json.loads(sub_body), dict):
@@ -1364,6 +1554,9 @@ def measure_full_stack(
                     or succeeded["a2a_protocol"] == 0
                     or succeeded["chat_models_validation"] == 0
                     or succeeded["streaming_chat_tool_loop"] == 0
+                    or succeeded["agent_run_lifecycle"] == 0
+                    or succeeded["conversation_search_and_edge"] == 0
+                    or succeeded["title_and_context_compression"] == 0
                     or succeeded["rag_reindex_and_citation"] == 0
                     or succeeded["project_and_export_writes"] == 0
                     or succeeded["automation_lifecycle"] == 0
@@ -1397,6 +1590,9 @@ def measure_full_stack(
         + succeeded["a2a_protocol"]
         + succeeded["chat_models_validation"]
         + succeeded["streaming_chat_tool_loop"]
+        + succeeded["agent_run_lifecycle"]
+        + succeeded["conversation_search_and_edge"]
+        + succeeded["title_and_context_compression"]
         + succeeded["rag_reindex_and_citation"]
         + succeeded["project_and_export_writes"]
         + succeeded["automation_lifecycle"]
