@@ -144,7 +144,7 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     assert (legacy_root / ".traces" / "traces.sqlite3").is_file()
     assert (legacy_root / ".budget" / "budget.db").is_file()
     assert (legacy_root / ".tool-audit" / "audit.jsonl").is_file()
-    assert (legacy_root / ".file-cache" / "file-legacy-1.json").is_file()
+    assert (legacy_root / ".file-cache" / "0123456789abcdef0123456789abcdef.json").is_file()
     assert (legacy_root / ".media" / "library.json").is_file()
     assert (legacy_root / ".media" / "segments" / "media-legacy-1.json").is_file()
     assert (legacy_root / ".scheduler" / "scheduler.sqlite3").is_file()
@@ -300,7 +300,7 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
     assert (legacy_root / ".traces" / "traces.sqlite3").is_file()
     assert (legacy_root / ".budget" / "budget.db").is_file()
     assert (legacy_root / ".tool-audit" / "audit.jsonl").is_file()
-    assert (legacy_root / ".file-cache" / "file-legacy-1.json").is_file()
+    assert (legacy_root / ".file-cache" / "0123456789abcdef0123456789abcdef.json").is_file()
     assert (legacy_root / ".media" / "library.json").is_file()
     assert (legacy_root / ".media" / "segments" / "media-legacy-1.json").is_file()
     assert (legacy_root / ".scheduler" / "scheduler.sqlite3").is_file()
@@ -386,7 +386,7 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
         "traces": {"trace-legacy-1": {"traceId": "trace-legacy-1"}},
         "budget_prompt_tokens": 100,
         "budget_model_calls": 1,
-        "files": {"file-legacy-1": "Legacy cached document content"},
+        "files": {"0123456789abcdef0123456789abcdef": "Legacy cached document content"},
     }
 
     class _FakeGateway:
@@ -869,8 +869,9 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
             return 200, {}, json.dumps({"ok": True, "chunks": [{"index": 1, "text": state["files"][fid]}]})
 
         if path == "/api/file-text" and method == "POST":
-            state["files"]["file-rust-1"] = "Native Rust uploaded file content"
-            return 200, {}, json.dumps({"file": {"id": "file-rust-1"}, "files": [{"id": "file-rust-1"}], "errors": []})
+            rust_fid = "fedcba9876543210fedcba9876543210"
+            state["files"][rust_fid] = "Native Rust uploaded file content"
+            return 200, {}, json.dumps({"files": [{"fileId": rust_fid, "name": "rust-cutover.txt"}], "errors": []})
 
         if path == "/api/chat" and method == "POST":
             state["traces"]["trace-rust-1"] = {"traceId": "trace-rust-1"}
@@ -891,7 +892,7 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
             return 200, {}, json.dumps(
                 {
                     "ok": True,
-                    "scheduler": {"dlq": {"count": 1}},
+                    "scheduler": {"deadLetterQueue": {"count": 1}},
                     "deadLetters": [{"id": "dlq-legacy-1", "reason": "legacy-shed"}],
                 }
             )
@@ -904,7 +905,7 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
                     "ok": True,
                     "gateway": {
                         "requestQueue": {"enabled": True, "counts": {"pending": 1}},
-                        "scheduler": {"dlq": {"count": 1}},
+                        "scheduler": {"deadLetterQueue": {"count": 1}},
                     },
                 }
             )

@@ -1898,6 +1898,7 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             }
             tool_audit_log.write_text(json.dumps(audit_entry, ensure_ascii=False) + "\n", encoding="utf-8")
 
+        legacy_file_id = "0123456789abcdef0123456789abcdef"
         legacy_file_text = "Legacy cached document content"
         legacy_file_bytes = legacy_file_text.encode("utf-8")
         legacy_chunks = [{"index": 1, "start": 0, "end": len(legacy_file_text), "text": legacy_file_text}]
@@ -1910,16 +1911,16 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 text=legacy_file_text,
                 chunks=legacy_chunks,
                 source_bytes=legacy_file_bytes,
-                file_id="file-legacy-1",
+                file_id=legacy_file_id,
             )
         else:
             assert_python_writer_allowed("file_cache_store")
             file_cache_dir.mkdir(parents=True, exist_ok=True)
-            (file_cache_dir / "file-legacy-1.source").write_bytes(legacy_file_bytes)
-            (file_cache_dir / "file-legacy-1.json").write_text(
+            (file_cache_dir / f"{legacy_file_id}.source").write_bytes(legacy_file_bytes)
+            (file_cache_dir / f"{legacy_file_id}.json").write_text(
                 json.dumps(
                     {
-                        "id": "file-legacy-1",
+                        "id": legacy_file_id,
                         "name": "legacy.txt",
                         "type": "text/plain",
                         "size": len(legacy_file_bytes),
@@ -2567,7 +2568,7 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             "waveScheduleId": "sched-legacy-1",
             "capacityForecastId": "fc-legacy-1",
             "legacyTraceId": "trace-legacy-1",
-            "legacyFileId": "file-legacy-1",
+            "legacyFileId": legacy_file_id,
             "legacyMediaId": "media-legacy-1",
             "legacyAuditTool": "legacy_tool",
             "legacyDlqId": "dlq-legacy-1",
@@ -3118,7 +3119,12 @@ def verify_rust_store_cutover(
                 for item in sched_read.get("deadLetters", [])
                 if isinstance(item, dict)
             }
-            if int(sched_read.get("scheduler", {}).get("dlq", {}).get("count", 0)) < 1 or seeded["legacyDlqId"] not in dlq_ids:
+            sched_dlq = (
+                sched_read.get("scheduler", {}).get("deadLetterQueue")
+                or sched_read.get("scheduler", {}).get("dlq")
+                or {}
+            )
+            if int(sched_dlq.get("count", 0)) < 1 or seeded["legacyDlqId"] not in dlq_ids:
                 raise CutoverVerificationError(f"legacy scheduler dlq mismatch: {sched_read!r}")
 
             s, _, raw = _http_request(
@@ -3922,9 +3928,17 @@ def verify_rust_store_cutover(
                 raw_body=multipart_body,
             )
             upload_res = _expect_status(s, 200, raw, context="python_disabled file-text multipart upload")
-            rust_file_id = str((upload_res.get("file") or {}).get("id") or "")
+            upload_files = upload_res.get("files") if isinstance(upload_res.get("files"), list) else []
+            first_upload = upload_files[0] if upload_files and isinstance(upload_files[0], dict) else {}
+            rust_file_id = str(
+                first_upload.get("fileId")
+                or first_upload.get("id")
+                or (upload_res.get("file") or {}).get("fileId")
+                or (upload_res.get("file") or {}).get("id")
+                or ""
+            )
             if not rust_file_id:
-                raise CutoverVerificationError(f"file-text upload missing file.id: {upload_res!r}")
+                raise CutoverVerificationError(f"file-text upload missing files[0].fileId: {upload_res!r}")
 
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/backup-mirrors",
@@ -4288,7 +4302,12 @@ def verify_rust_store_cutover(
                 headers=auth_headers,
             )
             sched_persisted = _expect_status(s, 200, raw, context="restart scheduler dlq read")
-            if int(sched_persisted.get("scheduler", {}).get("dlq", {}).get("count", 0)) < 1:
+            sched_persisted_dlq = (
+                sched_persisted.get("scheduler", {}).get("deadLetterQueue")
+                or sched_persisted.get("scheduler", {}).get("dlq")
+                or {}
+            )
+            if int(sched_persisted_dlq.get("count", 0)) < 1:
                 raise CutoverVerificationError(f"scheduler dlq missing after restart: {sched_persisted!r}")
 
             s, _, raw = _http_request(
