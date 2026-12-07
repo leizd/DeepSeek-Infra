@@ -1700,9 +1700,14 @@ fn online_signer_rotation_and_revocation_fail_closed() {
 
     // Revoked seq 1 refuses require_active_signer and re-acceptance
     assert_eq!(
-        reg.require_active_signer("fleet-b", key_b1, now_ts, SESSION_PURPOSE_REMOTE_CUSTODY)
-            .unwrap_err()
-            .code,
+        reg.require_active_signer(
+            "fleet-b",
+            key_b1,
+            now_ts,
+            deepseek_federation::PURPOSE_REPLICA_ATTESTATION,
+        )
+        .unwrap_err()
+        .code,
         "FEDERATION_SIGNER_REVOKED"
     );
     assert_eq!(
@@ -1728,7 +1733,12 @@ fn online_signer_rotation_and_revocation_fail_closed() {
 
     // Rotated seq 2 stays active
     let active = reg
-        .require_active_signer("fleet-b", key_b2, now_ts, SESSION_PURPOSE_REMOTE_CUSTODY)
+        .require_active_signer(
+            "fleet-b",
+            key_b2,
+            now_ts,
+            deepseek_federation::PURPOSE_REPLICA_ATTESTATION,
+        )
         .unwrap();
     assert_eq!(active["active"], true);
     assert_eq!(active["certificateSequence"], 2);

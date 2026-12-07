@@ -37,7 +37,7 @@ use deepseek_storage::target_s3::{ResolvedCredentials, TargetS3Store};
 use deepseek_worker::federation_node::NODE_CONFIG_SCHEMA;
 use deepseek_worker::federation_node::custody_dr::DR_DRILL_ATTESTATION_SCHEMA;
 use deepseek_worker::federation_node::http::OPERATOR_TOKEN_HEADER;
-use deepseek_worker::federation_node::trust::{PeerTrustRegistry, SESSION_PURPOSE_REMOTE_CUSTODY};
+use deepseek_worker::federation_node::trust::PeerTrustRegistry;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -1080,14 +1080,14 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
         .unwrap();
     assert_eq!(
         reg_a
-            .require_active_signer("fleet-b", key_b1, rot_ts, SESSION_PURPOSE_REMOTE_CUSTODY)
+            .require_active_signer("fleet-b", key_b1, rot_ts, PURPOSE_REPLICA_ATTESTATION)
             .unwrap_err()
             .code,
         "FEDERATION_SIGNER_REVOKED"
     );
     assert_eq!(
         reg_b
-            .require_active_signer("fleet-a", key_a1, rot_ts, SESSION_PURPOSE_REMOTE_CUSTODY)
+            .require_active_signer("fleet-a", key_a1, rot_ts, PURPOSE_REPLICA_ATTESTATION)
             .unwrap_err()
             .code,
         "FEDERATION_SIGNER_REVOKED"
