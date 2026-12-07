@@ -82,7 +82,8 @@ func productionChildEnvironment(name string, environment []string) []string {
 		if key == "DEEPSEEK_MEDIA_PHASE_TIMING" && name != "deepseek-worker" {
 			continue
 		}
-		denied := name != "deepseekd" && strings.HasPrefix(key, "DEEPSEEKD_INTERNAL_RPC_")
+		denied := name != "deepseekd" && (strings.HasPrefix(key, "DEEPSEEKD_INTERNAL_RPC_") || strings.HasPrefix(key, "DEEPSEEKD_A2A_"))
+		denied = denied || name != "deepseek-gateway" && strings.HasPrefix(key, "DEEPSEEK_A2A_")
 		denied = denied || name != "deepseek-worker" && name != "deepseek-gateway" && strings.HasPrefix(key, "DEEPSEEK_GO_CONTROL_RPC_")
 		denied = denied || name != "deepseek-worker" && strings.HasPrefix(key, "DEEPSEEK_WORKER_CONTROL_SIGNER_")
 		denied = denied || name != "deepseek-worker" && strings.HasPrefix(key, "DEEPSEEK_WORKER_MANAGED_")

@@ -548,6 +548,10 @@ func runManagedRuntimeWith(ctx context.Context, processes []Process, environment
 		"DEEPSEEK_GO_CONTROL_RPC_URL=https://127.0.0.1:8091", "DEEPSEEK_GO_CONTROL_RPC_TLS_CA_FILE="+filepath.Join(session, "go-ca.pem"),
 		"DEEPSEEK_GO_CONTROL_RPC_TLS_CERT_FILE="+filepath.Join(profile.rust, "custody", "control-client.pem"), "DEEPSEEK_GO_CONTROL_RPC_TLS_KEY_FILE="+filepath.Join(profile.rust, "custody", "control-client-key.pem"),
 		"DEEPSEEK_GO_CONTROL_RPC_TLS_SERVER_NAME=deepseek-go-control.local",
+		"DEEPSEEKD_A2A_LISTEN=127.0.0.1:50054", "DEEPSEEKD_A2A_STORE="+filepath.Join(profile.root, "go-control", "a2a"),
+		"DEEPSEEKD_A2A_TLS_CA="+trustPath, "DEEPSEEKD_A2A_TLS_CERT="+filepath.Join(session, "go-server.pem"), "DEEPSEEKD_A2A_TLS_KEY="+filepath.Join(session, "go-server-key.pem"),
+		"DEEPSEEK_A2A_CONTROL_URL=https://127.0.0.1:50054", "DEEPSEEK_A2A_TLS_CA="+filepath.Join(session, "go-ca.pem"),
+		"DEEPSEEK_A2A_TLS_SERVER_NAME=deepseek-go-control.local", "DEEPSEEK_A2A_TLS_CERT="+filepath.Join(profile.rust, "custody", "control-client.pem"), "DEEPSEEK_A2A_TLS_KEY="+filepath.Join(profile.rust, "custody", "control-client-key.pem"),
 		"DEEPSEEK_WORKER_TARGET="+launchEnvironmentValue(environment, "DEEPSEEK_WORKER_LISTEN"), "DEEPSEEK_WORKER_TLS_CA_FILE="+trustPath,
 		"DEEPSEEK_WORKER_TLS_SERVER_NAME=deepseek-worker.local", "DEEPSEEK_WORKER_SERVICE_BEARER="+bearer, "DEEPSEEK_WORKER_SERVICE_BEARER_EXPIRES_AT="+expires.Format("2006-01-02T15:04:05Z"),
 		"DEEPSEEK_WORKER_SERVICE_NAME=go-control-plane", "DEEPSEEK_WORKER_SERVICE_ROLE=controller")

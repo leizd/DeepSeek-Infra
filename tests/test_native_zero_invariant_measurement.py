@@ -253,7 +253,7 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
                                 "id": "mock-browser-2",
                                 "model": "deepseek-v4-pro",
                                 "content": "Browser SSRF refused.",
-                                "diagnostics": {"toolCalls": 1, "toolsUsed": ["browser_open_url"]},
+                                "diagnostics": {"toolCallCount": 1, "toolNames": ["browser_open_url"]},
                             }
                         ),
                     ]
@@ -268,7 +268,7 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
                             "id": "mock-chat-2",
                             "model": "deepseek-v4-pro",
                             "content": "Native Rust tool answer: 42.",
-                            "diagnostics": {"toolCalls": 1, "toolsUsed": ["python_eval"], "traceId": "tr-full-1"},
+                            "diagnostics": {"toolCallCount": 1, "toolNames": ["python_eval"], "traceId": "tr-full-1"},
                         }
                     ),
                 ]

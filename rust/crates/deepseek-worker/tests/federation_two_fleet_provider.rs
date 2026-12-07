@@ -215,9 +215,7 @@ fn build_node_files(
         )
         .unwrap();
 
-    write_node_config(
-        &cfg_path, fleet_id, target_id, &custody, &fd_meta,
-    );
+    write_node_config(&cfg_path, fleet_id, target_id, &custody, &fd_meta);
     cfg_path
 }
 
@@ -262,14 +260,19 @@ fn write_node_config(
 
 fn spawn_sender_node(cfg: &Path, root: &Path, port: u16, creds: &S3Creds) -> ChildGuard {
     let mut cmd = Command::new(fed_bin());
-    cmd.args(["--config", cfg.to_str().unwrap(), "--port", &port.to_string()])
-        .env("DEEPSEEK_INFRA_ROOT", root)
-        .env("DEEPSEEK_RUNTIME_MODE", "python_disabled")
-        .env("DEEPSEEK_FEDERATION_OPERATOR_TOKEN", OP_TOKEN_A)
-        .env("DEEPSEEK_FEDERATION_SIGNER_PASSPHRASE", SIGNER_PASS)
-        .env("AWS_ACCESS_KEY_ID", &creds.access_key)
-        .env("AWS_SECRET_ACCESS_KEY", &creds.secret_key)
-        .stdin(Stdio::null());
+    cmd.args([
+        "--config",
+        cfg.to_str().unwrap(),
+        "--port",
+        &port.to_string(),
+    ])
+    .env("DEEPSEEK_INFRA_ROOT", root)
+    .env("DEEPSEEK_RUNTIME_MODE", "python_disabled")
+    .env("DEEPSEEK_FEDERATION_OPERATOR_TOKEN", OP_TOKEN_A)
+    .env("DEEPSEEK_FEDERATION_SIGNER_PASSPHRASE", SIGNER_PASS)
+    .env("AWS_ACCESS_KEY_ID", &creds.access_key)
+    .env("AWS_SECRET_ACCESS_KEY", &creds.secret_key)
+    .stdin(Stdio::null());
     ChildGuard(Some(cmd.spawn().unwrap()))
 }
 
@@ -388,7 +391,8 @@ async fn create_gateway_backup_and_fetch_receipt(
             .unwrap();
         let resp = gw.oneshot(req).await.unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
-        let body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let body: Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
         body["backupId"].as_str().unwrap().to_string()
     };
 
@@ -522,10 +526,34 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
         .unwrap();
     }
 
-    let target_a1 = s3_target_record("s3-a", &fed_bucket, "fleet-a-primary", &endpoints_a[0], "a1");
-    let target_a2 = s3_target_record("s3-a2", &fed_bucket, "fleet-a-secondary", &endpoints_a[1], "a2");
-    let target_b1 = s3_target_record("s3-b", &fed_bucket, "fleet-b-primary", &endpoints_b[0], "b1");
-    let target_b2 = s3_target_record("s3-b2", &fed_bucket, "fleet-b-secondary", &endpoints_b[1], "b2");
+    let target_a1 = s3_target_record(
+        "s3-a",
+        &fed_bucket,
+        "fleet-a-primary",
+        &endpoints_a[0],
+        "a1",
+    );
+    let target_a2 = s3_target_record(
+        "s3-a2",
+        &fed_bucket,
+        "fleet-a-secondary",
+        &endpoints_a[1],
+        "a2",
+    );
+    let target_b1 = s3_target_record(
+        "s3-b",
+        &fed_bucket,
+        "fleet-b-primary",
+        &endpoints_b[0],
+        "b1",
+    );
+    let target_b2 = s3_target_record(
+        "s3-b2",
+        &fed_bucket,
+        "fleet-b-secondary",
+        &endpoints_b[1],
+        "b2",
+    );
     write_target_record(tmp_b.path(), &target_b1);
     write_target_record(tmp_b.path(), &target_b2);
 
@@ -557,7 +585,8 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
         json!({"jurisdiction": "cn", "provider": "minio", "region": "cn-a", "siteClass": "region"});
     let meta_b =
         json!({"jurisdiction": "cn", "provider": "minio", "region": "cn-b", "siteClass": "region"});
-    let custody_a = json!({"peerFleetId": "fleet-b", "mode": "COLD_CUSTODY", "actor": "provider-e2e"});
+    let custody_a =
+        json!({"peerFleetId": "fleet-b", "mode": "COLD_CUSTODY", "actor": "provider-e2e"});
     let custody_b = json!({
         "peerFleetId": "fleet-a",
         "mode": "RECOVERY_CAPABLE",
@@ -752,7 +781,9 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
     let grant_id = grant["grantId"].as_str().unwrap().to_string();
     assert_eq!(
         client
-            .post(format!("{base_a}/federation/v1/operator/ingress-grants/verify"))
+            .post(format!(
+                "{base_a}/federation/v1/operator/ingress-grants/verify"
+            ))
             .header(OPERATOR_TOKEN_HEADER, OP_TOKEN_A)
             .header(header::CONTENT_TYPE, "application/json")
             .body(serde_json::to_vec(&json!({"grant": grant})).unwrap())
@@ -834,11 +865,7 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
     for (idx, item) in objects_1.iter().enumerate() {
         let dig = item["digest"].as_str().unwrap();
         let cbytes = store_a1
-            .get_bytes(
-                &format!("objects/sha256/{}/{dig}.age", &dig[..2]),
-                0,
-                None,
-            )
+            .get_bytes(&format!("objects/sha256/{}/{dig}.age", &dig[..2]), 0, None)
             .await
             .unwrap()
             .unwrap();
@@ -873,7 +900,10 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
             ))
             .header(OPERATOR_TOKEN_HEADER, OP_TOKEN_A)
             .header(header::CONTENT_TYPE, "application/json")
-            .body(serde_json::to_vec(&json!({"grantId": grant_id, "remoteTargetId": "s3-b"})).unwrap())
+            .body(
+                serde_json::to_vec(&json!({"grantId": grant_id, "remoteTargetId": "s3-b"}))
+                    .unwrap()
+            )
             .send()
             .await
             .unwrap()
@@ -924,11 +954,9 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
     assert_eq!(commit_1, commit_2);
 
     // Verify MinIO D bytes, SHA-256, and zero duplicate component keys directly.
-    let store_b1 = TargetS3Store::open_from_record_with_credentials(
-        &target_b1,
-        Some(creds_b.to_resolved()),
-    )
-    .unwrap();
+    let store_b1 =
+        TargetS3Store::open_from_record_with_credentials(&target_b1, Some(creds_b.to_resolved()))
+            .unwrap();
     verify_remote_minio_objects(&store_b1, &store_a1, &receipt_1, 2).await;
 
     // 4. SIGKILL sender Fleet A, respawn, verify replica attestation + DR drill + cryptographic signatures.
@@ -1033,10 +1061,22 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
         .accept_online_signer("fleet-a", &bundle_a2["certificate"], "rotation-op", rot_ts)
         .unwrap();
     reg_a
-        .revoke_online_signer("fleet-b", key_b1, "rotation-op", "scheduled-rotation", rot_ts)
+        .revoke_online_signer(
+            "fleet-b",
+            key_b1,
+            "rotation-op",
+            "scheduled-rotation",
+            rot_ts,
+        )
         .unwrap();
     reg_b
-        .revoke_online_signer("fleet-a", key_a1, "rotation-op", "scheduled-rotation", rot_ts)
+        .revoke_online_signer(
+            "fleet-a",
+            key_a1,
+            "rotation-op",
+            "scheduled-rotation",
+            rot_ts,
+        )
         .unwrap();
     assert_eq!(
         reg_a
@@ -1076,8 +1116,8 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
     )
     .await;
 
-    guard_a = spawn_sender_node(&cfg_a, tmp_a.path(), port_a, &creds_a);
-    guard_b = spawn_receiver_node(
+    let _guard_a2 = spawn_sender_node(&cfg_a, tmp_a.path(), port_a, &creds_a);
+    let _guard_b2 = spawn_receiver_node(
         &cfg_b,
         tmp_b.path(),
         port_b,
@@ -1171,7 +1211,10 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
             .unwrap(),
     )
     .await;
-    let tr2_id = prop2["transfer"]["transferId"].as_str().unwrap().to_string();
+    let tr2_id = prop2["transfer"]["transferId"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let grant2 = json_body(
         client
             .post(format!("{base_b}/federation/v1/peer/ingress-grants"))
@@ -1196,7 +1239,9 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
     let gid2 = grant2["grantId"].as_str().unwrap().to_string();
     assert_eq!(
         client
-            .post(format!("{base_a}/federation/v1/operator/ingress-grants/verify"))
+            .post(format!(
+                "{base_a}/federation/v1/operator/ingress-grants/verify"
+            ))
             .header(OPERATOR_TOKEN_HEADER, OP_TOKEN_A)
             .header(header::CONTENT_TYPE, "application/json")
             .body(serde_json::to_vec(&json!({"grant": grant2})).unwrap())
@@ -1213,8 +1258,7 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
             ))
             .header(header::CONTENT_TYPE, "application/json")
             .body(
-                serde_json::to_vec(&json!({"grantId": gid2, "sourceReceipt": receipt_2}))
-                    .unwrap(),
+                serde_json::to_vec(&json!({"grantId": gid2, "sourceReceipt": receipt_2})).unwrap(),
             )
             .send()
             .await
@@ -1225,11 +1269,7 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
     for (idx, item) in receipt_2["objects"].as_array().unwrap().iter().enumerate() {
         let dig = item["digest"].as_str().unwrap();
         let cbytes = store_a2
-            .get_bytes(
-                &format!("objects/sha256/{}/{dig}.age", &dig[..2]),
-                0,
-                None,
-            )
+            .get_bytes(&format!("objects/sha256/{}/{dig}.age", &dig[..2]), 0, None)
             .await
             .unwrap()
             .unwrap();
@@ -1285,11 +1325,9 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
     .await;
     assert_eq!(commit2_phase["converged"], true);
 
-    let store_b2 = TargetS3Store::open_from_record_with_credentials(
-        &target_b2,
-        Some(creds_b.to_resolved()),
-    )
-    .unwrap();
+    let store_b2 =
+        TargetS3Store::open_from_record_with_credentials(&target_b2, Some(creds_b.to_resolved()))
+            .unwrap();
     verify_remote_minio_objects(&store_b2, &store_a2, &receipt_2, 2).await;
 
     let rep_ver_2 = json_body(

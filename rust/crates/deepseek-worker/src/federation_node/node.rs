@@ -946,9 +946,7 @@ impl FederationNode {
             now_ts,
             &self.workspace_root,
         )?;
-        let seq = self
-            .state
-            .next_sequence(&format!("replica:{transfer_id}"), now_ts)?;
+        let seq = self.state.next_sequence("replica", now_ts)?;
         let attestation = issue_replica_attestation(
             &self.signer,
             &self.peer_registry,
@@ -1044,9 +1042,7 @@ impl FederationNode {
             .get_effect(&format!("replica-commit:{transfer_id}"))?
             .ok_or_else(|| FederationNodeError::new("FEDERATION_REPLICA_REMOTE_COMMIT_MISSING"))?;
         let now_ts = now_utc_ts();
-        let seq = self
-            .state
-            .next_sequence(&format!("dr:{transfer_id}"), now_ts)?;
+        let seq = self.state.next_sequence("dr", now_ts)?;
         let (attestation, prod_result) = run_federated_dr_drill(
             &self.signer,
             &self.receiver,

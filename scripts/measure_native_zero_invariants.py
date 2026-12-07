@@ -695,7 +695,7 @@ def _http_full_stack(
         req_headers.setdefault("Content-Type", "application/json")
     request = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:
             return response.status, response.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace") if exc.fp else ""
@@ -857,6 +857,7 @@ def measure_full_stack(
     }
     samples = 0
     control_status_payload: dict[str, Any] = {}
+    probe_diagnostics: dict[str, str] = {}
 
     with (
         _mock_upstream_llm_server() as (mock_llm_url, mock_llm_stats),
@@ -1201,6 +1202,11 @@ def measure_full_stack(
                         and (json.loads(a2a_rpc_body).get("error") or {}).get("code") == -32602
                     ):
                         succeeded["a2a_protocol"] += 1
+                    else:
+                        probe_diagnostics.setdefault(
+                            "a2a_protocol",
+                            f"card={a2a_card_status}:{a2a_card_body[:160]} rpc={a2a_rpc_status}:{a2a_rpc_body[:160]}",
+                        )
 
                     models_status, models_body = _http_full_stack(
                         f"{base_url}/v1/models",
@@ -1253,7 +1259,7 @@ def measure_full_stack(
                         if not error_events and content_events and done_events:
                             done_ev = done_events[-1]
                             diag = done_ev.get("diagnostics") or {}
-                            tools_used = diag.get("toolsUsed") or []
+                            tool_names = diag.get("toolNames") or []
                             trace_id = str(diag.get("traceId") or "")
                             trace_ok = False
                             if trace_id:
@@ -1273,11 +1279,26 @@ def measure_full_stack(
                                 )
                             if (
                                 "42" in str(done_ev.get("content") or "")
-                                and int(diag.get("toolCalls", 0)) >= 1
-                                and "python_eval" in tools_used
+                                and int(diag.get("toolCallCount", 0)) >= 1
+                                and "python_eval" in tool_names
                                 and trace_ok
                             ):
                                 succeeded["streaming_chat_tool_loop"] += 1
+                            else:
+                                probe_diagnostics.setdefault(
+                                    "streaming_chat_tool_loop",
+                                    f"content={str(done_ev.get('content') or '')[:80]!r} diag={json.dumps(diag)[:220]} trace_ok={trace_ok}",
+                                )
+                        else:
+                            probe_diagnostics.setdefault(
+                                "streaming_chat_tool_loop",
+                                f"status={stream_chat_status} errors={len(error_events)} content={len(content_events)} done={len(done_events)} raw={stream_chat_body[:200]}",
+                            )
+                    else:
+                        probe_diagnostics.setdefault(
+                            "streaming_chat_tool_loop",
+                            f"status={stream_chat_status} body={stream_chat_body[:200]}",
+                        )
 
                     proj_status, proj_body = _http_full_stack(
                         f"{base_url}/api/workspace/projects",
@@ -1626,6 +1647,16 @@ def measure_full_stack(
                                 and mgone_status == 404
                             ):
                                 succeeded["media_lifecycle"] += 1
+                            else:
+                                probe_diagnostics.setdefault(
+                                    "media_lifecycle",
+                                    f"get={mget_status} seg={mseg_status} patch={mpatch_status}:{mpatch_body[:120]} del={mdel_status}:{mdel_body[:120]} gone={mgone_status}",
+                                )
+                    else:
+                        probe_diagnostics.setdefault(
+                            "media_lifecycle",
+                            f"create={media_create_status}:{media_create_body[:200]}",
+                        )
 
                     # Retained File upload/reader/source roundtrip + invalid-id refusal.
                     boundary = f"zero-file-boundary-{index}"
@@ -1708,9 +1739,24 @@ def measure_full_stack(
                             b_diag = b_done.get("diagnostics") or {}
                             if (
                                 "Browser SSRF refused" in str(b_done.get("content") or "")
-                                and "browser_open_url" in (b_diag.get("toolsUsed") or [])
+                                and "browser_open_url" in (b_diag.get("toolNames") or [])
                             ):
                                 succeeded["browser_safety_refusal"] += 1
+                            else:
+                                probe_diagnostics.setdefault(
+                                    "browser_safety_refusal",
+                                    f"content={str(b_done.get('content') or '')[:80]!r} diag={json.dumps(b_diag)[:220]}",
+                                )
+                        else:
+                            probe_diagnostics.setdefault(
+                                "browser_safety_refusal",
+                                f"status={bchat_status} errors={len(b_errors)} done={len(b_dones)} raw={bchat_body[:200]}",
+                            )
+                    else:
+                        probe_diagnostics.setdefault(
+                            "browser_safety_refusal",
+                            f"status={bchat_status} body={bchat_body[:200]}",
+                        )
 
                     sub_ok = True
                     for sub_path in (
@@ -1803,7 +1849,9 @@ def measure_full_stack(
                     or succeeded["ssrf_policy_refusal"] == 0
                     or succeeded["observability_and_subsystem_reads"] == 0
                 ):
-                    raise MeasurementError(f"full-stack workload missing expected hits: {succeeded}")
+                    raise MeasurementError(
+                        f"full-stack workload missing expected hits: {succeeded}; diagnostics={probe_diagnostics}"
+                    )
                 if succeeded["refused_mutation"] == 0:
                     raise MeasurementError("no unauthenticated request was refused in full-stack workload")
             finally:
