@@ -56,12 +56,18 @@ SCHEMA = "native-rust-store-cutover-v1"
 SUPPORTED_DOMAINS = (
     "authority_retention_store",
     "backup_catalog_store",
+    "backup_component_cache_store",
     "backup_dr_ledger_store",
     "backup_drain_store",
+    "backup_index_store",
     "backup_replication_store",
     "backup_retention_store",
     "backup_retirement_store",
+    "backup_run_plan_store",
+    "backup_spool_store",
     "backup_write_continuity_store",
+    "resilience_capacity_store",
+    "resilience_scheduler_store",
     "restore_staging_store",
     "memory_store",
     "reminders_store",
@@ -73,17 +79,24 @@ SUPPORTED_DOMAINS = (
     "resilience_risk_store",
     "resilience_slo_store",
     "resilience_journal_store",
+    "resilience_wave_store",
     "generated_files_store",
 )
 S0_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("authority_retention_store", ".backup-authority-retention"),
     ("backup_catalog_store", ".backups"),
+    ("backup_component_cache_store", ".backup-component-cache"),
     ("backup_dr_ledger_store", ".backup-dr"),
     ("backup_drain_store", ".backup-drains"),
+    ("backup_index_store", ".backup-index"),
     ("backup_replication_store", ".backup-rebalance"),
     ("backup_retention_store", ".backup-retention"),
     ("backup_retirement_store", ".backup-retirements"),
+    ("backup_run_plan_store", ".backup-run-plans"),
+    ("backup_spool_store", ".backup-spool"),
     ("backup_write_continuity_store", ".backup-continuity"),
+    ("resilience_capacity_store", ".resilience-capacity"),
+    ("resilience_scheduler_store", ".resilience-scheduler"),
     ("restore_staging_store", ".restore-staging"),
 )
 CORE_STORE_DIRS: tuple[tuple[str, str], ...] = (
@@ -97,8 +110,10 @@ CORE_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("resilience_risk_store", ".resilience-risk"),
     ("resilience_slo_store", ".resilience-slo"),
     ("resilience_journal_store", ".resilience-journal"),
+    ("resilience_wave_store", ".resilience-waves"),
     ("generated_files_store", ".generated"),
 )
+TEST_AGE_RECIPIENT = "age1fu59d59ghmr8x2t5dyzjs9xdcjgnakujp7mjy7cz2v7fq6vjqypskh4e62"
 KEEP_MUTATION_CLASSES = [
     "authority-bootstrap",
     "formal-truth-failure",
@@ -538,7 +553,7 @@ def _seed_semantic_cache_sqlite(db_path: Path, semantic_cache_mod: Any | None) -
 
 
 def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
-    """Seed thirteen representative workspace stores using real Python writers in an isolated root.
+    """Seed representative Rust-owned workspace stores using real Python writers in an isolated root.
 
     After seeding, switches `DEEPSEEK_RUNTIME_MODE=python_disabled` in-process and verifies
     every Python writer raises `PythonWriterMechanicallyDeniedError` fail-closed.
@@ -576,6 +591,14 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     backups_mod: Any = None
     replication_mod: Any = None
     retention_mod: Any = None
+    run_plan_mod: Any = None
+    spool_mod: Any = None
+    incremental_mod: Any = None
+    comp_cache_mod: Any = None
+    res_sched_mod: Any = None
+    res_cap_mod: Any = None
+    res_forecast_mod: Any = None
+    res_wave_mod: Any = None
     orig_proj_dir: Path | None = None
     orig_auto_dir: Path | None = None
     orig_skills_dir: Path | None = None
@@ -594,6 +617,19 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     orig_rebalance_dir: Path | None = None
     orig_replication_dir: Path | None = None
     orig_retention_dir: Path | None = None
+    orig_run_plan_dir: Path | None = None
+    orig_spool_dir: Path | None = None
+    orig_index_dir: Path | None = None
+    orig_index_db: Path | None = None
+    orig_comp_cache_dir: Path | None = None
+    orig_res_sched_dir: Path | None = None
+    orig_res_sched_db: Path | None = None
+    orig_res_cap_dir: Path | None = None
+    orig_res_cap_db: Path | None = None
+    orig_res_forecast_dir: Path | None = None
+    orig_res_forecast_db: Path | None = None
+    orig_res_wave_dir: Path | None = None
+    orig_res_wave_db: Path | None = None
     try:
         projects_mod = importlib.import_module("deepseek_infra.infra.data.projects")
         automation_mod = importlib.import_module("deepseek_infra.infra.automation.registry")
@@ -651,6 +687,51 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         orig_retention_dir = getattr(retention_mod, "BACKUP_RETENTION_DIR")
     except ModuleNotFoundError:
         retention_mod = None
+    try:
+        run_plan_mod = importlib.import_module("deepseek_infra.infra.workspace.backup_run_plan")
+        orig_run_plan_dir = getattr(run_plan_mod, "RUN_PLAN_DIR")
+    except ModuleNotFoundError:
+        run_plan_mod = None
+    try:
+        spool_mod = importlib.import_module("deepseek_infra.infra.workspace.backup_spool")
+        orig_spool_dir = getattr(spool_mod, "SPOOL_DIR")
+    except ModuleNotFoundError:
+        spool_mod = None
+    try:
+        incremental_mod = importlib.import_module("deepseek_infra.infra.workspace.backup_incremental")
+        orig_index_dir = getattr(incremental_mod, "INDEX_DIR")
+        orig_index_db = getattr(incremental_mod, "INDEX_DB")
+    except ModuleNotFoundError:
+        incremental_mod = None
+    try:
+        comp_cache_mod = importlib.import_module("deepseek_infra.infra.workspace.backup_component_cache")
+        orig_comp_cache_dir = getattr(comp_cache_mod, "CACHE_DIR")
+    except ModuleNotFoundError:
+        comp_cache_mod = None
+    try:
+        res_sched_mod = importlib.import_module("deepseek_infra.infra.workspace.resilience_scheduler_service")
+        orig_res_sched_dir = getattr(res_sched_mod, "SCHEDULER_SERVICE_DIR")
+        orig_res_sched_db = getattr(res_sched_mod, "SCHEDULER_SERVICE_DB")
+    except ModuleNotFoundError:
+        res_sched_mod = None
+    try:
+        res_cap_mod = importlib.import_module("deepseek_infra.infra.workspace.resilience_capacity_history")
+        orig_res_cap_dir = getattr(res_cap_mod, "CAPACITY_HISTORY_DIR")
+        orig_res_cap_db = getattr(res_cap_mod, "CAPACITY_HISTORY_DB")
+    except ModuleNotFoundError:
+        res_cap_mod = None
+    try:
+        res_forecast_mod = importlib.import_module("deepseek_infra.infra.workspace.resilience_forecast_registry")
+        orig_res_forecast_dir = getattr(res_forecast_mod, "CAPACITY_HISTORY_DIR")
+        orig_res_forecast_db = getattr(res_forecast_mod, "CAPACITY_HISTORY_DB")
+    except ModuleNotFoundError:
+        res_forecast_mod = None
+    try:
+        res_wave_mod = importlib.import_module("deepseek_infra.infra.workspace.resilience_wave_executor")
+        orig_res_wave_dir = getattr(res_wave_mod, "WAVE_EXECUTOR_DIR")
+        orig_res_wave_db = getattr(res_wave_mod, "WAVE_EXECUTOR_DB")
+    except ModuleNotFoundError:
+        res_wave_mod = None
 
     try:
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_authoritative"
@@ -703,6 +784,38 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         retention_dir = legacy_root / ".backup-retention"
         if retention_mod is not None:
             setattr(retention_mod, "BACKUP_RETENTION_DIR", retention_dir)
+        run_plan_dir = legacy_root / ".backup-run-plans"
+        if run_plan_mod is not None:
+            setattr(run_plan_mod, "RUN_PLAN_DIR", run_plan_dir)
+        spool_dir = legacy_root / ".backup-spool"
+        if spool_mod is not None:
+            setattr(spool_mod, "SPOOL_DIR", spool_dir)
+        index_dir = legacy_root / ".backup-index"
+        index_db = index_dir / "index.sqlite3"
+        if incremental_mod is not None:
+            setattr(incremental_mod, "INDEX_DIR", index_dir)
+            setattr(incremental_mod, "INDEX_DB", index_db)
+        comp_cache_dir = legacy_root / ".backup-component-cache"
+        if comp_cache_mod is not None:
+            setattr(comp_cache_mod, "CACHE_DIR", comp_cache_dir)
+        res_sched_dir = legacy_root / ".resilience-scheduler"
+        res_sched_db = res_sched_dir / "service.sqlite3"
+        if res_sched_mod is not None:
+            setattr(res_sched_mod, "SCHEDULER_SERVICE_DIR", res_sched_dir)
+            setattr(res_sched_mod, "SCHEDULER_SERVICE_DB", res_sched_db)
+        res_cap_dir = legacy_root / ".resilience-capacity"
+        res_cap_db = res_cap_dir / "capacity.sqlite3"
+        if res_cap_mod is not None:
+            setattr(res_cap_mod, "CAPACITY_HISTORY_DIR", res_cap_dir)
+            setattr(res_cap_mod, "CAPACITY_HISTORY_DB", res_cap_db)
+        if res_forecast_mod is not None:
+            setattr(res_forecast_mod, "CAPACITY_HISTORY_DIR", res_cap_dir)
+            setattr(res_forecast_mod, "CAPACITY_HISTORY_DB", res_cap_db)
+        res_wave_dir = legacy_root / ".resilience-waves"
+        res_wave_db = res_wave_dir / "waves.sqlite3"
+        if res_wave_mod is not None:
+            setattr(res_wave_mod, "WAVE_EXECUTOR_DIR", res_wave_dir)
+            setattr(res_wave_mod, "WAVE_EXECUTOR_DB", res_wave_db)
         local_rag.LOCAL_RAG_DIR = legacy_root / ".local-rag"
         local_rag.LOCAL_RAG_DB = local_rag.LOCAL_RAG_DIR / "rag.sqlite3"
         local_rag.MEMORY_FILE = memory.MEMORY_FILE
@@ -1134,6 +1247,266 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             encoding="utf-8",
         )
 
+        legacy_slot_digest = hashlib.sha256(b"legacy-slot-1").hexdigest()
+        if run_plan_mod is not None:
+            run_plan_mod.freeze_run_plan(
+                policy={"policyId": "pol-run-1"},
+                schedule_slot="legacy-slot-1",
+                slot_digest=legacy_slot_digest,
+                contributor_plan=[],
+                target_id="tg-run-1",
+            )
+        else:
+            assert_python_writer_allowed("backup_run_plan_store")
+            rp_pol_dir = run_plan_dir / "pol-run-1"
+            rp_pol_dir.mkdir(parents=True, exist_ok=True)
+            (rp_pol_dir / f"{legacy_slot_digest}.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 3,
+                        "policyId": "pol-run-1",
+                        "scheduleSlot": "legacy-slot-1",
+                        "slotDigest": legacy_slot_digest,
+                        "targetId": "tg-run-1",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+        if spool_mod is not None:
+            spool_mod.write_multipart_state("pol-run-1", legacy_slot_digest, {"uploadId": "legacy-up-1"})
+        else:
+            assert_python_writer_allowed("backup_spool_store")
+            sp_slot_dir = spool_dir / "pol-run-1" / legacy_slot_digest
+            sp_slot_dir.mkdir(parents=True, exist_ok=True)
+            (sp_slot_dir / "multipart.json").write_text(
+                json.dumps({"uploadId": "legacy-up-1"}, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+        assert_python_writer_allowed("backup_index_store")
+        index_dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(index_db))
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS committed_snapshots (
+                    target_id TEXT NOT NULL,
+                    policy_id TEXT NOT NULL,
+                    backup_id TEXT NOT NULL,
+                    root_digest TEXT NOT NULL,
+                    snapshot_kind TEXT NOT NULL DEFAULT 'full',
+                    committed_at TEXT NOT NULL,
+                    PRIMARY KEY (target_id, policy_id, backup_id)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO committed_snapshots(
+                    target_id, policy_id, backup_id, root_digest, snapshot_kind, committed_at
+                ) VALUES ('tg-run-1', 'pol-run-1', 'bk-index-legacy', 'digest-legacy-1', 'full', '2026-11-09T00:00:00Z')
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        _checkpoint_sqlite(index_db)
+
+        cache_blob = b"legacy-cached-component-ciphertext\n"
+        cache_digest = hashlib.sha256(cache_blob).hexdigest()
+        cache_obj_path = comp_cache_dir / "sha256" / cache_digest[:2] / f"{cache_digest}.age"
+        cache_obj_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_obj_path.write_bytes(cache_blob)
+        if comp_cache_mod is not None:
+            comp_cache_mod.pin("restore_legacy01", [cache_digest])
+        else:
+            assert_python_writer_allowed("backup_component_cache_store")
+            pins_dir = comp_cache_dir / "pins"
+            pins_dir.mkdir(parents=True, exist_ok=True)
+            owner_hash = hashlib.sha256(b"restore_legacy01").hexdigest()
+            (pins_dir / f"{owner_hash}.json").write_text(
+                json.dumps({"digests": [cache_digest], "schemaVersion": 1}, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+
+        legacy_wave_schedule: dict[str, Any] = {
+            "scheduleId": "sched-legacy-1",
+            "riskDigest": "risk-digest-legacy-1",
+            "executionWaves": [],
+        }
+        if res_sched_mod is not None:
+            res_sched_mod.record_schedule_snapshot(legacy_wave_schedule)
+        else:
+            assert_python_writer_allowed("resilience_scheduler_store")
+            res_sched_dir.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(res_sched_db))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS resilience_scheduler_runs (
+                        schedule_id TEXT PRIMARY KEY,
+                        schedule_json TEXT NOT NULL,
+                        scheduled_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO resilience_scheduler_runs(schedule_id, schedule_json, scheduled_at)
+                    VALUES (?, ?, '2026-11-09T00:00:00Z')
+                    """,
+                    ("sched-legacy-1", json.dumps(legacy_wave_schedule, ensure_ascii=False)),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        _checkpoint_sqlite(res_sched_db)
+
+        if res_wave_mod is not None:
+            res_wave_mod.persist_planned_schedule(legacy_wave_schedule)
+        else:
+            assert_python_writer_allowed("resilience_wave_store")
+            res_wave_dir.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(res_wave_db))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS resilience_wave_schedules (
+                        schedule_id TEXT PRIMARY KEY,
+                        schedule_digest TEXT,
+                        status TEXT NOT NULL,
+                        risk_digest TEXT NOT NULL,
+                        authority_head_digest TEXT,
+                        schedule_json TEXT NOT NULL,
+                        stale_reason TEXT,
+                        execution_epoch INTEGER NOT NULL DEFAULT 0,
+                        owner_instance_id TEXT,
+                        lease_until TEXT,
+                        runner_token TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO resilience_wave_schedules(
+                        schedule_id, schedule_digest, status, risk_digest, authority_head_digest,
+                        schedule_json, stale_reason, execution_epoch, created_at, updated_at
+                    ) VALUES (
+                        'sched-legacy-1', 'sched-digest-legacy-1', 'PLANNED', 'risk-digest-legacy-1',
+                        NULL, ?, NULL, 0, '2026-11-09T00:00:00Z', '2026-11-09T00:00:00Z'
+                    )
+                    """,
+                    (json.dumps(legacy_wave_schedule, ensure_ascii=False),),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        _checkpoint_sqlite(res_wave_db)
+
+        if res_cap_mod is not None:
+            res_cap_mod.record_capacity_observation(
+                "managed-local",
+                used_bytes=1048576,
+                free_bytes=9437184,
+                total_bytes=10485760,
+                target_incarnation="inc-legacy-1",
+                capacity_revision="rev-legacy-1",
+            )
+        else:
+            assert_python_writer_allowed("resilience_capacity_store")
+            res_cap_dir.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(res_cap_db))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS resilience_capacity_observations (
+                        observation_key TEXT PRIMARY KEY,
+                        target_id TEXT NOT NULL,
+                        observed_at TEXT NOT NULL,
+                        used_bytes INTEGER NOT NULL,
+                        free_bytes INTEGER NOT NULL,
+                        total_bytes INTEGER NOT NULL,
+                        backup_bytes_written INTEGER NOT NULL DEFAULT 0,
+                        replication_bytes_in INTEGER NOT NULL DEFAULT 0,
+                        replication_bytes_out INTEGER NOT NULL DEFAULT 0,
+                        rebalance_bytes_in INTEGER NOT NULL DEFAULT 0,
+                        rebalance_bytes_out INTEGER NOT NULL DEFAULT 0,
+                        active_policies INTEGER NOT NULL DEFAULT 0,
+                        source TEXT NOT NULL DEFAULT 'manual',
+                        probe_source TEXT NOT NULL DEFAULT 'caller',
+                        target_incarnation TEXT NOT NULL DEFAULT '',
+                        capacity_revision TEXT NOT NULL DEFAULT '',
+                        provenance_json TEXT NOT NULL DEFAULT '{}',
+                        observation_digest TEXT NOT NULL DEFAULT ''
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO resilience_capacity_observations(
+                        observation_key, target_id, observed_at, used_bytes, free_bytes, total_bytes,
+                        target_incarnation, capacity_revision
+                    ) VALUES (
+                        'obs-legacy-1', 'managed-local', '2026-11-09T00:00:00Z',
+                        1048576, 9437184, 10485760, 'inc-legacy-1', 'rev-legacy-1'
+                    )
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        assert_python_writer_allowed("resilience_capacity_store")
+        conn = sqlite3.connect(str(res_cap_db))
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS resilience_forecast_records (
+                    forecast_id TEXT PRIMARY KEY,
+                    target_id TEXT NOT NULL,
+                    target_incarnation TEXT NOT NULL,
+                    capacity_revision TEXT NOT NULL,
+                    horizon_days INTEGER NOT NULL,
+                    forecasted_at TEXT NOT NULL,
+                    evaluation_due_at TEXT NOT NULL,
+                    p50_free_bytes INTEGER NOT NULL,
+                    p90_free_bytes INTEGER NOT NULL,
+                    forecast_digest TEXT NOT NULL,
+                    observation_set_digest TEXT NOT NULL,
+                    forecast_json TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK(status IN ('ACTIVE', 'DUE', 'BACKTESTED')),
+                    actual_observation_key TEXT,
+                    backtest_key TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO resilience_forecast_records(
+                    forecast_id, target_id, target_incarnation, capacity_revision,
+                    horizon_days, forecasted_at, evaluation_due_at, p50_free_bytes, p90_free_bytes,
+                    forecast_digest, observation_set_digest, forecast_json, status,
+                    actual_observation_key, backtest_key, created_at, updated_at
+                ) VALUES (
+                    'fc-legacy-1', 'managed-local', 'inc-legacy-1', 'rev-legacy-1',
+                    90, '2026-11-09T00:00:00Z', '2027-02-07T00:00:00Z', 8388608, 7340032,
+                    'fc-digest-1', 'obs-digest-1', '{"horizonDays":90}', 'ACTIVE',
+                    NULL, NULL, '2026-11-09T00:00:00Z', '2026-11-09T00:00:00Z'
+                )
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        _checkpoint_sqlite(res_cap_db)
+
         # Flip runtime mode to python_disabled and prove every Python writer fails closed.
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_disabled"
         _assert_python_denied(
@@ -1302,6 +1675,83 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             "generated_files_store",
             lambda: assert_python_writer_allowed("generated_files_store"),
         )
+        if run_plan_mod is not None:
+            _assert_python_denied(
+                "backup_run_plan_store",
+                lambda: run_plan_mod.freeze_run_plan(
+                    policy={"policyId": "pol-blocked"},
+                    schedule_slot="blocked-slot",
+                    slot_digest="blocked-digest",
+                    contributor_plan=[],
+                    target_id="tg-run-1",
+                ),
+            )
+        else:
+            _assert_python_denied(
+                "backup_run_plan_store",
+                lambda: assert_python_writer_allowed("backup_run_plan_store"),
+            )
+        if spool_mod is not None:
+            _assert_python_denied(
+                "backup_spool_store",
+                lambda: spool_mod.write_multipart_state("pol-blocked", "blocked-digest", {"uploadId": "x"}),
+            )
+        else:
+            _assert_python_denied(
+                "backup_spool_store",
+                lambda: assert_python_writer_allowed("backup_spool_store"),
+            )
+        _assert_python_denied(
+            "backup_index_store",
+            lambda: assert_python_writer_allowed("backup_index_store"),
+        )
+        if comp_cache_mod is not None:
+            _assert_python_denied(
+                "backup_component_cache_store",
+                lambda: comp_cache_mod.pin("restore_blocked", [cache_digest]),
+            )
+        else:
+            _assert_python_denied(
+                "backup_component_cache_store",
+                lambda: assert_python_writer_allowed("backup_component_cache_store"),
+            )
+        if res_sched_mod is not None:
+            _assert_python_denied(
+                "resilience_scheduler_store",
+                lambda: res_sched_mod.record_schedule_snapshot({"scheduleId": "sched-blocked", "executionWaves": []}),
+            )
+        else:
+            _assert_python_denied(
+                "resilience_scheduler_store",
+                lambda: assert_python_writer_allowed("resilience_scheduler_store"),
+            )
+        if res_wave_mod is not None:
+            _assert_python_denied(
+                "resilience_wave_store",
+                lambda: res_wave_mod.persist_planned_schedule(
+                    {"scheduleId": "sched-blocked", "riskDigest": "risk-blocked", "executionWaves": []}
+                ),
+            )
+        else:
+            _assert_python_denied(
+                "resilience_wave_store",
+                lambda: assert_python_writer_allowed("resilience_wave_store"),
+            )
+        if res_cap_mod is not None:
+            _assert_python_denied(
+                "resilience_capacity_store",
+                lambda: res_cap_mod.record_capacity_observation(
+                    "managed-local",
+                    used_bytes=1,
+                    free_bytes=1,
+                    total_bytes=2,
+                ),
+            )
+        else:
+            _assert_python_denied(
+                "resilience_capacity_store",
+                lambda: assert_python_writer_allowed("resilience_capacity_store"),
+            )
 
         return {
             "policy": seeded_policy,
@@ -1321,6 +1771,13 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             "rebalanceBackupId": "bk-rep-1",
             "retentionPolicyId": "pol-ret-1",
             "retentionRuleId": "ret-legacy-1",
+            "runPolicyId": "pol-run-1",
+            "runTargetId": "tg-run-1",
+            "legacySlotDigest": legacy_slot_digest,
+            "legacyIndexBackupId": "bk-index-legacy",
+            "componentCacheDigest": cache_digest,
+            "waveScheduleId": "sched-legacy-1",
+            "capacityForecastId": "fc-legacy-1",
             "memoryId": "mem-legacy-1",
             "ragMemoryItemId": "memory:mem-legacy-1",
             "reminderId": str(seeded_reminder["id"]),
@@ -1374,6 +1831,27 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 setattr(replication_mod, "REPLICATION_DIR", orig_replication_dir)
         if retention_mod is not None and orig_retention_dir is not None:
             setattr(retention_mod, "BACKUP_RETENTION_DIR", orig_retention_dir)
+        if run_plan_mod is not None and orig_run_plan_dir is not None:
+            setattr(run_plan_mod, "RUN_PLAN_DIR", orig_run_plan_dir)
+        if spool_mod is not None and orig_spool_dir is not None:
+            setattr(spool_mod, "SPOOL_DIR", orig_spool_dir)
+        if incremental_mod is not None and orig_index_dir is not None and orig_index_db is not None:
+            setattr(incremental_mod, "INDEX_DIR", orig_index_dir)
+            setattr(incremental_mod, "INDEX_DB", orig_index_db)
+        if comp_cache_mod is not None and orig_comp_cache_dir is not None:
+            setattr(comp_cache_mod, "CACHE_DIR", orig_comp_cache_dir)
+        if res_sched_mod is not None and orig_res_sched_dir is not None and orig_res_sched_db is not None:
+            setattr(res_sched_mod, "SCHEDULER_SERVICE_DIR", orig_res_sched_dir)
+            setattr(res_sched_mod, "SCHEDULER_SERVICE_DB", orig_res_sched_db)
+        if res_cap_mod is not None and orig_res_cap_dir is not None and orig_res_cap_db is not None:
+            setattr(res_cap_mod, "CAPACITY_HISTORY_DIR", orig_res_cap_dir)
+            setattr(res_cap_mod, "CAPACITY_HISTORY_DB", orig_res_cap_db)
+        if res_forecast_mod is not None and orig_res_forecast_dir is not None and orig_res_forecast_db is not None:
+            setattr(res_forecast_mod, "CAPACITY_HISTORY_DIR", orig_res_forecast_dir)
+            setattr(res_forecast_mod, "CAPACITY_HISTORY_DB", orig_res_forecast_db)
+        if res_wave_mod is not None and orig_res_wave_dir is not None and orig_res_wave_db is not None:
+            setattr(res_wave_mod, "WAVE_EXECUTOR_DIR", orig_res_wave_dir)
+            setattr(res_wave_mod, "WAVE_EXECUTOR_DB", orig_res_wave_db)
         local_rag.LOCAL_RAG_DIR = orig_rag_dir
         local_rag.LOCAL_RAG_DB = orig_rag_db
         local_rag.MEMORY_FILE = orig_rag_mem
@@ -1534,6 +2012,27 @@ def verify_rust_store_cutover(
                     "timezone": "UTC",
                 },
             ),
+            (
+                seeded["runPolicyId"],
+                {
+                    "policyId": seeded["runPolicyId"],
+                    "name": "Policy Run Cutover Policy",
+                    "primaryTargetId": seeded["runTargetId"],
+                    "targetId": seeded["runTargetId"],
+                    "retentionPolicyId": seeded["retentionRuleId"],
+                    "timezone": "UTC",
+                    "frontendMirror": {"mode": "excluded"},
+                    "scope": {
+                        "mode": "full",
+                        "coveragePolicy": "best-effort",
+                        "includeExternalState": False,
+                    },
+                    "protection": {
+                        "mode": "age-recipient",
+                        "recipients": [TEST_AGE_RECIPIENT],
+                    },
+                },
+            ),
         ):
             (policies_dir / f"{pid}.json").write_text(
                 json.dumps(pol_doc, ensure_ascii=False, indent=2) + "\n",
@@ -1541,7 +2040,7 @@ def verify_rust_store_cutover(
             )
         targets_dir = runtime_root / ".backup-targets"
         targets_dir.mkdir(parents=True, exist_ok=True)
-        for tid in (seeded["drainTargetLegacy"], seeded["drainTargetRust"]):
+        for tid in (seeded["drainTargetLegacy"], seeded["drainTargetRust"], seeded["runTargetId"]):
             target_root_dir = runtime_root / f"target-store-{tid}"
             target_root_dir.mkdir(parents=True, exist_ok=True)
             (targets_dir / f"{tid}.json").write_text(
@@ -1671,6 +2170,34 @@ def verify_rust_store_cutover(
             )
             if dr_body.get("source") != "dr-evidence-ledger" or not dr_scope_match:
                 raise CutoverVerificationError(f"legacy dr ledger read mismatch: {dr_body!r}")
+            cache_health = dr_body.get("cache", {})
+            if (
+                cache_health.get("status") != "ok"
+                or int(cache_health.get("entries", 0)) < 1
+                or int(cache_health.get("pinnedEntries", 0)) < 1
+            ):
+                raise CutoverVerificationError(f"legacy component cache read mismatch: {dr_body!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/waves",
+                headers=auth_headers,
+            )
+            waves_read = _expect_status(s, 200, raw, context="python_authoritative resilience waves read")
+            if waves_read.get("schedule", {}).get("scheduleId") != seeded["waveScheduleId"]:
+                raise CutoverVerificationError(f"legacy resilience waves mismatch: {waves_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/capacity-forecast",
+                headers=auth_headers,
+            )
+            cap_read = _expect_status(s, 200, raw, context="python_authoritative resilience capacity forecast read")
+            cap_targets = {
+                item.get("targetId")
+                for item in cap_read.get("targets", [])
+                if isinstance(item, dict)
+            }
+            if "managed-local" not in cap_targets:
+                raise CutoverVerificationError(f"legacy resilience capacity forecast mismatch: {cap_read!r}")
 
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/skills",
@@ -2000,8 +2527,35 @@ def verify_rust_store_cutover(
                 expected_code="NATIVE_BACKUP_RETENTION_WRITE_NOT_OWNED",
                 context="python_authoritative backup_retention_store write refusal",
             )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path=f"/api/workspace/backup-policies/{seeded['runPolicyId']}/run",
+                payload={},
+                expected_code="NATIVE_BACKUP_CATALOG_WRITE_NOT_OWNED",
+                context="python_authoritative backup policy run write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/restores/from-target",
+                payload={"targetId": seeded["runTargetId"], "backupId": "bk-legacy-1"},
+                expected_code="NATIVE_RESTORE_STAGING_STORE_WRITE_NOT_OWNED",
+                context="python_authoritative remote restore from-target write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/resilience/waves/admit",
+                payload={"scheduleId": seeded["waveScheduleId"]},
+                expected_code="NATIVE_RESILIENCE_STORE_WRITE_NOT_OWNED",
+                context="python_authoritative resilience wave admit write refusal",
+            )
 
-        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 20 stores.
+        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 27 stores.
         with open_gateway("gateway-python-disabled-write", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -2302,7 +2856,76 @@ def verify_rust_store_cutover(
             if not rust_retention_run_id or ret_applied.get("applied", {}).get("trashed") != []:
                 raise CutoverVerificationError(f"retention apply mismatch: {ret_applied!r}")
 
-        # Phase 5: Restart deepseek-gateway and verify all 20 Rust store mutations persisted + delete paths.
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-policies/{seeded['runPolicyId']}/run",
+                method="POST",
+                headers=auth_headers,
+                payload={},
+                timeout=30.0,
+            )
+            run_res = _expect_status(s, 200, raw, context="python_disabled backup policy run")
+            rust_run_id = str(run_res.get("runId") or "")
+            rust_run_backup_id = str(run_res.get("backupId") or "")
+            if (
+                not rust_run_id
+                or run_res.get("phase") != "complete"
+                or not rust_run_backup_id.startswith("bk_pol_")
+                or run_res.get("storageProtocol") != "object-set-v1"
+                or int(run_res.get("size", 0)) <= 0
+            ):
+                raise CutoverVerificationError(f"backup policy run mismatch: {run_res!r}")
+
+            run_plan_files = list((runtime_root / ".backup-run-plans" / seeded["runPolicyId"]).glob("*.json"))
+            if len(run_plan_files) < 2:
+                raise CutoverVerificationError(
+                    f"expected seeded + rust run plans in .backup-run-plans/{seeded['runPolicyId']}, got {run_plan_files!r}"
+                )
+
+            idx_conn = sqlite3.connect(str(runtime_root / ".backup-index" / "index.sqlite3"))
+            try:
+                indexed_backups = {
+                    str(row[0])
+                    for row in idx_conn.execute("SELECT backup_id FROM committed_snapshots").fetchall()
+                }
+            finally:
+                idx_conn.close()
+            if (
+                seeded["legacyIndexBackupId"] not in indexed_backups
+                or rust_run_backup_id not in indexed_backups
+            ):
+                raise CutoverVerificationError(
+                    f"backup index missing legacy or rust backup: {indexed_backups!r}"
+                )
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/restores/from-target",
+                method="POST",
+                headers=auth_headers,
+                payload={"targetId": seeded["runTargetId"], "backupId": rust_run_backup_id},
+            )
+            remote_restore_res = _expect_status(
+                s,
+                200,
+                raw,
+                context="python_disabled remote restore from-target",
+            )
+            rust_remote_restore_id = str(remote_restore_res.get("restoreId") or "")
+            if not rust_remote_restore_id:
+                raise CutoverVerificationError(
+                    f"remote restore from-target missing restoreId: {remote_restore_res!r}"
+                )
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/coordination-plan",
+                method="POST",
+                headers=auth_headers,
+                payload={"probe": False},
+            )
+            coord_res = _expect_status(s, 200, raw, context="python_disabled resilience coordination plan")
+            if not coord_res.get("riskDigest"):
+                raise CutoverVerificationError(f"resilience coordination plan mismatch: {coord_res!r}")
+
+        # Phase 5: Restart deepseek-gateway and verify all 27 Rust store mutations persisted + delete paths.
         with open_gateway("gateway-python-disabled-restart", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -2544,6 +3167,50 @@ def verify_rust_store_cutover(
             if not str(ret_preview_persisted.get("retentionRunId") or ""):
                 raise CutoverVerificationError(f"retention preview failed on restart: {ret_preview_persisted!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-runs?policyId={seeded['runPolicyId']}",
+                headers=auth_headers,
+            )
+            runs_persisted = _expect_status(s, 200, raw, context="restart backup runs read")
+            matching_runs = [
+                item
+                for item in runs_persisted.get("runs", [])
+                if isinstance(item, dict) and item.get("backupId") == rust_run_backup_id
+            ]
+            if not matching_runs or matching_runs[0].get("phase") != "complete":
+                raise CutoverVerificationError(f"backup run did not persist across restart: {runs_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/disaster-recovery/status",
+                headers=auth_headers,
+            )
+            dr_restart = _expect_status(s, 200, raw, context="restart dr status cache check")
+            if (
+                int(dr_restart.get("cache", {}).get("entries", 0)) < 1
+                or int(dr_restart.get("cache", {}).get("pinnedEntries", 0)) < 1
+            ):
+                raise CutoverVerificationError(f"component cache health mismatch after restart: {dr_restart!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/waves",
+                headers=auth_headers,
+            )
+            waves_restart = _expect_status(s, 200, raw, context="restart resilience waves read")
+            if waves_restart.get("schedule", {}).get("scheduleId") != seeded["waveScheduleId"]:
+                raise CutoverVerificationError(f"resilience waves mismatch after restart: {waves_restart!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/capacity-forecast",
+                headers=auth_headers,
+            )
+            cap_restart = _expect_status(s, 200, raw, context="restart resilience capacity forecast read")
+            if "managed-local" not in {
+                item.get("targetId")
+                for item in cap_restart.get("targets", [])
+                if isinstance(item, dict)
+            }:
+                raise CutoverVerificationError(f"resilience capacity forecast mismatch after restart: {cap_restart!r}")
+
         # Phase 6: Offline fenced S0 rollback + post-rollback restart verification.
         rollback_records: dict[str, Any] = {}
         for store_id, info in s0_records.items():
@@ -2639,6 +3306,33 @@ def verify_rust_store_cutover(
                 payload={"policyId": seeded["retentionPolicyId"]},
             )
             _expect_status(s, 404, raw, context="post-rollback retention policy missing check")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/disaster-recovery/status",
+                headers=auth_headers,
+            )
+            rolled_dr = _expect_status(s, 200, raw, context="post-rollback dr status cache check")
+            if (
+                int(rolled_dr.get("cache", {}).get("entries", 0)) != 0
+                or int(rolled_dr.get("cache", {}).get("pinnedEntries", 0)) != 0
+            ):
+                raise CutoverVerificationError(f"expected cleared component cache after rollback: {rolled_dr!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/waves",
+                headers=auth_headers,
+            )
+            rolled_waves = _expect_status(s, 200, raw, context="post-rollback resilience waves read")
+            if rolled_waves.get("schedule") is not None:
+                raise CutoverVerificationError(f"expected empty resilience waves after rollback: {rolled_waves!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/capacity-forecast",
+                headers=auth_headers,
+            )
+            rolled_cap = _expect_status(s, 200, raw, context="post-rollback resilience capacity forecast read")
+            if rolled_cap.get("targets") != []:
+                raise CutoverVerificationError(f"expected empty resilience capacity forecast after rollback: {rolled_cap!r}")
 
         domain_summary = {
             "authority_retention_store": {
@@ -2749,6 +3443,80 @@ def verify_rust_store_cutover(
                 },
                 "rollback": rollback_records["backup_write_continuity_store"],
             },
+            "backup_component_cache_store": {
+                "transfer": {
+                    "entries": s0_records["backup_component_cache_store"]["entries"],
+                    "exportDigest": s0_records["backup_component_cache_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_component_cache_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {"digest": seeded["componentCacheDigest"], "restoreId": rust_remote_restore_id},
+                "rollback": rollback_records["backup_component_cache_store"],
+            },
+            "backup_index_store": {
+                "transfer": {
+                    "entries": s0_records["backup_index_store"]["entries"],
+                    "exportDigest": s0_records["backup_index_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_index_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {
+                    "seededBackupId": seeded["legacyIndexBackupId"],
+                    "committedBackupId": rust_run_backup_id,
+                },
+                "rollback": rollback_records["backup_index_store"],
+            },
+            "backup_run_plan_store": {
+                "transfer": {
+                    "entries": s0_records["backup_run_plan_store"]["entries"],
+                    "exportDigest": s0_records["backup_run_plan_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_run_plan_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {
+                    "policyId": seeded["runPolicyId"],
+                    "runId": rust_run_id,
+                    "runPlanFiles": len(run_plan_files),
+                },
+                "rollback": rollback_records["backup_run_plan_store"],
+            },
+            "backup_spool_store": {
+                "transfer": {
+                    "entries": s0_records["backup_spool_store"]["entries"],
+                    "exportDigest": s0_records["backup_spool_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_spool_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {
+                    "policyId": seeded["runPolicyId"],
+                    "runId": rust_run_id,
+                    "backupId": rust_run_backup_id,
+                },
+                "rollback": rollback_records["backup_spool_store"],
+            },
+            "resilience_capacity_store": {
+                "transfer": {
+                    "entries": s0_records["resilience_capacity_store"]["entries"],
+                    "exportDigest": s0_records["resilience_capacity_store"]["exportDigest"],
+                    "entryDigest": s0_records["resilience_capacity_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {"forecastId": seeded["capacityForecastId"], "targetId": "managed-local"},
+                "rollback": rollback_records["resilience_capacity_store"],
+            },
+            "resilience_scheduler_store": {
+                "transfer": {
+                    "entries": s0_records["resilience_scheduler_store"]["entries"],
+                    "exportDigest": s0_records["resilience_scheduler_store"]["exportDigest"],
+                    "entryDigest": s0_records["resilience_scheduler_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {
+                    "scheduleId": seeded["waveScheduleId"],
+                    "coordinationRiskDigest": str(coord_res.get("riskDigest") or ""),
+                },
+                "rollback": rollback_records["resilience_scheduler_store"],
+            },
             "memory_store": {
                 "transfer": transferred["coreStores"]["memory_store"],
                 "seededId": seeded["memoryId"],
@@ -2803,6 +3571,11 @@ def verify_rust_store_cutover(
                 "seededActionId": seeded["actionId"],
                 "materializedPlanId": plan_id,
                 "planDigest": plan_digest,
+            },
+            "resilience_wave_store": {
+                "transfer": transferred["coreStores"]["resilience_wave_store"],
+                "scheduleId": seeded["waveScheduleId"],
+                "coordinationRiskDigest": str(coord_res.get("riskDigest") or ""),
             },
             "generated_files_store": {
                 "transfer": transferred["coreStores"]["generated_files_store"],

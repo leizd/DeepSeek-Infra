@@ -17,16 +17,24 @@ from deepseek_infra.infra.skills import registry as skills_registry
 from deepseek_infra.infra.workspace import (
     authority_retention,
     autonomous_action_policy,
+    backup_component_cache,
     backup_dr_ledger,
     backup_drain,
+    backup_incremental,
     backup_replication,
     backup_retention,
     backup_retirement,
+    backup_run_plan,
+    backup_spool,
     backup_write_continuity,
     backups,
     resilience_action_journal,
+    resilience_capacity_history,
+    resilience_forecast_registry,
     resilience_risk_observations,
+    resilience_scheduler_service,
     resilience_slo_ledger,
+    resilience_wave_executor,
 )
 from scripts import native_workspace_store_cutover as cutover
 from scripts import verify_native_rust_store_cutover as verifier
@@ -48,6 +56,19 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
         "rebalance_dir": backup_replication.REBALANCE_DIR,
         "replication_dir": backup_replication.REPLICATION_DIR,
         "retention_dir": backup_retention.BACKUP_RETENTION_DIR,
+        "run_plan_dir": backup_run_plan.RUN_PLAN_DIR,
+        "spool_dir": backup_spool.SPOOL_DIR,
+        "index_dir": backup_incremental.INDEX_DIR,
+        "index_db": backup_incremental.INDEX_DB,
+        "comp_cache_dir": backup_component_cache.CACHE_DIR,
+        "res_sched_dir": resilience_scheduler_service.SCHEDULER_SERVICE_DIR,
+        "res_sched_db": resilience_scheduler_service.SCHEDULER_SERVICE_DB,
+        "res_cap_dir": resilience_capacity_history.CAPACITY_HISTORY_DIR,
+        "res_cap_db": resilience_capacity_history.CAPACITY_HISTORY_DB,
+        "res_forecast_dir": resilience_forecast_registry.CAPACITY_HISTORY_DIR,
+        "res_forecast_db": resilience_forecast_registry.CAPACITY_HISTORY_DB,
+        "res_wave_dir": resilience_wave_executor.WAVE_EXECUTOR_DIR,
+        "res_wave_db": resilience_wave_executor.WAVE_EXECUTOR_DB,
         "mem_dir": memory.MEMORY_DIR,
         "mem_file": memory.MEMORY_FILE,
         "rem_dir": reminders.REMINDERS_DIR,
@@ -72,7 +93,7 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     legacy_root = tmp_path / "legacy-seed"
     seeded = verifier.seed_legacy_stores(legacy_root)
 
-    assert seeded["mechanicalDenialsVerified"] == 20
+    assert seeded["mechanicalDenialsVerified"] == 27
     assert (legacy_root / ".backup-authority-retention" / "policy.json").is_file()
     assert (legacy_root / ".backups" / "catalog" / "catalog-v1.jsonl").is_file()
     assert (legacy_root / ".backup-dr" / "evidence.sqlite3").is_file()
@@ -82,6 +103,19 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     assert (legacy_root / ".backup-retirements" / "retirements.sqlite3").is_file()
     assert (legacy_root / ".backup-continuity" / "pol-cont-1.json").is_file()
     assert (legacy_root / ".restore-staging" / "restore_legacy01" / "drill-result.json").is_file()
+    assert (legacy_root / ".backup-run-plans" / "pol-run-1" / f"{seeded['legacySlotDigest']}.json").is_file()
+    assert (legacy_root / ".backup-spool" / "pol-run-1" / str(seeded["legacySlotDigest"]) / "multipart.json").is_file()
+    assert (legacy_root / ".backup-index" / "index.sqlite3").is_file()
+    assert (
+        legacy_root
+        / ".backup-component-cache"
+        / "sha256"
+        / str(seeded["componentCacheDigest"])[:2]
+        / f"{seeded['componentCacheDigest']}.age"
+    ).is_file()
+    assert (legacy_root / ".resilience-scheduler" / "service.sqlite3").is_file()
+    assert (legacy_root / ".resilience-capacity" / "capacity.sqlite3").is_file()
+    assert (legacy_root / ".resilience-waves" / "waves.sqlite3").is_file()
     assert (legacy_root / ".memory" / "memories.json").is_file()
     assert (legacy_root / ".reminders" / "reminders.json").is_file()
     assert (legacy_root / ".projects" / str(seeded["projectId"]) / "project.json").is_file()
@@ -106,6 +140,19 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     assert backup_replication.REBALANCE_DIR == before["rebalance_dir"]
     assert backup_replication.REPLICATION_DIR == before["replication_dir"]
     assert backup_retention.BACKUP_RETENTION_DIR == before["retention_dir"]
+    assert backup_run_plan.RUN_PLAN_DIR == before["run_plan_dir"]
+    assert backup_spool.SPOOL_DIR == before["spool_dir"]
+    assert backup_incremental.INDEX_DIR == before["index_dir"]
+    assert backup_incremental.INDEX_DB == before["index_db"]
+    assert backup_component_cache.CACHE_DIR == before["comp_cache_dir"]
+    assert resilience_scheduler_service.SCHEDULER_SERVICE_DIR == before["res_sched_dir"]
+    assert resilience_scheduler_service.SCHEDULER_SERVICE_DB == before["res_sched_db"]
+    assert resilience_capacity_history.CAPACITY_HISTORY_DIR == before["res_cap_dir"]
+    assert resilience_capacity_history.CAPACITY_HISTORY_DB == before["res_cap_db"]
+    assert resilience_forecast_registry.CAPACITY_HISTORY_DIR == before["res_forecast_dir"]
+    assert resilience_forecast_registry.CAPACITY_HISTORY_DB == before["res_forecast_db"]
+    assert resilience_wave_executor.WAVE_EXECUTOR_DIR == before["res_wave_dir"]
+    assert resilience_wave_executor.WAVE_EXECUTOR_DB == before["res_wave_db"]
     assert memory.MEMORY_DIR == before["mem_dir"]
     assert memory.MEMORY_FILE == before["mem_file"]
     assert reminders.REMINDERS_DIR == before["rem_dir"]
@@ -144,6 +191,14 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
             "deepseek_infra.infra.workspace.backups",
             "deepseek_infra.infra.workspace.backup_replication",
             "deepseek_infra.infra.workspace.backup_retention",
+            "deepseek_infra.infra.workspace.backup_run_plan",
+            "deepseek_infra.infra.workspace.backup_spool",
+            "deepseek_infra.infra.workspace.backup_incremental",
+            "deepseek_infra.infra.workspace.backup_component_cache",
+            "deepseek_infra.infra.workspace.resilience_scheduler_service",
+            "deepseek_infra.infra.workspace.resilience_capacity_history",
+            "deepseek_infra.infra.workspace.resilience_forecast_registry",
+            "deepseek_infra.infra.workspace.resilience_wave_executor",
         }:
             raise ModuleNotFoundError("No module named 'defusedxml'")
         return real_import(name, package)
@@ -151,7 +206,7 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
     monkeypatch.setattr(verifier.importlib, "import_module", fake_import)
     legacy_root = tmp_path / "legacy-bare"
     seeded = verifier.seed_legacy_stores(legacy_root)
-    assert seeded["mechanicalDenialsVerified"] == 20
+    assert seeded["mechanicalDenialsVerified"] == 27
     assert (legacy_root / ".projects" / str(seeded["projectId"]) / "project.json").is_file()
     assert (legacy_root / ".automation" / "automations.json").is_file()
     assert (legacy_root / ".skills" / "custom" / "skill-legacy-1.json").is_file()
@@ -162,6 +217,19 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
     assert (legacy_root / ".backup-rebalance" / "rebalance_legacy01.json").is_file()
     assert (legacy_root / ".backup-retention" / "ret-legacy-1.json").is_file()
     assert (legacy_root / ".restore-staging" / "restore_legacy01" / "drill-result.json").is_file()
+    assert (legacy_root / ".backup-run-plans" / "pol-run-1" / f"{seeded['legacySlotDigest']}.json").is_file()
+    assert (legacy_root / ".backup-spool" / "pol-run-1" / str(seeded["legacySlotDigest"]) / "multipart.json").is_file()
+    assert (legacy_root / ".backup-index" / "index.sqlite3").is_file()
+    assert (
+        legacy_root
+        / ".backup-component-cache"
+        / "sha256"
+        / str(seeded["componentCacheDigest"])[:2]
+        / f"{seeded['componentCacheDigest']}.age"
+    ).is_file()
+    assert (legacy_root / ".resilience-scheduler" / "service.sqlite3").is_file()
+    assert (legacy_root / ".resilience-capacity" / "capacity.sqlite3").is_file()
+    assert (legacy_root / ".resilience-waves" / "waves.sqlite3").is_file()
 
 
 def test_transfer_s0_stores_round_trip_duplicate_refusal_and_rollback(tmp_path: Path) -> None:
@@ -172,17 +240,9 @@ def test_transfer_s0_stores_round_trip_duplicate_refusal_and_rollback(tmp_path: 
     verifier.seed_legacy_stores(legacy_root)
     transferred = verifier.transfer_s0_stores(legacy_root, runtime_root, staging_dir)
 
-    for store_id in (
-        "authority_retention_store",
-        "backup_catalog_store",
-        "backup_dr_ledger_store",
-        "backup_drain_store",
-        "backup_replication_store",
-        "backup_retention_store",
-        "backup_retirement_store",
-        "backup_write_continuity_store",
-        "restore_staging_store",
-    ):
+    s0_store_ids = [store_id for store_id, _ in verifier.S0_STORE_DIRS]
+    assert len(s0_store_ids) == 15
+    for store_id in s0_store_ids:
         record = transferred["s0Stores"][store_id]
         assert record["entries"] > 0
         assert record["duplicateImportRefused"] is True
@@ -240,6 +300,8 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
         "drains": None,
         "restores": [{"restoreId": "restore_legacy01", "phase": "inspected"}],
         "rebalances": [{"jobId": "rebalance_legacy01", "policyId": "pol-rep-1", "phase": "complete", "destTargetId": "tg-rep-dst", "bytesTransferred": 64}],
+        "backup_runs": [],
+        "runtime_root": None,
     }
 
     class _FakeGateway:
@@ -250,6 +312,7 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
 
         def __enter__(self) -> _FakeGateway:
             state["modes"].append(self.runtime_mode)
+            state["runtime_root"] = self.runtime_root
             if state["reminders"] is None:
                 rem_items = json.loads((self.runtime_root / ".reminders" / "reminders.json").read_text(encoding="utf-8"))
                 state["reminders"] = [{"id": str(item["id"]), "title": item["title"]} for item in rem_items]
@@ -397,6 +460,11 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
                     "source": "dr-evidence-ledger",
                     "recoveryPoint": {"backupId": "bk-legacy-1"},
                     "scopes": [{"recoveryPoint": {"backupId": "bk-legacy-1"}}],
+                    "cache": {
+                        "status": "ok",
+                        "entries": 0 if state["rolled_back"] else 1,
+                        "pinnedEntries": 0 if state["rolled_back"] else 1,
+                    },
                 }
             )
 
@@ -617,6 +685,74 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
                 return 409, {}, json.dumps({"code": "NATIVE_BACKUP_RETENTION_WRITE_NOT_OWNED"})
             return 200, {}, json.dumps({"applied": {"retentionRunId": "ret-run-rust-1", "trashed": []}})
 
+        if path == "/api/workspace/resilience/waves" and method == "GET":
+            if state["rolled_back"]:
+                return 200, {}, json.dumps({"schedule": None, "waves": [], "actions": []})
+            return 200, {}, json.dumps({"schedule": {"scheduleId": "sched-legacy-1"}, "waves": [], "actions": []})
+
+        if path == "/api/workspace/resilience/capacity-forecast" and method == "GET":
+            if state["rolled_back"]:
+                return 200, {}, json.dumps({"horizonDays": 90, "targets": []})
+            return 200, {}, json.dumps({"horizonDays": 90, "targets": [{"targetId": "managed-local", "forecastId": "fc-legacy-1"}]})
+
+        if path == "/api/workspace/resilience/waves/admit" and method == "POST":
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_RESILIENCE_STORE_WRITE_NOT_OWNED"})
+            return 200, {}, json.dumps({"scheduleId": "sched-legacy-1", "admitted": []})
+
+        if path == "/api/workspace/resilience/coordination-plan" and method == "POST":
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_RESILIENCE_STORE_WRITE_NOT_OWNED"})
+            return 200, {}, json.dumps({"riskDigest": "risk-digest-rust-1", "waves": []})
+
+        if path == "/api/workspace/backup-policies/pol-run-1/run" and method == "POST":
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_BACKUP_CATALOG_WRITE_NOT_OWNED"})
+            import sqlite3
+
+            rt_root = Path(state["runtime_root"])
+            run_plan_file = rt_root / ".backup-run-plans" / "pol-run-1" / "rust-slot.json"
+            run_plan_file.parent.mkdir(parents=True, exist_ok=True)
+            run_plan_file.write_text('{"policyId":"pol-run-1","backupId":"bk_pol_rust01"}\n', encoding="utf-8")
+            idx_conn = sqlite3.connect(str(rt_root / ".backup-index" / "index.sqlite3"))
+            try:
+                idx_conn.execute(
+                    """
+                    INSERT INTO committed_snapshots(
+                        target_id, policy_id, backup_id, root_digest, snapshot_kind, committed_at
+                    ) VALUES ('tg-run-1', 'pol-run-1', 'bk_pol_rust01', 'root-rust-1', 'full', '2026-12-07T00:00:00Z')
+                    """
+                )
+                idx_conn.commit()
+            finally:
+                idx_conn.close()
+            state["backup_runs"].append(
+                {
+                    "runId": "run_rust01",
+                    "policyId": "pol-run-1",
+                    "phase": "complete",
+                    "backupId": "bk_pol_rust01",
+                }
+            )
+            return 200, {}, json.dumps(
+                {
+                    "runId": "run_rust01",
+                    "policyId": "pol-run-1",
+                    "phase": "complete",
+                    "backupId": "bk_pol_rust01",
+                    "storageProtocol": "object-set-v1",
+                    "size": 512,
+                }
+            )
+
+        if path == "/api/workspace/backup-runs?policyId=pol-run-1" and method == "GET":
+            return 200, {}, json.dumps({"runs": list(state["backup_runs"])})
+
+        if path == "/api/workspace/restores/from-target" and method == "POST":
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_RESTORE_STAGING_STORE_WRITE_NOT_OWNED"})
+            return 200, {}, json.dumps({"restoreId": "restore_remote_rust01", "phase": "planned"})
+
         raise AssertionError(f"Unhandled mocked request: {method} {path}")
 
     monkeypatch.setattr(verifier, "GatewayProcess", _FakeGateway)
@@ -646,7 +782,7 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
     assert report["schema"] == verifier.SCHEMA
     assert report["ok"] is True
     assert report["status"] == "PASS"
-    assert report["mechanicalDenialsVerified"] == 20
+    assert report["mechanicalDenialsVerified"] == 27
     assert set(report["domains"]) == set(verifier.SUPPORTED_DOMAINS)
 
 
