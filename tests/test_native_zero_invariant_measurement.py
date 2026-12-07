@@ -250,6 +250,18 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 200, json.dumps({"ok": True, "export": {"exportId": "exp-1"}})
         if url.endswith("/api/workspace/exports/exp-1/download") and method == "GET":
             return 200, json.dumps({"title": "zero-export", "messages": [{"role": "user", "content": "native parity check"}]})
+        if url.endswith("/api/automation/templates") and method == "GET":
+            return 200, json.dumps({"ok": True, "templates": [{"templateId": "daily_project_summary"}]})
+        if url.endswith("/api/automation/templates/daily_project_summary") and method == "POST":
+            return 200, json.dumps({"ok": True, "automation": {"automationId": "auto-full-1", "enabled": True}})
+        if url.endswith("/api/automation") and method == "POST":
+            return 200, json.dumps({"ok": True, "matched": True})
+        if url.endswith("/api/automation/auto-full-1") and method == "PATCH":
+            return 200, json.dumps({"ok": True, "automation": {"automationId": "auto-full-1", "enabled": False}})
+        if url.endswith("/api/automation/auto-full-1") and method == "DELETE":
+            return 200, json.dumps({"ok": True, "deleted": 1})
+        if url.endswith("/api/fetch-url") and method == "POST":
+            return 403, json.dumps({"code": "ssrf_blocked", "error": "Private loopback blocked"})
         if url.endswith(
             (
                 "/api/traces",
@@ -257,8 +269,15 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
                 "/api/tool-policy",
                 "/api/semantic-cache/status",
                 "/api/media",
+                "/api/workspace/home",
+                "/api/gateway/status",
+                "/api/edge/status",
+                "/api/rust/status",
+                "/api/taint",
+                "/api/workspace/backup-capacity/summary",
                 "/api/workspace/disaster-recovery/status",
                 "/api/workspace/resilience/snapshot",
+                "/api/workspace/resilience/forecast",
             )
         ) and method == "GET":
             return 200, json.dumps({"ok": True})
@@ -311,6 +330,8 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["streaming_chat_tool_loop"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["rag_reindex_and_citation"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["project_and_export_writes"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["automation_lifecycle"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["ssrf_policy_refusal"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["observability_and_subsystem_reads"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["python_denials_verified"] == 6
 

@@ -719,6 +719,8 @@ def measure_full_stack(
         "streaming_chat_tool_loop": 0,
         "rag_reindex_and_citation": 0,
         "project_and_export_writes": 0,
+        "automation_lifecycle": 0,
+        "ssrf_policy_refusal": 0,
         "observability_and_subsystem_reads": 0,
         "refused_mutation": 0,
         "python_denials_verified": 0,
@@ -1124,6 +1126,66 @@ def measure_full_stack(
                     ):
                         succeeded["project_and_export_writes"] += 1
 
+                    tpl_status, tpl_body = _http_full_stack(
+                        f"{base_url}/api/automation/templates",
+                        headers=auth_headers,
+                    )
+                    tpl_created_status, tpl_created_body = _http_full_stack(
+                        f"{base_url}/api/automation/templates/daily_project_summary",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"overrides": {"name": f"zero-auto-{index}", "enabled": True}},
+                    )
+                    auto_id = str(
+                        ((json.loads(tpl_created_body).get("automation") or {}) if tpl_created_status == 200 else {}).get(
+                            "automationId"
+                        )
+                        or ""
+                    )
+                    if (
+                        tpl_status == 200
+                        and json.loads(tpl_body).get("ok") is True
+                        and bool(json.loads(tpl_body).get("templates"))
+                        and tpl_created_status == 200
+                        and json.loads(tpl_created_body).get("ok") is True
+                        and auto_id
+                    ):
+                        sim_status, sim_body = _http_full_stack(
+                            f"{base_url}/api/automation",
+                            method="POST",
+                            headers=auth_headers,
+                            payload={"action": "simulate", "automationId": auto_id},
+                        )
+                        patch_auto_status, patch_auto_body = _http_full_stack(
+                            f"{base_url}/api/automation/{auto_id}",
+                            method="PATCH",
+                            headers=auth_headers,
+                            payload={"enabled": False},
+                        )
+                        del_auto_status, del_auto_body = _http_full_stack(
+                            f"{base_url}/api/automation/{auto_id}",
+                            method="DELETE",
+                            headers=auth_headers,
+                        )
+                        if (
+                            sim_status == 200
+                            and json.loads(sim_body).get("ok") is True
+                            and patch_auto_status == 200
+                            and (json.loads(patch_auto_body).get("automation") or {}).get("enabled") is False
+                            and del_auto_status == 200
+                            and json.loads(del_auto_body).get("deleted") == 1
+                        ):
+                            succeeded["automation_lifecycle"] += 1
+
+                    fetch_refused_status, _ = _http_full_stack(
+                        f"{base_url}/api/fetch-url",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"url": "http://127.0.0.1:80/secret"},
+                    )
+                    if 400 <= fetch_refused_status < 500:
+                        succeeded["ssrf_policy_refusal"] += 1
+
                     sub_ok = True
                     for sub_path in (
                         "/api/traces",
@@ -1131,8 +1193,15 @@ def measure_full_stack(
                         "/api/tool-policy",
                         "/api/semantic-cache/status",
                         "/api/media",
+                        "/api/workspace/home",
+                        "/api/gateway/status",
+                        "/api/edge/status",
+                        "/api/rust/status",
+                        "/api/taint",
+                        "/api/workspace/backup-capacity/summary",
                         "/api/workspace/disaster-recovery/status",
                         "/api/workspace/resilience/snapshot",
+                        "/api/workspace/resilience/forecast",
                     ):
                         sub_status, sub_body = _http_full_stack(f"{base_url}{sub_path}", headers=auth_headers)
                         if sub_status != 200 or not isinstance(json.loads(sub_body), dict):
@@ -1182,6 +1251,8 @@ def measure_full_stack(
                     or succeeded["streaming_chat_tool_loop"] == 0
                     or succeeded["rag_reindex_and_citation"] == 0
                     or succeeded["project_and_export_writes"] == 0
+                    or succeeded["automation_lifecycle"] == 0
+                    or succeeded["ssrf_policy_refusal"] == 0
                     or succeeded["observability_and_subsystem_reads"] == 0
                 ):
                     raise MeasurementError(f"full-stack workload missing expected hits: {succeeded}")
@@ -1212,6 +1283,8 @@ def measure_full_stack(
         + succeeded["streaming_chat_tool_loop"]
         + succeeded["rag_reindex_and_citation"]
         + succeeded["project_and_export_writes"]
+        + succeeded["automation_lifecycle"]
+        + succeeded["ssrf_policy_refusal"]
         + succeeded["observability_and_subsystem_reads"]
         + succeeded["refused_mutation"]
     )

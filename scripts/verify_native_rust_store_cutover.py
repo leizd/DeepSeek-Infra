@@ -57,6 +57,7 @@ SUPPORTED_DOMAINS = (
     "authority_retention_store",
     "backup_catalog_store",
     "backup_dr_ledger_store",
+    "backup_drain_store",
     "backup_retirement_store",
     "backup_write_continuity_store",
     "memory_store",
@@ -75,6 +76,7 @@ S0_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("authority_retention_store", ".backup-authority-retention"),
     ("backup_catalog_store", ".backups"),
     ("backup_dr_ledger_store", ".backup-dr"),
+    ("backup_drain_store", ".backup-drains"),
     ("backup_retirement_store", ".backup-retirements"),
     ("backup_write_continuity_store", ".backup-continuity"),
 )
@@ -564,6 +566,7 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     semantic_cache_mod: Any = None
     retirement_mod: Any = None
     continuity_mod: Any = None
+    drain_mod: Any = None
     orig_proj_dir: Path | None = None
     orig_auto_dir: Path | None = None
     orig_skills_dir: Path | None = None
@@ -574,6 +577,10 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     orig_retire_dirs_alias: Path | None = None
     orig_retire_dbs_alias: Path | None = None
     orig_cont_dir: Path | None = None
+    orig_drain_dir: Path | None = None
+    orig_drain_db: Path | None = None
+    orig_drain_dirs_alias: Path | None = None
+    orig_drain_dbs_alias: Path | None = None
     try:
         projects_mod = importlib.import_module("deepseek_infra.infra.data.projects")
         automation_mod = importlib.import_module("deepseek_infra.infra.automation.registry")
@@ -607,6 +614,14 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         orig_cont_dir = getattr(continuity_mod, "CONTINUITY_DIR")
     except ModuleNotFoundError:
         continuity_mod = None
+    try:
+        drain_mod = importlib.import_module("deepseek_infra.infra.workspace.backup_drain")
+        orig_drain_dir = getattr(drain_mod, "DRAIN_DIR")
+        orig_drain_db = getattr(drain_mod, "DRAIN_DB")
+        orig_drain_dirs_alias = getattr(drain_mod, "DRAINS_DIR")
+        orig_drain_dbs_alias = getattr(drain_mod, "DRAINS_DB")
+    except ModuleNotFoundError:
+        drain_mod = None
 
     try:
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_authoritative"
@@ -641,6 +656,13 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         cont_dir = legacy_root / ".backup-continuity"
         if continuity_mod is not None:
             setattr(continuity_mod, "CONTINUITY_DIR", cont_dir)
+        drain_dir = legacy_root / ".backup-drains"
+        drain_db = drain_dir / "drains.sqlite3"
+        if drain_mod is not None:
+            setattr(drain_mod, "DRAIN_DIR", drain_dir)
+            setattr(drain_mod, "DRAIN_DB", drain_db)
+            setattr(drain_mod, "DRAINS_DIR", drain_dir)
+            setattr(drain_mod, "DRAINS_DB", drain_db)
         local_rag.LOCAL_RAG_DIR = legacy_root / ".local-rag"
         local_rag.LOCAL_RAG_DB = local_rag.LOCAL_RAG_DIR / "rag.sqlite3"
         local_rag.MEMORY_FILE = memory.MEMORY_FILE
@@ -700,6 +722,46 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             logical_bytes=2048,
         )
         _checkpoint_sqlite(backup_dr_ledger.EVIDENCE_DB)
+
+        drain_job_id_legacy = f"drain_{secrets.token_hex(8)}"
+        if drain_mod is not None:
+            assert_python_writer_allowed("backup_drain_store")
+            drain_mod._insert_drain_job(drain_job_id_legacy, "tg-drain-legacy", "legacy-drain")
+        else:
+            assert_python_writer_allowed("backup_drain_store")
+            drain_dir.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(drain_db))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS target_drain_jobs (
+                        drain_id TEXT PRIMARY KEY,
+                        target_id TEXT NOT NULL UNIQUE,
+                        phase TEXT NOT NULL,
+                        reason TEXT,
+                        started_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        protected_recovery_points INTEGER DEFAULT 0,
+                        remaining_required_copies INTEGER DEFAULT 0,
+                        active_rebalances INTEGER DEFAULT 0,
+                        bytes_remaining INTEGER DEFAULT 0,
+                        error TEXT
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO target_drain_jobs(
+                        drain_id, target_id, phase, reason, started_at, updated_at,
+                        protected_recovery_points, remaining_required_copies, active_rebalances, bytes_remaining, error
+                    ) VALUES (?, 'tg-drain-legacy', 'draining', 'legacy-drain', '2026-11-09T00:00:00Z', '2026-11-09T00:00:00Z', 0, 0, 0, 0, NULL)
+                    """,
+                    (drain_job_id_legacy,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        _checkpoint_sqlite(drain_db)
 
         if retirement_mod is not None:
             seeded_retire = retirement_mod.create_copy_retirement_job(
@@ -960,6 +1022,16 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 committed_at="2026-11-09T00:00:00Z",
             ),
         )
+        if drain_mod is not None:
+            _assert_python_denied(
+                "backup_drain_store",
+                lambda: drain_mod.start_target_drain("tg-drain-rust", reason="blocked"),
+            )
+        else:
+            _assert_python_denied(
+                "backup_drain_store",
+                lambda: assert_python_writer_allowed("backup_drain_store"),
+            )
         if retirement_mod is not None:
             _assert_python_denied(
                 "backup_retirement_store",
@@ -1072,6 +1144,9 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             "backupIds": ["bk-legacy-1", "bk-legacy-2"],
             "pinnedBackupId": "bk-legacy-1",
             "drBackupId": "bk-legacy-1",
+            "drainTargetLegacy": "tg-drain-legacy",
+            "drainJobIdLegacy": drain_job_id_legacy,
+            "drainTargetRust": "tg-drain-rust",
             "retirementJobId": retirement_job_id,
             "continuityPolicyId": "pol-cont-1",
             "memoryId": "mem-legacy-1",
@@ -1111,6 +1186,13 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 setattr(retirement_mod, "RETIREMENTS_DB", orig_retire_dbs_alias)
         if continuity_mod is not None and orig_cont_dir is not None:
             setattr(continuity_mod, "CONTINUITY_DIR", orig_cont_dir)
+        if drain_mod is not None and orig_drain_dir is not None and orig_drain_db is not None:
+            setattr(drain_mod, "DRAIN_DIR", orig_drain_dir)
+            setattr(drain_mod, "DRAIN_DB", orig_drain_db)
+            if orig_drain_dirs_alias is not None:
+                setattr(drain_mod, "DRAINS_DIR", orig_drain_dirs_alias)
+            if orig_drain_dbs_alias is not None:
+                setattr(drain_mod, "DRAINS_DB", orig_drain_dbs_alias)
         local_rag.LOCAL_RAG_DIR = orig_rag_dir
         local_rag.LOCAL_RAG_DB = orig_rag_db
         local_rag.MEMORY_FILE = orig_rag_mem
@@ -1247,6 +1329,26 @@ def verify_rust_store_cutover(
             + "\n",
             encoding="utf-8",
         )
+        targets_dir = runtime_root / ".backup-targets"
+        targets_dir.mkdir(parents=True, exist_ok=True)
+        for tid in (seeded["drainTargetLegacy"], seeded["drainTargetRust"]):
+            target_root_dir = runtime_root / f"target-store-{tid}"
+            target_root_dir.mkdir(parents=True, exist_ok=True)
+            (targets_dir / f"{tid}.json").write_text(
+                json.dumps(
+                    {
+                        "targetId": tid,
+                        "name": f"Drain Target {tid}",
+                        "kind": "filesystem",
+                        "path": str(target_root_dir),
+                        "drainState": "active",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
 
         def open_gateway(name: str, mode: str) -> GatewayProcess:
             return GatewayProcess(
@@ -1407,6 +1509,17 @@ def verify_rust_store_cutover(
             if cont_read.get("policyRevision") != 2 or cont_read.get("failoverEpoch") != 1:
                 raise CutoverVerificationError(f"legacy continuity state mismatch: {cont_read!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-targets/{seeded['drainTargetLegacy']}/drain",
+                headers=auth_headers,
+            )
+            drain_read = _expect_status(s, 200, raw, context="python_authoritative backup drain read")
+            if (
+                drain_read.get("drainId") != seeded["drainJobIdLegacy"]
+                or drain_read.get("phase") != "draining"
+            ):
+                raise CutoverVerificationError(f"legacy drain job mismatch: {drain_read!r}")
+
             rust_skill_payload = _build_skill_payload("skill-rust-1", "Native Rust Skill")
 
             _expect_write_refusal(
@@ -1553,8 +1666,17 @@ def verify_rust_store_cutover(
                 expected_code="NATIVE_BACKUP_WRITE_CONTINUITY_WRITE_NOT_OWNED",
                 context="python_authoritative backup_write_continuity_store write refusal",
             )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path=f"/api/workspace/backup-targets/{seeded['drainTargetRust']}/drain",
+                payload={"reason": "blocked-drain"},
+                expected_code="NATIVE_BACKUP_DRAIN_WRITE_NOT_OWNED",
+                context="python_authoritative backup_drain_store write refusal",
+            )
 
-        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 16 stores.
+        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 17 stores.
         with open_gateway("gateway-python-disabled-write", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -1772,7 +1894,22 @@ def verify_rust_store_cutover(
             ):
                 raise CutoverVerificationError(f"continuity promotion mismatch: {cont_promoted!r}")
 
-        # Phase 5: Restart deepseek-gateway and verify all 16 Rust store mutations persisted + delete paths.
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-targets/{seeded['drainTargetRust']}/drain",
+                method="POST",
+                headers=auth_headers,
+                payload={"reason": "rust-drain-verify"},
+            )
+            drain_started = _expect_status(s, 200, raw, context="python_disabled backup drain start")
+            rust_drain_id = str(drain_started.get("drainId") or "")
+            if (
+                not rust_drain_id
+                or drain_started.get("phase") != "draining"
+                or drain_started.get("reason") != "rust-drain-verify"
+            ):
+                raise CutoverVerificationError(f"backup drain start mismatch: {drain_started!r}")
+
+        # Phase 5: Restart deepseek-gateway and verify all 17 Rust store mutations persisted + delete paths.
         with open_gateway("gateway-python-disabled-restart", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -1957,6 +2094,24 @@ def verify_rust_store_cutover(
             if cont_persisted.get("policyRevision") != 3 or cont_persisted.get("failoverEpoch") != 2:
                 raise CutoverVerificationError(f"continuity promotion did not persist across restart: {cont_persisted!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-targets/{seeded['drainTargetRust']}/drain",
+                headers=auth_headers,
+            )
+            drain_persisted = _expect_status(s, 200, raw, context="restart backup drain read")
+            if drain_persisted.get("drainId") != rust_drain_id or drain_persisted.get("phase") != "draining":
+                raise CutoverVerificationError(f"backup drain did not persist across restart: {drain_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-targets/{seeded['drainTargetRust']}/drain/cancel",
+                method="POST",
+                headers=auth_headers,
+                payload={"reason": "operator-verify-cancel"},
+            )
+            drain_cancelled = _expect_status(s, 200, raw, context="restart backup drain cancel")
+            if drain_cancelled.get("phase") != "cancelled":
+                raise CutoverVerificationError(f"backup drain cancel mismatch: {drain_cancelled!r}")
+
         # Phase 6: Offline fenced S0 rollback + post-rollback restart verification.
         rollback_records: dict[str, Any] = {}
         for store_id, info in s0_records.items():
@@ -2017,6 +2172,12 @@ def verify_rust_store_cutover(
             if rolled_cont.get("failoverEpoch") != 0 or rolled_cont.get("policyRevision") != 2:
                 raise CutoverVerificationError(f"expected default continuity after rollback: {rolled_cont!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-targets/{seeded['drainTargetRust']}/drain",
+                headers=auth_headers,
+            )
+            _expect_status(s, 404, raw, context="post-rollback backup drain missing check")
+
         domain_summary = {
             "authority_retention_store": {
                 "transfer": {
@@ -2047,6 +2208,20 @@ def verify_rust_store_cutover(
                 },
                 "authoritativeWrite": {"auditId": dr_audit_id, "targetId": "managed-local"},
                 "rollback": rollback_records["backup_dr_ledger_store"],
+            },
+            "backup_drain_store": {
+                "transfer": {
+                    "entries": s0_records["backup_drain_store"]["entries"],
+                    "exportDigest": s0_records["backup_drain_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_drain_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {
+                    "drainId": rust_drain_id,
+                    "targetId": seeded["drainTargetRust"],
+                    "cancelledAfterRestart": True,
+                },
+                "rollback": rollback_records["backup_drain_store"],
             },
             "backup_retirement_store": {
                 "transfer": {
