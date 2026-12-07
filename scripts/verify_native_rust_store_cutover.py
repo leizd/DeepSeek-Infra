@@ -67,6 +67,7 @@ SUPPORTED_DOMAINS = (
     "resilience_risk_store",
     "resilience_slo_store",
     "resilience_journal_store",
+    "generated_files_store",
 )
 S0_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("authority_retention_store", ".backup-authority-retention"),
@@ -84,6 +85,7 @@ CORE_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("resilience_risk_store", ".resilience-risk"),
     ("resilience_slo_store", ".resilience-slo"),
     ("resilience_journal_store", ".resilience-journal"),
+    ("generated_files_store", ".generated"),
 )
 KEEP_MUTATION_CLASSES = [
     "authority-bootstrap",
@@ -801,6 +803,36 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         )
         _checkpoint_sqlite(resilience_action_journal.JOURNAL_DB)
 
+        assert_python_writer_allowed("generated_files_store")
+        exports_dir = legacy_root / ".generated" / "workspace-exports"
+        exports_dir.mkdir(parents=True, exist_ok=True)
+        export_payload_bytes = (
+            json.dumps({"title": "Legacy Seeded Export", "messages": []}, ensure_ascii=False, indent=2) + "\n"
+        ).encode("utf-8")
+        (exports_dir / "legacy-export.json").write_bytes(export_payload_bytes)
+        (exports_dir / "exports.json").write_text(
+            json.dumps(
+                {
+                    "exports": [
+                        {
+                            "exportId": "exp-legacy-1",
+                            "projectId": "",
+                            "kind": "conversation",
+                            "format": "json",
+                            "filename": "legacy-export.json",
+                            "path": "legacy-export.json",
+                            "size": len(export_payload_bytes),
+                            "createdAt": "2026-11-09T00:00:00Z",
+                        }
+                    ]
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
         # Flip runtime mode to python_disabled and prove every Python writer fails closed.
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_disabled"
         _assert_python_denied(
@@ -898,6 +930,10 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 }
             ),
         )
+        _assert_python_denied(
+            "generated_files_store",
+            lambda: assert_python_writer_allowed("generated_files_store"),
+        )
 
         return {
             "policy": seeded_policy,
@@ -912,6 +948,7 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             "automationId": str(seeded_automation["automationId"]),
             "skillId": str(seeded_skill["skillId"]),
             "actionId": str(seeded_action["actionId"]),
+            "exportId": "exp-legacy-1",
             "mechanicalDenialsVerified": len(SUPPORTED_DOMAINS),
         }
     finally:
@@ -1177,6 +1214,13 @@ def verify_rust_store_cutover(
             if seeded["actionId"] not in action_ids:
                 raise CutoverVerificationError(f"legacy action missing in resilience journal: {journal_list!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/exports/{seeded['exportId']}/download",
+                headers=auth_headers,
+            )
+            if s != 200 or "Legacy Seeded Export" not in raw:
+                raise CutoverVerificationError(f"legacy workspace export download mismatch: {s} {raw[:300]!r}")
+
             rust_skill_payload = _build_skill_payload("skill-rust-1", "Native Rust Skill")
 
             _expect_write_refusal(
@@ -1296,8 +1340,17 @@ def verify_rust_store_cutover(
                 expected_code="NATIVE_RESILIENCE_STORE_WRITE_NOT_OWNED",
                 context="python_authoritative resilience plan write refusal",
             )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/exports",
+                payload={"kind": "conversation", "format": "json", "conversation": {"title": "Refused", "messages": []}},
+                expected_code="NATIVE_GENERATED_FILES_WRITE_NOT_OWNED",
+                context="python_authoritative generated_files_store write refusal",
+            )
 
-        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 13 stores.
+        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 14 stores.
         with open_gateway("gateway-python-disabled-write", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -1459,7 +1512,25 @@ def verify_rust_store_cutover(
             if not plan_id or not plan_digest:
                 raise CutoverVerificationError(f"resilience plan mismatch: {res_plan!r}")
 
-        # Phase 5: Restart deepseek-gateway and verify all 13 Rust store mutations persisted + delete paths.
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/exports",
+                method="POST",
+                headers=auth_headers,
+                payload={
+                    "kind": "conversation",
+                    "format": "json",
+                    "conversation": {
+                        "title": "Native Rust Export",
+                        "messages": [{"role": "user", "content": "native-export-body"}],
+                    },
+                },
+            )
+            exp_created = _expect_status(s, 200, raw, context="python_disabled workspace export create")
+            rust_export_id = str(exp_created.get("export", {}).get("exportId") or "")
+            if exp_created.get("ok") is not True or not rust_export_id:
+                raise CutoverVerificationError(f"workspace export create mismatch: {exp_created!r}")
+
+        # Phase 5: Restart deepseek-gateway and verify all 14 Rust store mutations persisted + delete paths.
         with open_gateway("gateway-python-disabled-restart", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -1621,6 +1692,13 @@ def verify_rust_store_cutover(
             if seeded["actionId"] not in persisted_action_ids:
                 raise CutoverVerificationError(f"resilience journal did not persist: {res_journal_persisted!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/exports/{rust_export_id}/download",
+                headers=auth_headers,
+            )
+            if s != 200 or "Native Rust Export" not in raw:
+                raise CutoverVerificationError(f"workspace export did not persist across restart: {s} {raw[:300]!r}")
+
         # Phase 6: Offline fenced S0 rollback + post-rollback restart verification.
         rollback_records: dict[str, Any] = {}
         for store_id, info in s0_records.items():
@@ -1744,6 +1822,11 @@ def verify_rust_store_cutover(
                 "seededActionId": seeded["actionId"],
                 "materializedPlanId": plan_id,
                 "planDigest": plan_digest,
+            },
+            "generated_files_store": {
+                "transfer": transferred["coreStores"]["generated_files_store"],
+                "seededId": seeded["exportId"],
+                "createdId": rust_export_id,
             },
         }
 

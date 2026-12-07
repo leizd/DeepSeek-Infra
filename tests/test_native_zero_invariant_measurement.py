@@ -168,6 +168,8 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     def fake_http(url: str, *, method: str = "GET", headers: dict[str, str] | None = None, payload: object | None = None) -> tuple[int, str]:
         if url.endswith("/") and method == "GET":
             return 200, "<html><body>ok</body></html>"
+        if url.endswith("/.well-known/agent-card.json") and method == "GET":
+            return 200, json.dumps({"protocolVersion": "0.3.0", "capabilities": {"streaming": True}})
         if not headers:
             return 401, json.dumps({"error": "Auth required"})
         assert headers.get("Authorization") == "Bearer full-stack-token"
@@ -181,6 +183,13 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 200, json.dumps({"ok": True, "skills": [{"id": "s1"}]})
         if url.endswith("/api/memory") and method == "POST":
             return 200, json.dumps({"ok": True, "memory": {"id": "mem-1"}})
+        if url.endswith("/api/rag/status") and method == "GET":
+            return 200, json.dumps({"ok": True, "enabled": True})
+        if url.endswith("/api/rag/reindex") and method == "POST":
+            return 200, json.dumps({"ok": True, "memories": 1})
+        if url.endswith("/api/rag/verify-citation") and method == "POST":
+            assert isinstance(payload, dict)
+            return 200, json.dumps({"ok": True, "citation": {"grounded": True, "itemId": payload.get("itemId")}})
         if url.endswith("/api/memory/mem-1") and method == "DELETE":
             return 200, json.dumps({"ok": True, "deleted": 1})
         if url.endswith("/api/reminders") and method == "POST":
@@ -198,6 +207,42 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 200, json.dumps({"backups": [], "chainValid": True})
         if url.endswith("/api/workspace/resilience/federation") and method == "GET":
             return 200, json.dumps({"snapshotSchema": "federation-readiness-snapshot-v1", "status": "OK", "snapshotDigest": "digest-1"})
+        if url.endswith("/api/mcp") and method == "GET":
+            return 200, json.dumps({"enabled": True, "protocolVersion": "2025-06-18"})
+        if url.endswith("/mcp") and method == "POST":
+            assert isinstance(payload, dict)
+            rpc_method = payload.get("method")
+            if rpc_method == "initialize":
+                return 200, json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}})
+            if rpc_method == "tools/list":
+                return 200, json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "python_eval"}]}})
+            if rpc_method == "tools/call":
+                return 200, json.dumps({"jsonrpc": "2.0", "id": 3, "result": {"isError": False, "structuredContent": {"result": {"result": "4"}}}})
+        if url.endswith("/a2a") and method == "POST":
+            assert isinstance(payload, dict)
+            return 200, json.dumps({"jsonrpc": "2.0", "id": payload.get("id"), "error": {"code": -32602, "message": "Invalid params"}})
+        if url.endswith("/v1/models") and method == "GET":
+            return 200, json.dumps({"object": "list", "data": [{"id": "deepseek-chat"}]})
+        if url.endswith("/v1/chat/completions") and method == "POST":
+            return 400, json.dumps({"code": "missing_api_key", "error": "DEEPSEEK_API_KEY is required"})
+        if url.endswith("/api/workspace/projects") and method == "POST":
+            return 200, json.dumps({"ok": True, "project": {"id": "proj-1"}})
+        if url.endswith("/api/workspace/exports") and method == "POST":
+            return 200, json.dumps({"ok": True, "export": {"exportId": "exp-1"}})
+        if url.endswith("/api/workspace/exports/exp-1/download") and method == "GET":
+            return 200, json.dumps({"title": "zero-export", "messages": [{"role": "user", "content": "native parity check"}]})
+        if url.endswith(
+            (
+                "/api/traces",
+                "/api/budget",
+                "/api/tool-policy",
+                "/api/semantic-cache/status",
+                "/api/media",
+                "/api/workspace/disaster-recovery/status",
+                "/api/workspace/resilience/snapshot",
+            )
+        ) and method == "GET":
+            return 200, json.dumps({"ok": True})
         raise AssertionError(f"unexpected http call {method} {url}")
 
     monkeypatch.setattr(harness.subprocess, "Popen", fake_popen)
@@ -237,6 +282,12 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["scheduler_status"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["storage_writes"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["federation_readiness"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["mcp_jsonrpc"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["a2a_protocol"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["chat_models_validation"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["rag_reindex_and_citation"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["project_and_export_writes"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["observability_and_subsystem_reads"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["python_denials_verified"] == 6
 
     import signal

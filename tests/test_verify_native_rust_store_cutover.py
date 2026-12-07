@@ -57,7 +57,7 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     legacy_root = tmp_path / "legacy-seed"
     seeded = verifier.seed_legacy_stores(legacy_root)
 
-    assert seeded["mechanicalDenialsVerified"] == 13
+    assert seeded["mechanicalDenialsVerified"] == 14
     assert (legacy_root / ".backup-authority-retention" / "policy.json").is_file()
     assert (legacy_root / ".backups" / "catalog" / "catalog-v1.jsonl").is_file()
     assert (legacy_root / ".backup-dr" / "evidence.sqlite3").is_file()
@@ -71,6 +71,7 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     assert (legacy_root / ".resilience-risk" / "risk.sqlite3").is_file()
     assert (legacy_root / ".resilience-slo" / "slo.sqlite3").is_file()
     assert (legacy_root / ".resilience-journal" / "journal.sqlite3").is_file()
+    assert (legacy_root / ".generated" / "workspace-exports" / "exports.json").is_file()
 
     assert authority_retention.AUTHORITY_RETENTION_DIR == before["auth_ret"]
     assert backup_dr_ledger.BACKUP_DR_DIR == before["dr_dir"]
@@ -114,7 +115,7 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
     monkeypatch.setattr(verifier.importlib, "import_module", fake_import)
     legacy_root = tmp_path / "legacy-bare"
     seeded = verifier.seed_legacy_stores(legacy_root)
-    assert seeded["mechanicalDenialsVerified"] == 13
+    assert seeded["mechanicalDenialsVerified"] == 14
     assert (legacy_root / ".projects" / str(seeded["projectId"]) / "project.json").is_file()
     assert (legacy_root / ".automation" / "automations.json").is_file()
     assert (legacy_root / ".skills" / "custom" / "skill-legacy-1.json").is_file()
@@ -397,6 +398,17 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
                 return 409, {}, json.dumps({"code": "NATIVE_RESILIENCE_STORE_WRITE_NOT_OWNED"})
             return 200, {}, json.dumps({"planId": "plan-rust-1", "planDigest": "plan-digest-rust-1"})
 
+        if path == "/api/workspace/exports" and method == "POST":
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_GENERATED_FILES_WRITE_NOT_OWNED"})
+            return 200, {}, json.dumps({"ok": True, "export": {"exportId": "exp-rust-1"}})
+
+        if path == "/api/workspace/exports/exp-legacy-1/download" and method == "GET":
+            return 200, {}, json.dumps({"title": "Legacy Seeded Export", "messages": []})
+
+        if path == "/api/workspace/exports/exp-rust-1/download" and method == "GET":
+            return 200, {}, json.dumps({"title": "Native Rust Export", "messages": []})
+
         raise AssertionError(f"Unhandled mocked request: {method} {path}")
 
     monkeypatch.setattr(verifier, "GatewayProcess", _FakeGateway)
@@ -426,7 +438,7 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
     assert report["schema"] == verifier.SCHEMA
     assert report["ok"] is True
     assert report["status"] == "PASS"
-    assert report["mechanicalDenialsVerified"] == 13
+    assert report["mechanicalDenialsVerified"] == 14
     assert set(report["domains"]) == set(verifier.SUPPORTED_DOMAINS)
 
 

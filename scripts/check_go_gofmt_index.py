@@ -56,14 +56,15 @@ def main() -> int:
         print("gofmt not found on PATH", file=sys.stderr)
         return 1
 
-    files = tracked_go_files()
-    if not files:
-        print("no tracked Go files")
-        return 0
-
-    SCRATCH.mkdir(parents=True, exist_ok=True)
+    files: list[str] = []
     bad: list[str] = []
     try:
+        files = tracked_go_files()
+        if not files:
+            print("no tracked Go files")
+            return 0
+
+        SCRATCH.mkdir(parents=True, exist_ok=True)
         for name in files:
             blob = _capture(["git", "show", f":{name}"], SCRATCH / "blob.txt")
             probe = SCRATCH / Path(name).name

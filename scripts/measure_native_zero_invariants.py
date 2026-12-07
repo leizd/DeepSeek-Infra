@@ -406,6 +406,7 @@ def _full_stack_env(
         "VIRTUAL_ENV",
         "CONDA_PREFIX",
         "PYTHONSTARTUP",
+        "DEEPSEEK_API_KEY",
     ):
         env.pop(key, None)
     env["DEEPSEEK_NATIVE_BIN"] = str(binaries_dir)
@@ -573,6 +574,12 @@ def measure_full_stack(
         "scheduler_status": 0,
         "storage_writes": 0,
         "federation_readiness": 0,
+        "mcp_jsonrpc": 0,
+        "a2a_protocol": 0,
+        "chat_models_validation": 0,
+        "rag_reindex_and_citation": 0,
+        "project_and_export_writes": 0,
+        "observability_and_subsystem_reads": 0,
         "refused_mutation": 0,
         "python_denials_verified": 0,
     }
@@ -685,6 +692,36 @@ def measure_full_stack(
                         mem_added = json.loads(mem_add_body)
                         mem_id = str((mem_added.get("memory") or {}).get("id") or "")
                         if mem_added.get("ok") is True and mem_id:
+                            rag_st_status, rag_st_body = _http_full_stack(
+                                f"{base_url}/api/rag/status",
+                                headers=auth_headers,
+                            )
+                            rag_re_status, rag_re_body = _http_full_stack(
+                                f"{base_url}/api/rag/reindex",
+                                method="POST",
+                                headers=auth_headers,
+                                payload={"action": "rebuild"},
+                            )
+                            rag_cit_status, rag_cit_body = _http_full_stack(
+                                f"{base_url}/api/rag/verify-citation",
+                                method="POST",
+                                headers=auth_headers,
+                                payload={
+                                    "itemId": f"memory:{mem_id}",
+                                    "snippet": f"zero-invariant-probe-{index}",
+                                },
+                            )
+                            if (
+                                rag_st_status == 200
+                                and isinstance(json.loads(rag_st_body), dict)
+                                and rag_re_status == 200
+                                and json.loads(rag_re_body).get("ok") is True
+                                and int(json.loads(rag_re_body).get("memories", 0)) >= 1
+                                and rag_cit_status == 200
+                                and (json.loads(rag_cit_body).get("citation") or {}).get("grounded") is True
+                            ):
+                                succeeded["rag_reindex_and_citation"] += 1
+
                             mem_del_status, mem_del_body = _http_full_stack(
                                 f"{base_url}/api/memory/{mem_id}",
                                 method="DELETE",
@@ -769,12 +806,174 @@ def measure_full_stack(
                         ):
                             succeeded["federation_readiness"] += 1
 
+                    mcp_st_status, mcp_st_body = _http_full_stack(
+                        f"{base_url}/api/mcp",
+                        headers=auth_headers,
+                    )
+                    mcp_init_status, mcp_init_body = _http_full_stack(
+                        f"{base_url}/mcp",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "initialize",
+                            "params": {
+                                "protocolVersion": "2025-06-18",
+                                "capabilities": {},
+                                "clientInfo": {"name": "zero-probe", "version": "1.0"},
+                            },
+                        },
+                    )
+                    mcp_list_status, mcp_list_body = _http_full_stack(
+                        f"{base_url}/mcp",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                    )
+                    mcp_call_status, mcp_call_body = _http_full_stack(
+                        f"{base_url}/mcp",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "jsonrpc": "2.0",
+                            "id": 3,
+                            "method": "tools/call",
+                            "params": {"name": "python_eval", "arguments": {"expression": "2+2"}},
+                        },
+                    )
+                    if (
+                        mcp_st_status == 200
+                        and isinstance(json.loads(mcp_st_body), dict)
+                        and mcp_init_status == 200
+                        and (json.loads(mcp_init_body).get("result") or {}).get("protocolVersion") == "2025-06-18"
+                        and mcp_list_status == 200
+                        and "python_eval"
+                        in [
+                            tool.get("name")
+                            for tool in (json.loads(mcp_list_body).get("result") or {}).get("tools", [])
+                            if isinstance(tool, dict)
+                        ]
+                        and mcp_call_status == 200
+                        and (json.loads(mcp_call_body).get("result") or {}).get("isError") is False
+                        and str(
+                            (
+                                ((json.loads(mcp_call_body).get("result") or {}).get("structuredContent") or {}).get(
+                                    "result"
+                                )
+                                or {}
+                            ).get("result")
+                        )
+                        == "4"
+                    ):
+                        succeeded["mcp_jsonrpc"] += 1
+
+                    a2a_card_status, a2a_card_body = _http_full_stack(f"{base_url}/.well-known/agent-card.json")
+                    a2a_rpc_status, a2a_rpc_body = _http_full_stack(
+                        f"{base_url}/a2a",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"jsonrpc": "2.0", "id": f"zero-a2a-{index}", "method": "message/send"},
+                    )
+                    if (
+                        a2a_card_status == 200
+                        and json.loads(a2a_card_body).get("protocolVersion") == "0.3.0"
+                        and (json.loads(a2a_card_body).get("capabilities") or {}).get("streaming") is True
+                        and a2a_rpc_status == 200
+                        and (json.loads(a2a_rpc_body).get("error") or {}).get("code") == -32602
+                    ):
+                        succeeded["a2a_protocol"] += 1
+
+                    models_status, models_body = _http_full_stack(
+                        f"{base_url}/v1/models",
+                        headers=auth_headers,
+                    )
+                    chat_val_status, chat_val_body = _http_full_stack(
+                        f"{base_url}/v1/chat/completions",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "model": "deepseek-v4-pro",
+                            "messages": [{"role": "user", "content": "ping"}],
+                        },
+                    )
+                    if (
+                        models_status == 200
+                        and json.loads(models_body).get("object") == "list"
+                        and len(json.loads(models_body).get("data") or []) >= 1
+                        and chat_val_status == 400
+                        and json.loads(chat_val_body).get("code") == "missing_api_key"
+                    ):
+                        succeeded["chat_models_validation"] += 1
+
+                    proj_status, proj_body = _http_full_stack(
+                        f"{base_url}/api/workspace/projects",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={"name": f"zero-proj-{index}"},
+                    )
+                    exp_status, exp_body = _http_full_stack(
+                        f"{base_url}/api/workspace/exports",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "kind": "conversation",
+                            "format": "json",
+                            "conversation": {
+                                "title": f"zero-export-{index}",
+                                "messages": [{"role": "user", "content": "native parity check"}],
+                            },
+                        },
+                    )
+                    exp_id = str(((json.loads(exp_body).get("export") or {}) if exp_status == 200 else {}).get("exportId") or "")
+                    dl_ok = False
+                    if exp_id:
+                        dl_status, dl_body = _http_full_stack(
+                            f"{base_url}/api/workspace/exports/{exp_id}/download",
+                            headers=auth_headers,
+                        )
+                        dl_ok = dl_status == 200 and "native parity check" in dl_body
+                    if (
+                        proj_status == 200
+                        and json.loads(proj_body).get("ok") is True
+                        and bool((json.loads(proj_body).get("project") or {}).get("id"))
+                        and exp_status == 200
+                        and json.loads(exp_body).get("ok") is True
+                        and dl_ok
+                    ):
+                        succeeded["project_and_export_writes"] += 1
+
+                    sub_ok = True
+                    for sub_path in (
+                        "/api/traces",
+                        "/api/budget",
+                        "/api/tool-policy",
+                        "/api/semantic-cache/status",
+                        "/api/media",
+                        "/api/workspace/disaster-recovery/status",
+                        "/api/workspace/resilience/snapshot",
+                    ):
+                        sub_status, sub_body = _http_full_stack(f"{base_url}{sub_path}", headers=auth_headers)
+                        if sub_status != 200 or not isinstance(json.loads(sub_body), dict):
+                            sub_ok = False
+                            break
+                    if sub_ok:
+                        succeeded["observability_and_subsystem_reads"] += 1
+
                     unauth_skill_status, _ = _http_full_stack(
                         f"{base_url}/api/skills",
                         method="POST",
                         payload={"action": "builtin"},
                     )
                     if unauth_skill_status == 401:
+                        succeeded["refused_mutation"] += 1
+
+                    unauth_mcp_status, _ = _http_full_stack(
+                        f"{base_url}/mcp",
+                        method="POST",
+                        payload={"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
+                    )
+                    if unauth_mcp_status == 401:
                         succeeded["refused_mutation"] += 1
 
                     unauth_cutover_status, _ = _http_full_stack(f"{base_url}/api/cutover/status?domain=policy")
@@ -796,6 +995,12 @@ def measure_full_stack(
                     or succeeded["scheduler_status"] == 0
                     or succeeded["storage_writes"] == 0
                     or succeeded["federation_readiness"] == 0
+                    or succeeded["mcp_jsonrpc"] == 0
+                    or succeeded["a2a_protocol"] == 0
+                    or succeeded["chat_models_validation"] == 0
+                    or succeeded["rag_reindex_and_citation"] == 0
+                    or succeeded["project_and_export_writes"] == 0
+                    or succeeded["observability_and_subsystem_reads"] == 0
                 ):
                     raise MeasurementError(f"full-stack workload missing expected hits: {succeeded}")
                 if succeeded["refused_mutation"] == 0:
@@ -819,6 +1024,12 @@ def measure_full_stack(
         + succeeded["scheduler_status"]
         + succeeded["storage_writes"]
         + succeeded["federation_readiness"]
+        + succeeded["mcp_jsonrpc"]
+        + succeeded["a2a_protocol"]
+        + succeeded["chat_models_validation"]
+        + succeeded["rag_reindex_and_citation"]
+        + succeeded["project_and_export_writes"]
+        + succeeded["observability_and_subsystem_reads"]
         + succeeded["refused_mutation"]
     )
     if workload_operations < operations:
