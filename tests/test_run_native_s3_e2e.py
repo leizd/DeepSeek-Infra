@@ -90,11 +90,13 @@ def test_main_provisions_five_buckets_writes_report_and_fails_closed(
             harness_closed = True
 
     executed_envs: list[dict[str, str]] = []
+    executed_cmds: list[list[str]] = []
 
     def fake_run_guarded(cmd: list[str], *, cwd: Path, env: dict[str, str], check: bool, timeout: int) -> Any:
         _ = cwd, check, timeout
         if "--nocapture" in cmd:
             executed_envs.append(dict(env))
+            executed_cmds.append(list(cmd))
         return SimpleNamespace(returncode=0, stdout="")
 
     real_subproc_run = s3_e2e.subprocess.run
@@ -110,6 +112,7 @@ def test_main_provisions_five_buckets_writes_report_and_fails_closed(
             return SimpleNamespace(returncode=0, stdout="go version go1.27.1 linux/amd64\n")
         if cmd[:2] == ["go", "test"]:
             executed_envs.append(dict(kwargs["env"]))
+            executed_cmds.append(list(cmd))
             return SimpleNamespace(returncode=2, stdout="")
         raise AssertionError(f"unexpected subprocess command: {cmd}")
 
@@ -129,6 +132,7 @@ def test_main_provisions_five_buckets_writes_report_and_fails_closed(
     assert fed_env["DEEPSEEK_NATIVE_FED_FLEET_A_ENDPOINTS"] == "http://127.0.0.1:9101,http://127.0.0.1:9102"
     assert fed_env["DEEPSEEK_NATIVE_FED_FLEET_B_ENDPOINTS"] == "http://127.0.0.1:9104,http://127.0.0.1:9105"
     assert fed_env["DEEPSEEK_NATIVE_FED_BUCKET"].startswith("native-fed-")
+    assert any("ControllerTakeoverAndSignerRotation" in " ".join(cmd) for cmd in executed_cmds)
     assert len(created_buckets) == 7
     assert any(ep == "http://127.0.0.1:9104" and ak == "fleet-b-ak" for ep, _, ak, _ in created_buckets)
 

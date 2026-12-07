@@ -57,6 +57,8 @@ SUPPORTED_DOMAINS = (
     "authority_retention_store",
     "backup_catalog_store",
     "backup_dr_ledger_store",
+    "backup_retirement_store",
+    "backup_write_continuity_store",
     "memory_store",
     "reminders_store",
     "project_metadata_store",
@@ -73,6 +75,8 @@ S0_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("authority_retention_store", ".backup-authority-retention"),
     ("backup_catalog_store", ".backups"),
     ("backup_dr_ledger_store", ".backup-dr"),
+    ("backup_retirement_store", ".backup-retirements"),
+    ("backup_write_continuity_store", ".backup-continuity"),
 )
 CORE_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("memory_store", ".memory"),
@@ -558,11 +562,18 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     automation_mod: Any = None
     skills_mod: Any = None
     semantic_cache_mod: Any = None
+    retirement_mod: Any = None
+    continuity_mod: Any = None
     orig_proj_dir: Path | None = None
     orig_auto_dir: Path | None = None
     orig_skills_dir: Path | None = None
     orig_sc_dir: Path | None = None
     orig_sc_db: Path | None = None
+    orig_retire_dir: Path | None = None
+    orig_retire_db: Path | None = None
+    orig_retire_dirs_alias: Path | None = None
+    orig_retire_dbs_alias: Path | None = None
+    orig_cont_dir: Path | None = None
     try:
         projects_mod = importlib.import_module("deepseek_infra.infra.data.projects")
         automation_mod = importlib.import_module("deepseek_infra.infra.automation.registry")
@@ -583,6 +594,19 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         orig_sc_db = getattr(semantic_cache_mod, "SEMANTIC_CACHE_DB")
     except ModuleNotFoundError:
         semantic_cache_mod = None
+    try:
+        retirement_mod = importlib.import_module("deepseek_infra.infra.workspace.backup_retirement")
+        orig_retire_dir = getattr(retirement_mod, "RETIREMENT_DIR")
+        orig_retire_db = getattr(retirement_mod, "RETIREMENT_DB")
+        orig_retire_dirs_alias = getattr(retirement_mod, "RETIREMENTS_DIR")
+        orig_retire_dbs_alias = getattr(retirement_mod, "RETIREMENTS_DB")
+    except ModuleNotFoundError:
+        retirement_mod = None
+    try:
+        continuity_mod = importlib.import_module("deepseek_infra.infra.workspace.backup_write_continuity")
+        orig_cont_dir = getattr(continuity_mod, "CONTINUITY_DIR")
+    except ModuleNotFoundError:
+        continuity_mod = None
 
     try:
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_authoritative"
@@ -607,6 +631,16 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 "SEMANTIC_CACHE_DB",
                 legacy_root / ".semantic-cache" / "cache.sqlite3",
             )
+        retire_dir = legacy_root / ".backup-retirements"
+        retire_db = retire_dir / "retirements.sqlite3"
+        if retirement_mod is not None:
+            setattr(retirement_mod, "RETIREMENT_DIR", retire_dir)
+            setattr(retirement_mod, "RETIREMENT_DB", retire_db)
+            setattr(retirement_mod, "RETIREMENTS_DIR", retire_dir)
+            setattr(retirement_mod, "RETIREMENTS_DB", retire_db)
+        cont_dir = legacy_root / ".backup-continuity"
+        if continuity_mod is not None:
+            setattr(continuity_mod, "CONTINUITY_DIR", cont_dir)
         local_rag.LOCAL_RAG_DIR = legacy_root / ".local-rag"
         local_rag.LOCAL_RAG_DB = local_rag.LOCAL_RAG_DIR / "rag.sqlite3"
         local_rag.MEMORY_FILE = memory.MEMORY_FILE
@@ -666,6 +700,80 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             logical_bytes=2048,
         )
         _checkpoint_sqlite(backup_dr_ledger.EVIDENCE_DB)
+
+        if retirement_mod is not None:
+            seeded_retire = retirement_mod.create_copy_retirement_job(
+                "pol-legacy-1",
+                "bk-legacy-1",
+                "managed-local",
+                reason="legacy-retirement",
+            )
+            retirement_job_id = str(seeded_retire["jobId"])
+        else:
+            assert_python_writer_allowed("backup_retirement_store")
+            retire_dir.mkdir(parents=True, exist_ok=True)
+            retirement_job_id = f"retire_{secrets.token_hex(8)}"
+            conn = sqlite3.connect(str(retire_db))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS copy_retirement_jobs (
+                        job_id TEXT PRIMARY KEY,
+                        policy_id TEXT NOT NULL,
+                        backup_id TEXT NOT NULL,
+                        target_id TEXT NOT NULL,
+                        phase TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        error TEXT,
+                        reason TEXT,
+                        bytes_reclaimed INTEGER DEFAULT 0,
+                        sim_metadata TEXT
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO copy_retirement_jobs(
+                        job_id, policy_id, backup_id, target_id, phase, created_at,
+                        updated_at, error, reason, bytes_reclaimed, sim_metadata
+                    ) VALUES (?, ?, ?, ?, 'requested', '2026-11-09T00:00:00Z', '2026-11-09T00:00:00Z', NULL, ?, 0, '{}')
+                    """,
+                    (retirement_job_id, "pol-legacy-1", "bk-legacy-1", "managed-local", "legacy-retirement"),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        _checkpoint_sqlite(retire_db)
+
+        continuity_seed = {
+            "schemaVersion": 1,
+            "policyId": "pol-cont-1",
+            "policyRevision": 2,
+            "failoverEpoch": 1,
+            "configuredPrimaryTargetId": "managed-local",
+            "activeWriteTargetId": "managed-local",
+            "activeWriteTargetRole": "primary",
+            "lastFailoverAt": None,
+            "lastFailoverReason": None,
+            "lastFailbackAt": None,
+            "lastFailbackReason": None,
+            "primaryFirstHealthyAt": "2026-11-09T00:00:00Z",
+            "primaryLastHealthyAt": "2026-11-09T00:00:00Z",
+            "primaryConsecutiveHealthySeconds": 0.0,
+            "failoverActiveSince": None,
+            "targetLiveness": {},
+            "updatedAt": "2026-11-09T00:00:00Z",
+        }
+        if continuity_mod is not None:
+            continuity_mod.save_write_continuity_state("pol-cont-1", continuity_seed)
+        else:
+            assert_python_writer_allowed("backup_write_continuity_store")
+            cont_dir.mkdir(parents=True, exist_ok=True)
+            (cont_dir / "pol-cont-1.json").write_text(
+                json.dumps(continuity_seed, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
 
         seeded_memories = [
             {
@@ -852,6 +960,30 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 committed_at="2026-11-09T00:00:00Z",
             ),
         )
+        if retirement_mod is not None:
+            _assert_python_denied(
+                "backup_retirement_store",
+                lambda: retirement_mod.create_copy_retirement_job(
+                    "pol-blocked",
+                    "bk-blocked",
+                    "managed-local",
+                ),
+            )
+        else:
+            _assert_python_denied(
+                "backup_retirement_store",
+                lambda: assert_python_writer_allowed("backup_retirement_store"),
+            )
+        if continuity_mod is not None:
+            _assert_python_denied(
+                "backup_write_continuity_store",
+                lambda: continuity_mod.save_write_continuity_state("pol-cont-1", continuity_seed),
+            )
+        else:
+            _assert_python_denied(
+                "backup_write_continuity_store",
+                lambda: assert_python_writer_allowed("backup_write_continuity_store"),
+            )
         _assert_python_denied(
             "memory_store",
             lambda: memory.save_memories([]),
@@ -940,6 +1072,8 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             "backupIds": ["bk-legacy-1", "bk-legacy-2"],
             "pinnedBackupId": "bk-legacy-1",
             "drBackupId": "bk-legacy-1",
+            "retirementJobId": retirement_job_id,
+            "continuityPolicyId": "pol-cont-1",
             "memoryId": "mem-legacy-1",
             "ragMemoryItemId": "memory:mem-legacy-1",
             "reminderId": str(seeded_reminder["id"]),
@@ -968,6 +1102,15 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         if semantic_cache_mod is not None and orig_sc_dir is not None and orig_sc_db is not None:
             setattr(semantic_cache_mod, "SEMANTIC_CACHE_DIR", orig_sc_dir)
             setattr(semantic_cache_mod, "SEMANTIC_CACHE_DB", orig_sc_db)
+        if retirement_mod is not None and orig_retire_dir is not None and orig_retire_db is not None:
+            setattr(retirement_mod, "RETIREMENT_DIR", orig_retire_dir)
+            setattr(retirement_mod, "RETIREMENT_DB", orig_retire_db)
+            if orig_retire_dirs_alias is not None:
+                setattr(retirement_mod, "RETIREMENTS_DIR", orig_retire_dirs_alias)
+            if orig_retire_dbs_alias is not None:
+                setattr(retirement_mod, "RETIREMENTS_DB", orig_retire_dbs_alias)
+        if continuity_mod is not None and orig_cont_dir is not None:
+            setattr(continuity_mod, "CONTINUITY_DIR", orig_cont_dir)
         local_rag.LOCAL_RAG_DIR = orig_rag_dir
         local_rag.LOCAL_RAG_DB = orig_rag_db
         local_rag.MEMORY_FILE = orig_rag_mem
@@ -1086,6 +1229,24 @@ def verify_rust_store_cutover(
         # Phase 2: Fenced export/verify/snapshot/import + duplicate-import refusal.
         transferred = transfer_s0_stores(legacy_root, runtime_root, staging_dir)
         s0_records = transferred["s0Stores"]
+
+        policies_dir = runtime_root / ".backup-policies"
+        policies_dir.mkdir(parents=True, exist_ok=True)
+        (policies_dir / "pol-cont-1.json").write_text(
+            json.dumps(
+                {
+                    "policyId": "pol-cont-1",
+                    "name": "Continuity Policy",
+                    "primaryTargetId": "managed-local",
+                    "targetId": "managed-local",
+                    "policyRevision": 2,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
 
         def open_gateway(name: str, mode: str) -> GatewayProcess:
             return GatewayProcess(
@@ -1221,6 +1382,31 @@ def verify_rust_store_cutover(
             if s != 200 or "Legacy Seeded Export" not in raw:
                 raise CutoverVerificationError(f"legacy workspace export download mismatch: {s} {raw[:300]!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-retirements",
+                headers=auth_headers,
+            )
+            retire_list = _expect_status(s, 200, raw, context="python_authoritative backup retirements list")
+            retire_ids = {item.get("jobId") for item in retire_list.get("jobs", []) if isinstance(item, dict)}
+            if seeded["retirementJobId"] not in retire_ids:
+                raise CutoverVerificationError(f"legacy retirement job missing: {retire_list!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-retirements/{seeded['retirementJobId']}",
+                headers=auth_headers,
+            )
+            retire_one = _expect_status(s, 200, raw, context="python_authoritative backup retirement get")
+            if retire_one.get("policyId") != "pol-legacy-1" or retire_one.get("phase") != "requested":
+                raise CutoverVerificationError(f"legacy retirement job mismatch: {retire_one!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-policies/{seeded['continuityPolicyId']}/continuity",
+                headers=auth_headers,
+            )
+            cont_read = _expect_status(s, 200, raw, context="python_authoritative continuity read")
+            if cont_read.get("policyRevision") != 2 or cont_read.get("failoverEpoch") != 1:
+                raise CutoverVerificationError(f"legacy continuity state mismatch: {cont_read!r}")
+
             rust_skill_payload = _build_skill_payload("skill-rust-1", "Native Rust Skill")
 
             _expect_write_refusal(
@@ -1349,8 +1535,26 @@ def verify_rust_store_cutover(
                 expected_code="NATIVE_GENERATED_FILES_WRITE_NOT_OWNED",
                 context="python_authoritative generated_files_store write refusal",
             )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/backup-retirements",
+                payload={"policyId": "pol-rust-1", "backupId": "bk-rust-1", "targetId": "managed-local"},
+                expected_code="NATIVE_BACKUP_RETIREMENT_WRITE_NOT_OWNED",
+                context="python_authoritative backup_retirement_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path=f"/api/workspace/backup-policies/{seeded['continuityPolicyId']}/promote-primary",
+                payload={"targetId": "managed-local", "expectedPolicyRevision": 2, "expectedFailoverEpoch": 1},
+                expected_code="NATIVE_BACKUP_WRITE_CONTINUITY_WRITE_NOT_OWNED",
+                context="python_authoritative backup_write_continuity_store write refusal",
+            )
 
-        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 14 stores.
+        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 16 stores.
         with open_gateway("gateway-python-disabled-write", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -1530,7 +1734,45 @@ def verify_rust_store_cutover(
             if exp_created.get("ok") is not True or not rust_export_id:
                 raise CutoverVerificationError(f"workspace export create mismatch: {exp_created!r}")
 
-        # Phase 5: Restart deepseek-gateway and verify all 14 Rust store mutations persisted + delete paths.
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-retirements",
+                method="POST",
+                headers=auth_headers,
+                payload={
+                    "policyId": "pol-rust-1",
+                    "backupId": "bk-rust-1",
+                    "targetId": "managed-local",
+                    "reason": "rust-cutover-verify",
+                },
+            )
+            retire_created = _expect_status(s, 200, raw, context="python_disabled backup retirement create")
+            rust_retire_job_id = str(retire_created.get("jobId") or "")
+            if not rust_retire_job_id or retire_created.get("phase") != "requested":
+                raise CutoverVerificationError(f"backup retirement create mismatch: {retire_created!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-policies/{seeded['continuityPolicyId']}/promote-primary",
+                method="POST",
+                headers=auth_headers,
+                payload={"targetId": "managed-local", "expectedPolicyRevision": 2, "expectedFailoverEpoch": 99},
+            )
+            _expect_status(s, 412, raw, context="python_disabled continuity CAS mismatch refusal")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-policies/{seeded['continuityPolicyId']}/promote-primary",
+                method="POST",
+                headers=auth_headers,
+                payload={"targetId": "managed-local", "expectedPolicyRevision": 2, "expectedFailoverEpoch": 1},
+            )
+            cont_promoted = _expect_status(s, 200, raw, context="python_disabled continuity promote-primary")
+            if (
+                cont_promoted.get("status") != "promoted"
+                or cont_promoted.get("policyRevision") != 3
+                or cont_promoted.get("failoverEpoch") != 2
+            ):
+                raise CutoverVerificationError(f"continuity promotion mismatch: {cont_promoted!r}")
+
+        # Phase 5: Restart deepseek-gateway and verify all 16 Rust store mutations persisted + delete paths.
         with open_gateway("gateway-python-disabled-restart", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -1699,6 +1941,22 @@ def verify_rust_store_cutover(
             if s != 200 or "Native Rust Export" not in raw:
                 raise CutoverVerificationError(f"workspace export did not persist across restart: {s} {raw[:300]!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-retirements/{rust_retire_job_id}",
+                headers=auth_headers,
+            )
+            retire_persisted = _expect_status(s, 200, raw, context="restart backup retirement get")
+            if retire_persisted.get("reason") != "rust-cutover-verify" or retire_persisted.get("phase") != "requested":
+                raise CutoverVerificationError(f"backup retirement did not persist across restart: {retire_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-policies/{seeded['continuityPolicyId']}/continuity",
+                headers=auth_headers,
+            )
+            cont_persisted = _expect_status(s, 200, raw, context="restart continuity read")
+            if cont_persisted.get("policyRevision") != 3 or cont_persisted.get("failoverEpoch") != 2:
+                raise CutoverVerificationError(f"continuity promotion did not persist across restart: {cont_persisted!r}")
+
         # Phase 6: Offline fenced S0 rollback + post-rollback restart verification.
         rollback_records: dict[str, Any] = {}
         for store_id, info in s0_records.items():
@@ -1737,6 +1995,28 @@ def verify_rust_store_cutover(
             )
             _expect_status(s, 404, raw, context="post-rollback dr audit missing check")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-retirements",
+                headers=auth_headers,
+            )
+            rolled_retires = _expect_status(s, 200, raw, context="post-rollback backup retirements list")
+            if rolled_retires.get("jobs") != []:
+                raise CutoverVerificationError(f"expected empty retirements after rollback: {rolled_retires!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-retirements/{rust_retire_job_id}",
+                headers=auth_headers,
+            )
+            _expect_status(s, 404, raw, context="post-rollback backup retirement missing check")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-policies/{seeded['continuityPolicyId']}/continuity",
+                headers=auth_headers,
+            )
+            rolled_cont = _expect_status(s, 200, raw, context="post-rollback continuity read")
+            if rolled_cont.get("failoverEpoch") != 0 or rolled_cont.get("policyRevision") != 2:
+                raise CutoverVerificationError(f"expected default continuity after rollback: {rolled_cont!r}")
+
         domain_summary = {
             "authority_retention_store": {
                 "transfer": {
@@ -1767,6 +2047,30 @@ def verify_rust_store_cutover(
                 },
                 "authoritativeWrite": {"auditId": dr_audit_id, "targetId": "managed-local"},
                 "rollback": rollback_records["backup_dr_ledger_store"],
+            },
+            "backup_retirement_store": {
+                "transfer": {
+                    "entries": s0_records["backup_retirement_store"]["entries"],
+                    "exportDigest": s0_records["backup_retirement_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_retirement_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {"jobId": rust_retire_job_id, "policyId": "pol-rust-1"},
+                "rollback": rollback_records["backup_retirement_store"],
+            },
+            "backup_write_continuity_store": {
+                "transfer": {
+                    "entries": s0_records["backup_write_continuity_store"]["entries"],
+                    "exportDigest": s0_records["backup_write_continuity_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_write_continuity_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {
+                    "policyId": seeded["continuityPolicyId"],
+                    "policyRevision": 3,
+                    "failoverEpoch": 2,
+                },
+                "rollback": rollback_records["backup_write_continuity_store"],
             },
             "memory_store": {
                 "transfer": transferred["coreStores"]["memory_store"],

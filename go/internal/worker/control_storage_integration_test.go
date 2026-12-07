@@ -246,6 +246,354 @@ func TestRustWorkerPromotedControlWritesAndRecoversRealProviders(t *testing.T) {
 	}
 }
 
+func TestRustWorkerControllerTakeoverAndSignerRotationRealProviders(t *testing.T) {
+	binaryPath := os.Getenv("DEEPSEEK_TEST_RUST_WORKER_BINARY")
+	endpoints := strings.Split(os.Getenv("DEEPSEEK_NATIVE_S3_ENDPOINTS"), ",")
+	bucket := os.Getenv("DEEPSEEK_NATIVE_S3_BUCKET")
+	if binaryPath == "" || len(endpoints) != 3 || bucket == "" || os.Getenv("AWS_ACCESS_KEY_ID") == "" || os.Getenv("AWS_SECRET_ACCESS_KEY") == "" {
+		t.Fatal("default worker binary and three isolated real providers are required")
+	}
+	providerIdx := 0
+	if rawIdx := strings.TrimSpace(os.Getenv("DEEPSEEK_TEST_VERSIONED_PROVIDER_INDEX")); rawIdx != "" {
+		if parsed, err := strconv.Atoi(rawIdx); err == nil && parsed >= 0 && parsed < len(endpoints) {
+			providerIdx = parsed
+		}
+	}
+	endpoint := endpoints[providerIdx]
+	versioned := strconv.Itoa(providerIdx) == os.Getenv("DEEPSEEK_TEST_VERSIONED_PROVIDER_INDEX")
+
+	var clock atomic.Int64
+	clock.Store(time.Now().Unix())
+	controlDir := t.TempDir()
+	pub, promKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	promPub := base64.RawURLEncoding.EncodeToString(pub)
+	openControl := func(owner string) (*store.Control, error) {
+		return store.OpenControl(store.OpenOptions{
+			Path:                     controlDir,
+			Owner:                    owner,
+			AuthorizeCutover:         true,
+			Now:                      clock.Load,
+			LeaseSeconds:             600,
+			PromotionSignerPublicKey: promPub,
+			FleetID:                  "fleet-a",
+			Environment:              "test",
+		})
+	}
+
+	control1, err := openControl("native-provider-primary")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = control1.Close() })
+	checkpoint := &store.AuthorityCheckpoint{
+		Schema:                     store.ControlAuthoritySchema,
+		AuthorityGeneration:        1,
+		CreatedAt:                  time.Now().UTC().Format("2006-01-02T15:04:05Z"),
+		ControlSchemaVersion:       7,
+		Policies:                   []any{},
+		Targets:                    []any{},
+		ReceiptMutationGenerations: map[string]int64{},
+		PromotionEpochs:            map[string]int64{},
+		DrainGenerations:           map[string]int64{},
+		PlacementGenerations:       map[string]int64{},
+	}
+	checkpoint.PayloadDigest, err = store.ComputePayloadDigest(checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint.Digest, err = store.ComputeCheckpointDigest(checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, advanced, err := control1.ClaimControlAuthority(checkpoint); err != nil || !advanced {
+		t.Fatalf("claim authority: advanced=%v err=%v", advanced, err)
+	}
+	promoteLiveAction(t, control1, promKey, checkpoint)
+	fence1 := control1.Writer().FencingToken
+
+	root := t.TempDir()
+	public, bundleFile, passwordFile := provisionNativeControlSigner(t, binaryPath, root)
+	t.Setenv("DEEPSEEK_WORKER_AUTHORITY_SIGNER_PUBLIC_KEY", public)
+	t.Setenv("DEEPSEEK_WORKER_AUTHORITY_FLEET_ID", "fleet-a")
+	t.Setenv("DEEPSEEK_WORKER_AUTHORITY_ENVIRONMENT", "test")
+
+	reservation, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := reservation.Addr().String()
+	if err := reservation.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	prefix := "go-takeover-" + randomHex64(t)[:16]
+	workerEnv := func(fence int64, mat tlsMaterial, bearer string, expires time.Time, signerPub, signerBundle, signerPass string) []string {
+		env := make([]string, 0, 24)
+		for _, name := range []string{"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"} {
+			if value, found := os.LookupEnv(name); found {
+				env = append(env, name+"="+value)
+			}
+		}
+		return append(env,
+			"DEEPSEEK_WORKER_LISTEN="+target,
+			"DEEPSEEK_WORKER_STATE_ROOT="+root,
+			"DEEPSEEK_WORKER_AUTHORITY_SIGNER_PUBLIC_KEY="+signerPub,
+			"DEEPSEEK_WORKER_AUTHORITY_FLEET_ID=fleet-a",
+			"DEEPSEEK_WORKER_AUTHORITY_ENVIRONMENT=test",
+			"DEEPSEEK_WORKER_AUTHORITY_FENCING_TOKEN="+strconv.FormatInt(fence, 10),
+			"DEEPSEEK_WORKER_CONTROL_SIGNER_BUNDLE_FILE="+signerBundle,
+			"DEEPSEEK_WORKER_CONTROL_SIGNER_PASSPHRASE_FILE="+signerPass,
+			EnvWorkerTLSCertFile+"="+mat.certFile,
+			EnvWorkerTLSKeyFile+"="+mat.keyFile,
+			EnvWorkerServiceBearer+"="+bearer,
+			EnvWorkerServiceBearerExpires+"="+expires.Format("2006-01-02T15:04:05Z"),
+			EnvWorkerServiceName+"=go-control-plane",
+			EnvWorkerServiceRole+"=controller",
+			"DEEPSEEK_WORKER_S3_ENDPOINT="+endpoint,
+			"DEEPSEEK_WORKER_S3_BUCKET="+bucket,
+			"DEEPSEEK_WORKER_S3_PREFIX="+prefix,
+			"DEEPSEEK_WORKER_S3_REGION=us-east-1",
+			"DEEPSEEK_WORKER_S3_ACCESS_KEY="+os.Getenv("AWS_ACCESS_KEY_ID"),
+			"DEEPSEEK_WORKER_S3_SECRET_KEY="+os.Getenv("AWS_SECRET_ACCESS_KEY"),
+			"DEEPSEEK_WORKER_S3_ALLOW_HTTP_LOOPBACK=true",
+		)
+	}
+	startWorker := func(fence int64, mat tlsMaterial, bearer string, expires time.Time, signerPub, signerBundle, signerPass string) func() {
+		cmd := exec.Command(binaryPath)
+		hideTestWorker(cmd)
+		cmd.Env = workerEnv(fence, mat, bearer, expires, signerPub, signerBundle, signerPass)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		cmd.WaitDelay = 2 * time.Second
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		exited := make(chan error, 1)
+		go func() { exited <- cmd.Wait() }()
+		stopped := false
+		stop := func() {
+			if !stopped {
+				stopped = true
+				_ = cmd.Process.Kill()
+				<-exited
+			}
+		}
+		t.Cleanup(stop)
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			connection, err := net.DialTimeout("tcp", target, 100*time.Millisecond)
+			if err == nil {
+				_ = connection.Close()
+				return stop
+			}
+			select {
+			case err := <-exited:
+				stopped = true
+				t.Fatalf("worker exited before readiness: %v; %s", err, stderr.String())
+			default:
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("worker readiness timed out")
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+
+	newStorageReq := func(actionID, objectKey string, payload []byte) *actionv1.StorageMutationRequest {
+		digest := sha256.Sum256(payload)
+		return &actionv1.StorageMutationRequest{
+			Fence:          &commonv1.ActionFence{ActionId: actionID, ExecutionEpoch: 1},
+			OperationId:    randomHex64(t),
+			RequestId:      randomHex64(t),
+			Nonce:          randomHex64(t),
+			MutationType:   "PUT_CHUNK",
+			Provider:       "s3",
+			TargetIdentity: isolatedS3TargetIdentity(endpoint, bucket, prefix),
+			Bucket:         bucket,
+			Prefix:         prefix,
+			ObjectKey:      objectKey,
+			PayloadDigest:  hex.EncodeToString(digest[:]),
+			ExpectedLength: uint64(len(payload)),
+			Payload:        payload,
+			SchemaVersion:  1,
+			Precondition:   &actionv1.StoragePrecondition{ConditionType: actionv1.StorageConditionType_STORAGE_CONDITION_TYPE_CREATE_ONLY},
+		}
+	}
+
+	material1 := generateTLSMaterial(t, t.TempDir(), "deepseek-worker.test")
+	expires1 := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Second)
+	cfg1 := TLSDialConfig{Target: target, TrustRootFile: material1.caFile, ServerName: "deepseek-worker.test", BearerToken: tlsTestSecret, ExpiresAt: expires1}
+
+	stop := startWorker(fence1, material1, tlsTestSecret, expires1, public, bundleFile, passwordFile)
+	client1, err := DialTLS(cfg1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client1.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	payload1 := []byte("controller-1 primary payload before takeover")
+	req1 := newStorageReq("go-takeover-action-1", "takeover-object-1", payload1)
+	if err := control1.Put(store.Record{Domain: "action", ID: req1.Fence.ActionId, Revision: 1, ExecutionEpoch: 1, State: "PENDING"}); err != nil {
+		t.Fatal(err)
+	}
+	resp1, err := action.NewCoordinator(control1, client1, action.WithAuthoritative(true), action.WithNow(clock.Load)).ExecuteStorageAction(ctx, req1.Fence.ActionId, req1)
+	if err != nil {
+		t.Fatalf("primary controller write failed: %v", err)
+	}
+	rec1, exists, err := control1.Get("action", req1.Fence.ActionId)
+	if err != nil || !exists || rec1.State != "SUCCEEDED" {
+		t.Fatalf("primary action did not settle: exists=%v state=%s err=%v", exists, rec1.State, err)
+	}
+	status, body, etag1, version1 := readIsolatedS3(t, endpoint, bucket, prefix, req1.ObjectKey)
+	if status != http.StatusOK || !bytes.Equal(body, payload1) || strings.Trim(etag1, "\"") != strings.Trim(resp1.Etag, "\"") {
+		t.Fatalf("primary provider bytes/etag mismatch: status=%d", status)
+	}
+	if versioned && version1 == "" {
+		t.Fatal("versioned provider returned empty version for primary object")
+	}
+
+	// Phase 2: concurrent takeover refused while lease is live, allowed after close/expiry.
+	if concurrent, err := openControl("native-provider-takeover"); !errors.Is(err, store.ErrWriterFenceHeld) {
+		if concurrent != nil {
+			_ = concurrent.Close()
+		}
+		t.Fatalf("concurrent controller acquired live lease: %v", err)
+	}
+	_ = client1.Close()
+	if err := control1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stop()
+	clock.Store(clock.Load() + 601)
+
+	control2, err := openControl("native-provider-takeover")
+	if err != nil {
+		t.Fatalf("controller takeover after expiry failed: %v", err)
+	}
+	defer control2.Close()
+	fence2 := control2.Writer().FencingToken
+	if fence2 <= fence1 {
+		t.Fatalf("takeover did not advance fencing token: fence1=%d fence2=%d", fence1, fence2)
+	}
+	if err := control1.Put(store.Record{Domain: "action", ID: "stale-writer-probe", Revision: 1, ExecutionEpoch: 1, State: "PENDING"}); !errors.Is(err, store.ErrWriterFenceHeld) {
+		t.Fatalf("closed controller write was not fenced: %v", err)
+	}
+	if cutover, err := control2.GetCutover("action"); err != nil || cutover.State != store.CutoverGoAuthoritative {
+		t.Fatalf("cutover state lost across controller takeover: state=%v err=%v", cutover.State, err)
+	}
+
+	// Phase 3: restart worker on advanced fence, verify stale fence rejected and receipt/object preserved.
+	stop = startWorker(fence2, material1, tlsTestSecret, expires1, public, bundleFile, passwordFile)
+	client2, err := DialTLS(cfg1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client2.Close()
+
+	staleReq := newStorageReq("go-stale-fence-action", "stale-fence-object", []byte("stale-fence"))
+	if _, err := client2.AuthorizeStorage(ctx, staleReq, 1, fence1); err == nil {
+		t.Fatal("worker authorized request under stale fencing token")
+	}
+	queried1, err := client2.QueryStorageEffect(ctx, req1.Fence, req1.OperationId, "")
+	if err != nil || !proto.Equal(resp1, queried1) {
+		t.Fatalf("receipt mismatch after controller takeover: %v", err)
+	}
+	status, body, checkETag1, checkVersion1 := readIsolatedS3(t, endpoint, bucket, prefix, req1.ObjectKey)
+	if status != http.StatusOK || !bytes.Equal(body, payload1) || checkETag1 != etag1 || checkVersion1 != version1 {
+		t.Fatal("controller takeover modified primary provider object")
+	}
+
+	payload2 := []byte("controller-2 takeover payload")
+	req2 := newStorageReq("go-takeover-action-2", "takeover-object-2", payload2)
+	if err := control2.Put(store.Record{Domain: "action", ID: req2.Fence.ActionId, Revision: 1, ExecutionEpoch: 1, State: "PENDING"}); err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := action.NewCoordinator(control2, client2, action.WithAuthoritative(true), action.WithNow(clock.Load)).ExecuteStorageAction(ctx, req2.Fence.ActionId, req2)
+	if err != nil {
+		t.Fatalf("takeover controller write failed: %v", err)
+	}
+	rec2, exists, err := control2.Get("action", req2.Fence.ActionId)
+	if err != nil || !exists || rec2.State != "SUCCEEDED" {
+		t.Fatalf("takeover action did not settle: exists=%v state=%s err=%v", exists, rec2.State, err)
+	}
+	status, body, etag2, _ := readIsolatedS3(t, endpoint, bucket, prefix, req2.ObjectKey)
+	if status != http.StatusOK || !bytes.Equal(body, payload2) || strings.Trim(etag2, "\"") != strings.Trim(resp2.Etag, "\"") {
+		t.Fatalf("takeover provider bytes/etag mismatch: status=%d", status)
+	}
+	_ = client2.Close()
+	stop()
+
+	// Phase 4: unauthorized authority signer substitution must fail closed on worker startup.
+	otherPublic, otherBundle, otherPass := provisionNativeControlSigner(t, binaryPath, t.TempDir())
+	swapCtx, swapCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer swapCancel()
+	swapCmd := exec.CommandContext(swapCtx, binaryPath)
+	hideTestWorker(swapCmd)
+	swapCmd.Env = workerEnv(fence2, material1, tlsTestSecret, expires1, otherPublic, otherBundle, otherPass)
+	if swapOut, swapErr := swapCmd.CombinedOutput(); swapErr == nil {
+		t.Fatalf("worker accepted mismatched authority signer: %s", swapOut)
+	}
+
+	// Phase 5: rotate TLS CA/cert + service bearer, verify stale creds fail closed and rotated creds succeed.
+	material2 := generateTLSMaterial(t, t.TempDir(), "deepseek-worker.test")
+	rotatedSecret := "rotated-native-worker-bearer-" + randomHex64(t)[:16]
+	expires2 := time.Now().UTC().Add(15 * time.Minute).Truncate(time.Second)
+	cfg2 := TLSDialConfig{Target: target, TrustRootFile: material2.caFile, ServerName: "deepseek-worker.test", BearerToken: rotatedSecret, ExpiresAt: expires2}
+	stop = startWorker(fence2, material2, rotatedSecret, expires2, public, bundleFile, passwordFile)
+
+	if oldCAClient, dialErr := DialTLS(cfg1); dialErr == nil {
+		_, queryErr := oldCAClient.QueryStorageEffect(ctx, req1.Fence, req1.OperationId, "")
+		_ = oldCAClient.Close()
+		if queryErr == nil {
+			t.Fatal("stale TLS CA succeeded after credential rotation")
+		}
+	}
+	cfgWrongBearer := TLSDialConfig{Target: target, TrustRootFile: material2.caFile, ServerName: "deepseek-worker.test", BearerToken: tlsTestSecret, ExpiresAt: expires2}
+	if wrongBearerClient, dialErr := DialTLS(cfgWrongBearer); dialErr == nil {
+		_, queryErr := wrongBearerClient.QueryStorageEffect(ctx, req1.Fence, req1.OperationId, "")
+		_ = wrongBearerClient.Close()
+		if queryErr == nil {
+			t.Fatal("stale bearer token succeeded after credential rotation")
+		}
+	}
+
+	clientRotated, err := DialTLS(cfg2)
+	if err != nil {
+		t.Fatalf("dial with rotated TLS/bearer failed: %v", err)
+	}
+	defer clientRotated.Close()
+	if q1, err := clientRotated.QueryStorageEffect(ctx, req1.Fence, req1.OperationId, ""); err != nil || !proto.Equal(resp1, q1) {
+		t.Fatalf("post-rotation receipt 1 mismatch: %v", err)
+	}
+	if q2, err := clientRotated.QueryStorageEffect(ctx, req2.Fence, req2.OperationId, ""); err != nil || !proto.Equal(resp2, q2) {
+		t.Fatalf("post-rotation receipt 2 mismatch: %v", err)
+	}
+
+	payload3 := []byte("controller-2 rotated credential payload")
+	req3 := newStorageReq("go-rotated-cred-action-3", "rotated-cred-object-3", payload3)
+	if err := control2.Put(store.Record{Domain: "action", ID: req3.Fence.ActionId, Revision: 1, ExecutionEpoch: 1, State: "PENDING"}); err != nil {
+		t.Fatal(err)
+	}
+	resp3, err := action.NewCoordinator(control2, clientRotated, action.WithAuthoritative(true), action.WithNow(clock.Load)).ExecuteStorageAction(ctx, req3.Fence.ActionId, req3)
+	if err != nil {
+		t.Fatalf("post-rotation controller write failed: %v", err)
+	}
+	status, body, etag3, version3 := readIsolatedS3(t, endpoint, bucket, prefix, req3.ObjectKey)
+	if status != http.StatusOK || !bytes.Equal(body, payload3) || strings.Trim(etag3, "\"") != strings.Trim(resp3.Etag, "\"") {
+		t.Fatalf("post-rotation provider bytes/etag mismatch: status=%d", status)
+	}
+	if versioned && version3 == "" {
+		t.Fatal("versioned provider returned empty version after rotation")
+	}
+	t.Logf("real Go controller takeover & credential rotation: fence %d->%d, stale fence/signer/TLS/bearer rejected, zero duplicate effects", fence1, fence2)
+}
+
 func provisionNativeControlSigner(t *testing.T, workerBinary, root string) (string, string, string) {
 	t.Helper()
 	bundleFile := filepath.Join(root, "control-key.encrypted.json")

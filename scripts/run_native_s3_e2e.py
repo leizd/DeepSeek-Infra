@@ -147,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         "-tags=integration",
         "-race",
         "-run",
-        "^TestRustWorkerPromotedControlWritesAndRecoversRealProviders$",
+        "^TestRustWorker(PromotedControlWritesAndRecovers|ControllerTakeoverAndSignerRotation)RealProviders$",
         "-count=1",
         "-v",
         "-timeout=15m",
