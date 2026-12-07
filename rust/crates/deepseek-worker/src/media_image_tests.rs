@@ -10,7 +10,7 @@ fn streamed_image_keeps_exact_bytes_and_rejects_changed_retained_content() {
         Ok(())
     })
     .unwrap();
-    let expected_dir = fs::canonicalize(std::env::temp_dir()).unwrap();
+    let expected_dir = canonical_temp_dir().unwrap();
     if let Image::Temporary { file, .. } = &image {
         assert!(file.path().starts_with(&expected_dir));
         reject_links(file.path()).unwrap();

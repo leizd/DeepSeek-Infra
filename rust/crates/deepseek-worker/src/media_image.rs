@@ -160,6 +160,23 @@ fn open_verified(path: &Path, identity: &Identity) -> Result<Box<dyn Read + Send
     }))
 }
 
+fn canonical_temp_dir() -> Result<PathBuf, Status> {
+    let raw = std::env::temp_dir();
+    let candidate = if raw.as_os_str().is_empty() {
+        #[cfg(unix)]
+        {
+            PathBuf::from("/tmp")
+        }
+        #[cfg(not(unix))]
+        {
+            raw
+        }
+    } else {
+        raw
+    };
+    fs::canonicalize(&candidate).map_err(|_| invalid())
+}
+
 impl Image {
     pub(super) fn build(
         write: impl FnOnce(&mut dyn Write) -> Result<(), Status>,
@@ -167,9 +184,9 @@ impl Image {
         let _phase = crate::media_phase_timing::Phase::start("image.build");
         // Canonicalize the OS temp directory before creating the temporary image so
         // system symlinked temp roots (for example macOS `/var/folders/...` -> `/private/var/folders/...`)
-        // do not trip `open_verified`'s `reject_links` ancestor check while still
-        // rejecting any symlink planted inside the resolved temp directory.
-        let temp_dir = fs::canonicalize(std::env::temp_dir()).map_err(|_| invalid())?;
+        // do not trip `open_verified`'s `reject_links` ancestor check, while falling
+        // back to `/tmp` on Unix if a launcher passed an empty `TMPDIR=""`.
+        let temp_dir = canonical_temp_dir()?;
         let mut file = tempfile::NamedTempFile::new_in(&temp_dir).map_err(|_| invalid())?;
         let mut output = BufWriter::with_capacity(64 * 1024, DigestWriter::new(file.as_file_mut()));
         write(&mut output)?;
