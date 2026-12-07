@@ -11,12 +11,13 @@ import pytest
 
 from deepseek_infra.infra.automation import registry as automation_registry
 from deepseek_infra.infra.data import memory, projects, reminders
-from deepseek_infra.infra.gateway import budget_manager, semantic_cache
+from deepseek_infra.infra.gateway import budget_manager, resiliency, scheduler, semantic_cache
 from deepseek_infra.infra.media import library as media_library
+from deepseek_infra.infra.native_runtime import authority
 from deepseek_infra.infra.observability import observability
 from deepseek_infra.infra.rag import files as rag_files, local_rag
 from deepseek_infra.infra.skills import registry as skills_registry
-from deepseek_infra.infra.tool_runtime import tool_policy
+from deepseek_infra.infra.tool_runtime import search as tool_search, tool_policy
 from deepseek_infra.infra.workspace import (
     authority_retention,
     autonomous_action_policy,
@@ -33,7 +34,9 @@ from deepseek_infra.infra.workspace import (
     backups,
     resilience_action_journal,
     resilience_capacity_history,
+    resilience_cost_model,
     resilience_forecast_registry,
+    resilience_placement_optimizer,
     resilience_risk_observations,
     resilience_scheduler_service,
     resilience_slo_ledger,
@@ -80,6 +83,16 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
         "tool_audit_log": tool_policy.TOOL_POLICY_AUDIT_LOG,
         "file_cache_dir": rag_files.FILE_CACHE_DIR,
         "media_dir": media_library.MEDIA_DIR,
+        "sched_dir": scheduler.SCHEDULER_DIR,
+        "sched_db": scheduler.SCHEDULER_DB,
+        "req_q_dir": resiliency.GATEWAY_REQUEST_QUEUE_DIR,
+        "req_q_db": resiliency.GATEWAY_REQUEST_QUEUE_DB,
+        "cost_dir": resilience_cost_model.COST_MODEL_DIR,
+        "cost_db": resilience_cost_model.COST_MODEL_DB,
+        "opt_dir": resilience_placement_optimizer.OPTIMIZER_DIR,
+        "opt_db": resilience_placement_optimizer.OPTIMIZER_DB,
+        "search_cache_dir": tool_search.SEARCH_CACHE_DIR,
+        "policy_file": autonomous_action_policy.POLICY_FILE,
         "mem_dir": memory.MEMORY_DIR,
         "mem_file": memory.MEMORY_FILE,
         "rem_dir": reminders.REMINDERS_DIR,
@@ -104,7 +117,8 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     legacy_root = tmp_path / "legacy-seed"
     seeded = verifier.seed_legacy_stores(legacy_root)
 
-    assert seeded["mechanicalDenialsVerified"] == 32
+    assert set(verifier.SUPPORTED_DOMAINS) == set(authority.RUST_DATA_DOMAINS)
+    assert seeded["mechanicalDenialsVerified"] == 40
     assert (legacy_root / ".backup-authority-retention" / "policy.json").is_file()
     assert (legacy_root / ".backups" / "catalog" / "catalog-v1.jsonl").is_file()
     assert (legacy_root / ".backup-dr" / "evidence.sqlite3").is_file()
@@ -133,6 +147,14 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     assert (legacy_root / ".file-cache" / "file-legacy-1.json").is_file()
     assert (legacy_root / ".media" / "library.json").is_file()
     assert (legacy_root / ".media" / "segments" / "media-legacy-1.json").is_file()
+    assert (legacy_root / ".scheduler" / "scheduler.sqlite3").is_file()
+    assert (legacy_root / ".request-queue" / "queue.sqlite3").is_file()
+    assert (legacy_root / ".backup-mirror" / "legacy-sentinel.json").is_file()
+    assert (legacy_root / ".resilience-policy" / "autonomous_policy.json").is_file()
+    assert (legacy_root / ".resilience-cost" / "cost.sqlite3").is_file()
+    assert (legacy_root / ".resilience-optimizer" / "optimizer.sqlite3").is_file()
+    assert any((legacy_root / ".search-cache").iterdir())
+    assert (legacy_root / ".browser-audit" / "audit.jsonl").is_file()
     assert (legacy_root / ".memory" / "memories.json").is_file()
     assert (legacy_root / ".reminders" / "reminders.json").is_file()
     assert (legacy_root / ".projects" / str(seeded["projectId"]) / "project.json").is_file()
@@ -178,6 +200,16 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     assert tool_policy.TOOL_POLICY_AUDIT_LOG == before["tool_audit_log"]
     assert rag_files.FILE_CACHE_DIR == before["file_cache_dir"]
     assert media_library.MEDIA_DIR == before["media_dir"]
+    assert scheduler.SCHEDULER_DIR == before["sched_dir"]
+    assert scheduler.SCHEDULER_DB == before["sched_db"]
+    assert resiliency.GATEWAY_REQUEST_QUEUE_DIR == before["req_q_dir"]
+    assert resiliency.GATEWAY_REQUEST_QUEUE_DB == before["req_q_db"]
+    assert resilience_cost_model.COST_MODEL_DIR == before["cost_dir"]
+    assert resilience_cost_model.COST_MODEL_DB == before["cost_db"]
+    assert resilience_placement_optimizer.OPTIMIZER_DIR == before["opt_dir"]
+    assert resilience_placement_optimizer.OPTIMIZER_DB == before["opt_db"]
+    assert tool_search.SEARCH_CACHE_DIR == before["search_cache_dir"]
+    assert autonomous_action_policy.POLICY_FILE == before["policy_file"]
     assert memory.MEMORY_DIR == before["mem_dir"]
     assert memory.MEMORY_FILE == before["mem_file"]
     assert reminders.REMINDERS_DIR == before["rem_dir"]
@@ -229,6 +261,11 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
             "deepseek_infra.infra.tool_runtime.tool_policy",
             "deepseek_infra.infra.rag.files",
             "deepseek_infra.infra.media.library",
+            "deepseek_infra.infra.gateway.scheduler",
+            "deepseek_infra.infra.gateway.resiliency",
+            "deepseek_infra.infra.workspace.resilience_cost_model",
+            "deepseek_infra.infra.workspace.resilience_placement_optimizer",
+            "deepseek_infra.infra.tool_runtime.search",
         }:
             raise ModuleNotFoundError("No module named 'defusedxml'")
         return real_import(name, package)
@@ -236,7 +273,7 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
     monkeypatch.setattr(verifier.importlib, "import_module", fake_import)
     legacy_root = tmp_path / "legacy-bare"
     seeded = verifier.seed_legacy_stores(legacy_root)
-    assert seeded["mechanicalDenialsVerified"] == 32
+    assert seeded["mechanicalDenialsVerified"] == 40
     assert (legacy_root / ".projects" / str(seeded["projectId"]) / "project.json").is_file()
     assert (legacy_root / ".automation" / "automations.json").is_file()
     assert (legacy_root / ".skills" / "custom" / "skill-legacy-1.json").is_file()
@@ -266,6 +303,14 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
     assert (legacy_root / ".file-cache" / "file-legacy-1.json").is_file()
     assert (legacy_root / ".media" / "library.json").is_file()
     assert (legacy_root / ".media" / "segments" / "media-legacy-1.json").is_file()
+    assert (legacy_root / ".scheduler" / "scheduler.sqlite3").is_file()
+    assert (legacy_root / ".request-queue" / "queue.sqlite3").is_file()
+    assert (legacy_root / ".backup-mirror" / "legacy-sentinel.json").is_file()
+    assert (legacy_root / ".resilience-policy" / "autonomous_policy.json").is_file()
+    assert (legacy_root / ".resilience-cost" / "cost.sqlite3").is_file()
+    assert (legacy_root / ".resilience-optimizer" / "optimizer.sqlite3").is_file()
+    assert (legacy_root / ".search-cache" / "legacy-search.json").is_file()
+    assert (legacy_root / ".browser-audit" / "audit.jsonl").is_file()
 
 
 def test_transfer_s0_stores_round_trip_duplicate_refusal_and_rollback(tmp_path: Path) -> None:
@@ -842,6 +887,36 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
         if path == "/api/media/media-legacy-1/segments" and method == "GET":
             return 200, {}, json.dumps({"ok": True, "segments": [{"type": "caption", "text": "Legacy media caption"}]})
 
+        if path == "/api/scheduler" and method == "GET":
+            return 200, {}, json.dumps(
+                {
+                    "ok": True,
+                    "scheduler": {"dlq": {"count": 1}},
+                    "deadLetters": [{"id": "dlq-legacy-1", "reason": "legacy-shed"}],
+                }
+            )
+
+        if path == "/api/gateway/status" and method == "GET":
+            if mode != "python_disabled":
+                return 200, {}, json.dumps({"ok": True, "gateway": {"requestQueue": {"ported": False}}})
+            return 200, {}, json.dumps(
+                {
+                    "ok": True,
+                    "gateway": {
+                        "requestQueue": {"enabled": True, "counts": {"pending": 1}},
+                        "scheduler": {"dlq": {"count": 1}},
+                    },
+                }
+            )
+
+        if path == "/api/workspace/backup-mirrors" and method == "GET":
+            if mode != "python_disabled":
+                return 503, {}, json.dumps({"code": "GO_CONTROL_PROXY_NOT_READY", "error": "not mounted"})
+            return 200, {}, json.dumps({"mirrors": []})
+
+        if path == "/api/workspace/resilience/optimizer" and method == "GET":
+            return 200, {}, json.dumps({"recommendations": []})
+
         raise AssertionError(f"Unhandled mocked request: {method} {path}")
 
     monkeypatch.setattr(verifier, "GatewayProcess", _FakeGateway)
@@ -871,7 +946,7 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
     assert report["schema"] == verifier.SCHEMA
     assert report["ok"] is True
     assert report["status"] == "PASS"
-    assert report["mechanicalDenialsVerified"] == 32
+    assert report["mechanicalDenialsVerified"] == 40
     assert set(report["domains"]) == set(verifier.SUPPORTED_DOMAINS)
 
 

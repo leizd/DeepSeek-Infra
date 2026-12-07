@@ -90,6 +90,14 @@ SUPPORTED_DOMAINS = (
     "tool_audit_store",
     "file_cache_store",
     "media_library_store",
+    "scheduler_dlq_store",
+    "request_queue_store",
+    "frontend_mirror_store",
+    "resilience_policy_store",
+    "resilience_cost_store",
+    "resilience_optimizer_store",
+    "search_cache_store",
+    "browser_state_store",
 )
 S0_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("authority_retention_store", ".backup-authority-retention"),
@@ -126,6 +134,14 @@ CORE_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("tool_audit_store", ".tool-audit"),
     ("file_cache_store", ".file-cache"),
     ("media_library_store", ".media"),
+    ("scheduler_dlq_store", ".scheduler"),
+    ("request_queue_store", ".request-queue"),
+    ("frontend_mirror_store", ".backup-mirror"),
+    ("resilience_policy_store", ".resilience-policy"),
+    ("resilience_cost_store", ".resilience-cost"),
+    ("resilience_optimizer_store", ".resilience-optimizer"),
+    ("search_cache_store", ".search-cache"),
+    ("browser_state_store", ".browser-audit"),
 )
 TEST_AGE_RECIPIENT = "age1fu59d59ghmr8x2t5dyzjs9xdcjgnakujp7mjy7cz2v7fq6vjqypskh4e62"
 KEEP_MUTATION_CLASSES = [
@@ -663,6 +679,7 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     orig_journal_dir = resilience_action_journal.JOURNAL_DIR
     orig_journal_db = resilience_action_journal.JOURNAL_DB
     orig_policy_dir = autonomous_action_policy.POLICY_DIR
+    orig_policy_file = autonomous_action_policy.POLICY_FILE
 
     projects_mod: Any = None
     automation_mod: Any = None
@@ -687,6 +704,11 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     tool_policy_mod: Any = None
     rag_files_mod: Any = None
     media_lib_mod: Any = None
+    scheduler_mod: Any = None
+    resiliency_mod: Any = None
+    res_cost_mod: Any = None
+    res_opt_mod: Any = None
+    search_mod: Any = None
     orig_proj_dir: Path | None = None
     orig_auto_dir: Path | None = None
     orig_skills_dir: Path | None = None
@@ -726,6 +748,15 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     orig_tool_audit_log: Path | None = None
     orig_file_cache_dir: Path | None = None
     orig_media_dir: Path | None = None
+    orig_sched_dir: Path | None = None
+    orig_sched_db: Path | None = None
+    orig_req_q_dir: Path | None = None
+    orig_req_q_db: Path | None = None
+    orig_cost_dir: Path | None = None
+    orig_cost_db: Path | None = None
+    orig_opt_dir: Path | None = None
+    orig_opt_db: Path | None = None
+    orig_search_cache_dir: Path | None = None
     try:
         projects_mod = importlib.import_module("deepseek_infra.infra.data.projects")
         automation_mod = importlib.import_module("deepseek_infra.infra.automation.registry")
@@ -856,6 +887,35 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         orig_media_dir = getattr(media_lib_mod, "MEDIA_DIR")
     except ModuleNotFoundError:
         media_lib_mod = None
+    try:
+        scheduler_mod = importlib.import_module("deepseek_infra.infra.gateway.scheduler")
+        orig_sched_dir = getattr(scheduler_mod, "SCHEDULER_DIR")
+        orig_sched_db = getattr(scheduler_mod, "SCHEDULER_DB")
+    except ModuleNotFoundError:
+        scheduler_mod = None
+    try:
+        resiliency_mod = importlib.import_module("deepseek_infra.infra.gateway.resiliency")
+        orig_req_q_dir = getattr(resiliency_mod, "GATEWAY_REQUEST_QUEUE_DIR")
+        orig_req_q_db = getattr(resiliency_mod, "GATEWAY_REQUEST_QUEUE_DB")
+    except ModuleNotFoundError:
+        resiliency_mod = None
+    try:
+        res_cost_mod = importlib.import_module("deepseek_infra.infra.workspace.resilience_cost_model")
+        orig_cost_dir = getattr(res_cost_mod, "COST_MODEL_DIR")
+        orig_cost_db = getattr(res_cost_mod, "COST_MODEL_DB")
+    except ModuleNotFoundError:
+        res_cost_mod = None
+    try:
+        res_opt_mod = importlib.import_module("deepseek_infra.infra.workspace.resilience_placement_optimizer")
+        orig_opt_dir = getattr(res_opt_mod, "OPTIMIZER_DIR")
+        orig_opt_db = getattr(res_opt_mod, "OPTIMIZER_DB")
+    except ModuleNotFoundError:
+        res_opt_mod = None
+    try:
+        search_mod = importlib.import_module("deepseek_infra.infra.tool_runtime.search")
+        orig_search_cache_dir = getattr(search_mod, "SEARCH_CACHE_DIR")
+    except ModuleNotFoundError:
+        search_mod = None
 
     try:
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_authoritative"
@@ -961,6 +1021,31 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         media_dir = legacy_root / ".media"
         if media_lib_mod is not None:
             setattr(media_lib_mod, "MEDIA_DIR", media_dir)
+        sched_dir = legacy_root / ".scheduler"
+        sched_db = sched_dir / "scheduler.sqlite3"
+        if scheduler_mod is not None:
+            setattr(scheduler_mod, "SCHEDULER_DIR", sched_dir)
+            setattr(scheduler_mod, "SCHEDULER_DB", sched_db)
+        req_q_dir = legacy_root / ".request-queue"
+        req_q_db = req_q_dir / "queue.sqlite3"
+        if resiliency_mod is not None:
+            setattr(resiliency_mod, "GATEWAY_REQUEST_QUEUE_DIR", req_q_dir)
+            setattr(resiliency_mod, "GATEWAY_REQUEST_QUEUE_DB", req_q_db)
+        cost_dir = legacy_root / ".resilience-cost"
+        cost_db = cost_dir / "cost.sqlite3"
+        if res_cost_mod is not None:
+            setattr(res_cost_mod, "COST_MODEL_DIR", cost_dir)
+            setattr(res_cost_mod, "COST_MODEL_DB", cost_db)
+        opt_dir = legacy_root / ".resilience-optimizer"
+        opt_db = opt_dir / "optimizer.sqlite3"
+        if res_opt_mod is not None:
+            setattr(res_opt_mod, "OPTIMIZER_DIR", opt_dir)
+            setattr(res_opt_mod, "OPTIMIZER_DB", opt_db)
+        search_cache_dir = legacy_root / ".search-cache"
+        if search_mod is not None:
+            setattr(search_mod, "SEARCH_CACHE_DIR", search_cache_dir)
+        mirror_dir = legacy_root / ".backup-mirror"
+        browser_audit_dir = legacy_root / ".browser-audit"
         local_rag.LOCAL_RAG_DIR = legacy_root / ".local-rag"
         local_rag.LOCAL_RAG_DB = local_rag.LOCAL_RAG_DIR / "rag.sqlite3"
         local_rag.MEMORY_FILE = memory.MEMORY_FILE
@@ -979,6 +1064,7 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             resilience_action_journal.JOURNAL_DIR / "journal.sqlite3"
         )
         autonomous_action_policy.POLICY_DIR = legacy_root / ".resilience-policy"
+        autonomous_action_policy.POLICY_FILE = autonomous_action_policy.POLICY_DIR / "autonomous_policy.json"
 
         seeded_policy = authority_retention.put_authority_retention_policy(
             {
@@ -1916,6 +2002,171 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 encoding="utf-8",
             )
 
+        assert_python_writer_allowed("scheduler_dlq_store")
+        sched_dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(sched_db))
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scheduler_dead_letters (
+                    id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    key TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    priority INTEGER NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    detail TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO scheduler_dead_letters(
+                    id, kind, key, reason, attempts, priority, created_at, detail
+                ) VALUES ('dlq-legacy-1', 'chat', 'k1', 'legacy-shed', 1, 0, 1794182400.0, 'seeded')
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        _checkpoint_sqlite(sched_db)
+
+        assert_python_writer_allowed("request_queue_store")
+        req_q_dir.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(req_q_db))
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS request_queue_items (
+                    queue_id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL,
+                    next_attempt_at REAL NOT NULL DEFAULT 0,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    result_json TEXT NOT NULL DEFAULT '{}',
+                    last_error TEXT NOT NULL DEFAULT '',
+                    idempotency_key TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO request_queue_items(
+                    queue_id, kind, status, attempt_count, max_attempts, next_attempt_at,
+                    created_at, updated_at, payload_json, result_json, last_error, idempotency_key
+                ) VALUES (
+                    'rq-legacy-1', 'chat', 'pending', 0, 3, 0.0,
+                    1794182400.0, 1794182400.0, '{}', '{}', '', 'idem-legacy-1'
+                )
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        _checkpoint_sqlite(req_q_db)
+
+        assert_python_writer_allowed("frontend_mirror_store")
+        mirror_dir.mkdir(parents=True, exist_ok=True)
+        (mirror_dir / "legacy-sentinel.json").write_text(
+            json.dumps({"schemaVersion": 1, "seededBy": "legacy-python"}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+        autonomous_action_policy.set_autonomous_action_policy({"enabled": True})
+
+        price_catalog = {
+            "priceCatalogVersion": 1,
+            "targets": {"managed-local": {"storageUsdPerGbMonth": 0.023}},
+        }
+        if res_cost_mod is not None:
+            res_cost_mod.put_price_catalog(price_catalog)
+        else:
+            assert_python_writer_allowed("resilience_cost_store")
+            cost_dir.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(cost_db))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS resilience_price_catalogs (
+                        price_catalog_version INTEGER PRIMARY KEY,
+                        catalog_json TEXT NOT NULL,
+                        catalog_digest TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO resilience_price_catalogs(
+                        price_catalog_version, catalog_json, catalog_digest, created_at
+                    ) VALUES (1, ?, 'cost-digest-legacy-1', '2026-11-09T00:00:00Z')
+                    """,
+                    (json.dumps(price_catalog, sort_keys=True),),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        _checkpoint_sqlite(cost_db)
+
+        if res_opt_mod is not None:
+            res_opt_mod.record_realized_optimization(
+                "opt-plan-legacy-1",
+                predicted_savings=12.5,
+                realized_savings=11.0,
+            )
+        else:
+            assert_python_writer_allowed("resilience_optimizer_store")
+            opt_dir.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(opt_db))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS resilience_optimization_outcomes (
+                        plan_digest TEXT PRIMARY KEY,
+                        predicted_savings REAL,
+                        realized_savings REAL,
+                        prediction_error REAL,
+                        recorded_at TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO resilience_optimization_outcomes(
+                        plan_digest, predicted_savings, realized_savings, prediction_error, recorded_at
+                    ) VALUES ('opt-plan-legacy-1', 12.5, 11.0, -1.5, '2026-11-09T00:00:00Z')
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        _checkpoint_sqlite(opt_db)
+
+        if search_mod is not None:
+            search_mod.save_search_cache(
+                "legacy native query",
+                {"results": [{"title": "Legacy Search"}]},
+            )
+        else:
+            assert_python_writer_allowed("search_cache_store")
+            search_cache_dir.mkdir(parents=True, exist_ok=True)
+            (search_cache_dir / "legacy-search.json").write_text(
+                json.dumps({"query": "legacy native query", "results": [{"title": "Legacy Search"}]}),
+                encoding="utf-8",
+            )
+
+        assert_python_writer_allowed("browser_state_store")
+        browser_audit_dir.mkdir(parents=True, exist_ok=True)
+        (browser_audit_dir / "audit.jsonl").write_text(
+            json.dumps({"ts": "2026-11-09T00:00:00Z", "action": "navigate", "verdict": "allow"}) + "\n",
+            encoding="utf-8",
+        )
+
         # Flip runtime mode to python_disabled and prove every Python writer fails closed.
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_disabled"
         _assert_python_denied(
@@ -2223,6 +2474,72 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 "media_library_store",
                 lambda: assert_python_writer_allowed("media_library_store"),
             )
+        if scheduler_mod is not None:
+            _assert_python_denied(
+                "scheduler_dlq_store",
+                lambda: scheduler_mod.record_dead_letter(kind="chat", reason="blocked"),
+            )
+        else:
+            _assert_python_denied(
+                "scheduler_dlq_store",
+                lambda: assert_python_writer_allowed("scheduler_dlq_store"),
+            )
+        if resiliency_mod is not None:
+            _assert_python_denied(
+                "request_queue_store",
+                lambda: resiliency_mod._connect(),
+            )
+        else:
+            _assert_python_denied(
+                "request_queue_store",
+                lambda: assert_python_writer_allowed("request_queue_store"),
+            )
+        _assert_python_denied(
+            "frontend_mirror_store",
+            lambda: assert_python_writer_allowed("frontend_mirror_store"),
+        )
+        _assert_python_denied(
+            "resilience_policy_store",
+            lambda: autonomous_action_policy.set_autonomous_action_policy({"enabled": False}),
+        )
+        if res_cost_mod is not None:
+            _assert_python_denied(
+                "resilience_cost_store",
+                lambda: res_cost_mod.put_price_catalog(price_catalog),
+            )
+        else:
+            _assert_python_denied(
+                "resilience_cost_store",
+                lambda: assert_python_writer_allowed("resilience_cost_store"),
+            )
+        if res_opt_mod is not None:
+            _assert_python_denied(
+                "resilience_optimizer_store",
+                lambda: res_opt_mod.record_realized_optimization(
+                    "opt-blocked",
+                    predicted_savings=1.0,
+                    realized_savings=1.0,
+                ),
+            )
+        else:
+            _assert_python_denied(
+                "resilience_optimizer_store",
+                lambda: assert_python_writer_allowed("resilience_optimizer_store"),
+            )
+        if search_mod is not None:
+            _assert_python_denied(
+                "search_cache_store",
+                lambda: search_mod.cleanup_search_cache(),
+            )
+        else:
+            _assert_python_denied(
+                "search_cache_store",
+                lambda: assert_python_writer_allowed("search_cache_store"),
+            )
+        _assert_python_denied(
+            "browser_state_store",
+            lambda: assert_python_writer_allowed("browser_state_store"),
+        )
 
         return {
             "policy": seeded_policy,
@@ -2253,6 +2570,9 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             "legacyFileId": "file-legacy-1",
             "legacyMediaId": "media-legacy-1",
             "legacyAuditTool": "legacy_tool",
+            "legacyDlqId": "dlq-legacy-1",
+            "legacyQueueId": "rq-legacy-1",
+            "legacyOptPlanDigest": "opt-plan-legacy-1",
             "memoryId": "mem-legacy-1",
             "ragMemoryItemId": "memory:mem-legacy-1",
             "reminderId": str(seeded_reminder["id"]),
@@ -2340,6 +2660,20 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             setattr(rag_files_mod, "FILE_CACHE_DIR", orig_file_cache_dir)
         if media_lib_mod is not None and orig_media_dir is not None:
             setattr(media_lib_mod, "MEDIA_DIR", orig_media_dir)
+        if scheduler_mod is not None and orig_sched_dir is not None and orig_sched_db is not None:
+            setattr(scheduler_mod, "SCHEDULER_DIR", orig_sched_dir)
+            setattr(scheduler_mod, "SCHEDULER_DB", orig_sched_db)
+        if resiliency_mod is not None and orig_req_q_dir is not None and orig_req_q_db is not None:
+            setattr(resiliency_mod, "GATEWAY_REQUEST_QUEUE_DIR", orig_req_q_dir)
+            setattr(resiliency_mod, "GATEWAY_REQUEST_QUEUE_DB", orig_req_q_db)
+        if res_cost_mod is not None and orig_cost_dir is not None and orig_cost_db is not None:
+            setattr(res_cost_mod, "COST_MODEL_DIR", orig_cost_dir)
+            setattr(res_cost_mod, "COST_MODEL_DB", orig_cost_db)
+        if res_opt_mod is not None and orig_opt_dir is not None and orig_opt_db is not None:
+            setattr(res_opt_mod, "OPTIMIZER_DIR", orig_opt_dir)
+            setattr(res_opt_mod, "OPTIMIZER_DB", orig_opt_db)
+        if search_mod is not None and orig_search_cache_dir is not None:
+            setattr(search_mod, "SEARCH_CACHE_DIR", orig_search_cache_dir)
         local_rag.LOCAL_RAG_DIR = orig_rag_dir
         local_rag.LOCAL_RAG_DB = orig_rag_db
         local_rag.MEMORY_FILE = orig_rag_mem
@@ -2352,6 +2686,7 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         resilience_action_journal.JOURNAL_DIR = orig_journal_dir
         resilience_action_journal.JOURNAL_DB = orig_journal_db
         autonomous_action_policy.POLICY_DIR = orig_policy_dir
+        autonomous_action_policy.POLICY_FILE = orig_policy_file
         if orig_mode is None:
             os.environ.pop("DEEPSEEK_RUNTIME_MODE", None)
         else:
@@ -2771,6 +3106,41 @@ def verify_rust_store_cutover(
             ]
             if not any("Legacy media caption" in text for text in seg_texts):
                 raise CutoverVerificationError(f"legacy media segments mismatch: {seg_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/scheduler",
+                headers=auth_headers,
+            )
+            sched_read = _expect_status(s, 200, raw, context="python_authoritative scheduler dlq read")
+            dlq_ids = {
+                item.get("id")
+                for item in sched_read.get("deadLetters", [])
+                if isinstance(item, dict)
+            }
+            if int(sched_read.get("scheduler", {}).get("dlq", {}).get("count", 0)) < 1 or seeded["legacyDlqId"] not in dlq_ids:
+                raise CutoverVerificationError(f"legacy scheduler dlq mismatch: {sched_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/gateway/status",
+                headers=auth_headers,
+            )
+            gw_st_legacy = _expect_status(s, 200, raw, context="python_authoritative gateway status read")
+            if gw_st_legacy.get("gateway", {}).get("requestQueue", {}).get("ported") is not False:
+                raise CutoverVerificationError(
+                    f"expected requestQueue ported=false under python_authoritative: {gw_st_legacy!r}"
+                )
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-mirrors",
+                headers=auth_headers,
+            )
+            _expect_status(s, 503, raw, context="python_authoritative frontend_mirror_store unmounted check")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/optimizer",
+                headers=auth_headers,
+            )
+            _expect_status(s, 200, raw, context="python_authoritative resilience optimizer read")
 
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/skills",
@@ -3555,7 +3925,15 @@ def verify_rust_store_cutover(
             if not rust_file_id:
                 raise CutoverVerificationError(f"file-text upload missing file.id: {upload_res!r}")
 
-        # Phase 5: Restart deepseek-gateway and verify all 32 Rust store mutations persisted + delete paths.
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-mirrors",
+                headers=auth_headers,
+            )
+            mirrors_res = _expect_status(s, 200, raw, context="python_disabled backup mirrors list")
+            if not isinstance(mirrors_res.get("mirrors"), list):
+                raise CutoverVerificationError(f"backup mirrors list mismatch: {mirrors_res!r}")
+
+        # Phase 5: Restart deepseek-gateway and verify all 40 Rust store mutations persisted + delete paths.
         with open_gateway("gateway-python-disabled-restart", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -3903,6 +4281,37 @@ def verify_rust_store_cutover(
             media_persisted = _expect_status(s, 200, raw, context="restart media detail read")
             if media_persisted.get("media", {}).get("title") != "Legacy Media Item":
                 raise CutoverVerificationError(f"media item missing after restart: {media_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/scheduler",
+                headers=auth_headers,
+            )
+            sched_persisted = _expect_status(s, 200, raw, context="restart scheduler dlq read")
+            if int(sched_persisted.get("scheduler", {}).get("dlq", {}).get("count", 0)) < 1:
+                raise CutoverVerificationError(f"scheduler dlq missing after restart: {sched_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/gateway/status",
+                headers=auth_headers,
+            )
+            gw_st_persisted = _expect_status(s, 200, raw, context="restart gateway status read")
+            rq_counts = gw_st_persisted.get("gateway", {}).get("requestQueue", {}).get("counts", {})
+            if int(rq_counts.get("pending", 0)) < 1:
+                raise CutoverVerificationError(f"request queue item missing after restart: {gw_st_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/backup-mirrors",
+                headers=auth_headers,
+            )
+            mirrors_persisted = _expect_status(s, 200, raw, context="restart backup mirrors list")
+            if not isinstance(mirrors_persisted.get("mirrors"), list):
+                raise CutoverVerificationError(f"backup mirrors list mismatch on restart: {mirrors_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/optimizer",
+                headers=auth_headers,
+            )
+            _expect_status(s, 200, raw, context="restart resilience optimizer read")
 
         # Phase 6: Offline fenced S0 rollback + post-rollback restart verification.
         rollback_records: dict[str, Any] = {}
@@ -4297,6 +4706,40 @@ def verify_rust_store_cutover(
             "media_library_store": {
                 "transfer": transferred["coreStores"]["media_library_store"],
                 "seededMediaId": seeded["legacyMediaId"],
+            },
+            "scheduler_dlq_store": {
+                "transfer": transferred["coreStores"]["scheduler_dlq_store"],
+                "seededDlqId": seeded["legacyDlqId"],
+            },
+            "request_queue_store": {
+                "transfer": transferred["coreStores"]["request_queue_store"],
+                "seededQueueId": seeded["legacyQueueId"],
+                "pendingCount": int(rq_counts.get("pending", 0)),
+            },
+            "frontend_mirror_store": {
+                "transfer": transferred["coreStores"]["frontend_mirror_store"],
+                "unmountedUnderPythonAuthoritative": True,
+                "mountedUnderPythonDisabled": True,
+            },
+            "resilience_policy_store": {
+                "transfer": transferred["coreStores"]["resilience_policy_store"],
+                "mechanicalDenialVerified": True,
+            },
+            "resilience_cost_store": {
+                "transfer": transferred["coreStores"]["resilience_cost_store"],
+                "priceCatalogVersion": 1,
+            },
+            "resilience_optimizer_store": {
+                "transfer": transferred["coreStores"]["resilience_optimizer_store"],
+                "seededPlanDigest": seeded["legacyOptPlanDigest"],
+            },
+            "search_cache_store": {
+                "transfer": transferred["coreStores"]["search_cache_store"],
+                "mechanicalDenialVerified": True,
+            },
+            "browser_state_store": {
+                "transfer": transferred["coreStores"]["browser_state_store"],
+                "mechanicalDenialVerified": True,
             },
         }
 
