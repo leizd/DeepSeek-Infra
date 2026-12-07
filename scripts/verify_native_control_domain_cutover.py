@@ -58,6 +58,18 @@ ADDITIONAL_CONTROL_DOMAINS = (
 )
 FENCED_ADDITIONAL_DOMAINS = frozenset({"scheduler_run", "action", "wave", "transfer"})
 NON_FENCED_ADDITIONAL_DOMAINS = ("risk", "peer", "grant", "session", "forecast", "agent_run")
+DOMAIN_INITIAL_STATE: dict[str, str] = {
+    "scheduler_run": "queued",
+    "action": "PENDING",
+    "risk": "OPEN",
+    "wave": "PLANNED",
+    "peer": "PENDING",
+    "grant": "ACTIVE",
+    "session": "PENDING",
+    "transfer": "PROPOSED",
+    "forecast": "ACTIVE",
+    "agent_run": "created",
+}
 MUTATION_V2_SIGNATURE_DOMAIN = b"deepseek-infra:control-mutation-request-v2\x00"
 TEST_AGE_RECIPIENT = "age1fu59d59ghmr8x2t5dyzjs9xdcjgnakujp7mjy7cz2v7fq6vjqypskh4e62"
 FLEET_ID = "cutover-verify-fleet"
@@ -1599,7 +1611,7 @@ def verify_control_domains_lifecycle(
                     nonce=secrets.token_hex(32),
                     record_id=f"rec-{domain}-pre",
                     record_revision=1,
-                    state="ACTIVE",
+                    state=DOMAIN_INITIAL_STATE[domain],
                     record_payload={"domain": domain, "kind": "pre-promotion", "seq": 0},
                 )
                 s, _, b = _http_request(
@@ -1746,7 +1758,7 @@ def verify_control_domains_lifecycle(
                     nonce=secrets.token_hex(32),
                     record_id=f"rec-{domain}-fenced",
                     record_revision=1,
-                    state="ACTIVE",
+                    state=DOMAIN_INITIAL_STATE[domain],
                     record_payload={"domain": domain, "kind": "fenced-check", "seq": 1},
                 )
                 s, _, b = _http_request(
@@ -1786,7 +1798,7 @@ def verify_control_domains_lifecycle(
                     nonce=secrets.token_hex(32),
                     record_id=record_id,
                     record_revision=1,
-                    state="ACTIVE",
+                    state=DOMAIN_INITIAL_STATE[domain],
                     record_payload={"domain": domain, "kind": "cutover-verify", "seq": 1},
                 )
                 s, _, b = _http_request(
@@ -1824,7 +1836,7 @@ def verify_control_domains_lifecycle(
                     nonce=secrets.token_hex(32),
                     record_id=record_id,
                     record_revision=1,
-                    state="ACTIVE",
+                    state=DOMAIN_INITIAL_STATE[domain],
                     record_payload={"domain": domain, "kind": "cutover-verify", "seq": 2},
                 )
                 s, _, b = _http_request(
@@ -1850,7 +1862,7 @@ def verify_control_domains_lifecycle(
                     nonce=secrets.token_hex(32),
                     record_id=f"rec-{domain}-stale",
                     record_revision=1,
-                    state="ACTIVE",
+                    state=DOMAIN_INITIAL_STATE[domain],
                     record_payload={"domain": domain, "kind": "stale-epoch", "seq": 1},
                 )
                 s, _, b = _http_request(
@@ -1876,7 +1888,7 @@ def verify_control_domains_lifecycle(
                     nonce=secrets.token_hex(32),
                     record_id=f"rec-{domain}-tamper",
                     record_revision=1,
-                    state="ACTIVE",
+                    state=DOMAIN_INITIAL_STATE[domain],
                     record_payload={"domain": domain, "kind": "tamper-sig", "seq": 1},
                 )
                 orig_sig = str(tampered_doc["signature"])
@@ -1919,7 +1931,7 @@ def verify_control_domains_lifecycle(
         }
         for domain, record_id in mutated_records.items():
             rec = snapshot_records.get((domain, record_id))
-            if rec is None or rec.get("revision") != 1 or rec.get("state") != "ACTIVE":
+            if rec is None or rec.get("revision") != 1 or rec.get("state") != DOMAIN_INITIAL_STATE[domain]:
                 raise CutoverVerificationError(f"{domain} mutated record {record_id} missing after restart: {rec!r}")
             domain_results[domain]["persistedAfterRestart"] = True
 
@@ -1983,7 +1995,7 @@ def verify_control_domains_lifecycle(
                     nonce=secrets.token_hex(32),
                     record_id=f"rec-{domain}-post-rollback",
                     record_revision=1,
-                    state="ACTIVE",
+                    state=DOMAIN_INITIAL_STATE[domain],
                     record_payload={"domain": domain, "kind": "post-rollback", "seq": 1},
                 )
                 s, _, b = _http_request(
