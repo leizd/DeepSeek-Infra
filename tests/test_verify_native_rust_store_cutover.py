@@ -11,9 +11,12 @@ import pytest
 
 from deepseek_infra.infra.automation import registry as automation_registry
 from deepseek_infra.infra.data import memory, projects, reminders
-from deepseek_infra.infra.gateway import semantic_cache
-from deepseek_infra.infra.rag import local_rag
+from deepseek_infra.infra.gateway import budget_manager, semantic_cache
+from deepseek_infra.infra.media import library as media_library
+from deepseek_infra.infra.observability import observability
+from deepseek_infra.infra.rag import files as rag_files, local_rag
 from deepseek_infra.infra.skills import registry as skills_registry
+from deepseek_infra.infra.tool_runtime import tool_policy
 from deepseek_infra.infra.workspace import (
     authority_retention,
     autonomous_action_policy,
@@ -69,6 +72,14 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
         "res_forecast_db": resilience_forecast_registry.CAPACITY_HISTORY_DB,
         "res_wave_dir": resilience_wave_executor.WAVE_EXECUTOR_DIR,
         "res_wave_db": resilience_wave_executor.WAVE_EXECUTOR_DB,
+        "trace_dir": observability.TRACE_DIR,
+        "trace_db": observability.TRACE_DB,
+        "budget_dir": budget_manager.BUDGET_DIR,
+        "budget_db": budget_manager.BUDGET_DB,
+        "tool_audit_dir": tool_policy.TOOL_POLICY_AUDIT_DIR,
+        "tool_audit_log": tool_policy.TOOL_POLICY_AUDIT_LOG,
+        "file_cache_dir": rag_files.FILE_CACHE_DIR,
+        "media_dir": media_library.MEDIA_DIR,
         "mem_dir": memory.MEMORY_DIR,
         "mem_file": memory.MEMORY_FILE,
         "rem_dir": reminders.REMINDERS_DIR,
@@ -93,7 +104,7 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     legacy_root = tmp_path / "legacy-seed"
     seeded = verifier.seed_legacy_stores(legacy_root)
 
-    assert seeded["mechanicalDenialsVerified"] == 27
+    assert seeded["mechanicalDenialsVerified"] == 32
     assert (legacy_root / ".backup-authority-retention" / "policy.json").is_file()
     assert (legacy_root / ".backups" / "catalog" / "catalog-v1.jsonl").is_file()
     assert (legacy_root / ".backup-dr" / "evidence.sqlite3").is_file()
@@ -116,6 +127,12 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     assert (legacy_root / ".resilience-scheduler" / "service.sqlite3").is_file()
     assert (legacy_root / ".resilience-capacity" / "capacity.sqlite3").is_file()
     assert (legacy_root / ".resilience-waves" / "waves.sqlite3").is_file()
+    assert (legacy_root / ".traces" / "traces.sqlite3").is_file()
+    assert (legacy_root / ".budget" / "budget.db").is_file()
+    assert (legacy_root / ".tool-audit" / "audit.jsonl").is_file()
+    assert (legacy_root / ".file-cache" / "file-legacy-1.json").is_file()
+    assert (legacy_root / ".media" / "library.json").is_file()
+    assert (legacy_root / ".media" / "segments" / "media-legacy-1.json").is_file()
     assert (legacy_root / ".memory" / "memories.json").is_file()
     assert (legacy_root / ".reminders" / "reminders.json").is_file()
     assert (legacy_root / ".projects" / str(seeded["projectId"]) / "project.json").is_file()
@@ -153,6 +170,14 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
     assert resilience_forecast_registry.CAPACITY_HISTORY_DB == before["res_forecast_db"]
     assert resilience_wave_executor.WAVE_EXECUTOR_DIR == before["res_wave_dir"]
     assert resilience_wave_executor.WAVE_EXECUTOR_DB == before["res_wave_db"]
+    assert observability.TRACE_DIR == before["trace_dir"]
+    assert observability.TRACE_DB == before["trace_db"]
+    assert budget_manager.BUDGET_DIR == before["budget_dir"]
+    assert budget_manager.BUDGET_DB == before["budget_db"]
+    assert tool_policy.TOOL_POLICY_AUDIT_DIR == before["tool_audit_dir"]
+    assert tool_policy.TOOL_POLICY_AUDIT_LOG == before["tool_audit_log"]
+    assert rag_files.FILE_CACHE_DIR == before["file_cache_dir"]
+    assert media_library.MEDIA_DIR == before["media_dir"]
     assert memory.MEMORY_DIR == before["mem_dir"]
     assert memory.MEMORY_FILE == before["mem_file"]
     assert reminders.REMINDERS_DIR == before["rem_dir"]
@@ -199,6 +224,11 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
             "deepseek_infra.infra.workspace.resilience_capacity_history",
             "deepseek_infra.infra.workspace.resilience_forecast_registry",
             "deepseek_infra.infra.workspace.resilience_wave_executor",
+            "deepseek_infra.infra.observability.observability",
+            "deepseek_infra.infra.gateway.budget_manager",
+            "deepseek_infra.infra.tool_runtime.tool_policy",
+            "deepseek_infra.infra.rag.files",
+            "deepseek_infra.infra.media.library",
         }:
             raise ModuleNotFoundError("No module named 'defusedxml'")
         return real_import(name, package)
@@ -206,7 +236,7 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
     monkeypatch.setattr(verifier.importlib, "import_module", fake_import)
     legacy_root = tmp_path / "legacy-bare"
     seeded = verifier.seed_legacy_stores(legacy_root)
-    assert seeded["mechanicalDenialsVerified"] == 27
+    assert seeded["mechanicalDenialsVerified"] == 32
     assert (legacy_root / ".projects" / str(seeded["projectId"]) / "project.json").is_file()
     assert (legacy_root / ".automation" / "automations.json").is_file()
     assert (legacy_root / ".skills" / "custom" / "skill-legacy-1.json").is_file()
@@ -230,6 +260,12 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
     assert (legacy_root / ".resilience-scheduler" / "service.sqlite3").is_file()
     assert (legacy_root / ".resilience-capacity" / "capacity.sqlite3").is_file()
     assert (legacy_root / ".resilience-waves" / "waves.sqlite3").is_file()
+    assert (legacy_root / ".traces" / "traces.sqlite3").is_file()
+    assert (legacy_root / ".budget" / "budget.db").is_file()
+    assert (legacy_root / ".tool-audit" / "audit.jsonl").is_file()
+    assert (legacy_root / ".file-cache" / "file-legacy-1.json").is_file()
+    assert (legacy_root / ".media" / "library.json").is_file()
+    assert (legacy_root / ".media" / "segments" / "media-legacy-1.json").is_file()
 
 
 def test_transfer_s0_stores_round_trip_duplicate_refusal_and_rollback(tmp_path: Path) -> None:
@@ -302,6 +338,10 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
         "rebalances": [{"jobId": "rebalance_legacy01", "policyId": "pol-rep-1", "phase": "complete", "destTargetId": "tg-rep-dst", "bytesTransferred": 64}],
         "backup_runs": [],
         "runtime_root": None,
+        "traces": {"trace-legacy-1": {"traceId": "trace-legacy-1"}},
+        "budget_prompt_tokens": 100,
+        "budget_model_calls": 1,
+        "files": {"file-legacy-1": "Legacy cached document content"},
     }
 
     class _FakeGateway:
@@ -353,9 +393,10 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
         method: str = "GET",
         headers: dict[str, str] | None = None,
         payload: Any | None = None,
+        raw_body: bytes | None = None,
         timeout: float = 10.0,
     ) -> tuple[int, dict[str, str], str]:
-        _ = timeout
+        _ = timeout, raw_body
         path = "/" + url.split("://", 1)[1].split("/", 1)[1]
         auth = (headers or {}).get("Authorization", "")
         if not auth:
@@ -753,6 +794,54 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
                 return 409, {}, json.dumps({"code": "NATIVE_RESTORE_STAGING_STORE_WRITE_NOT_OWNED"})
             return 200, {}, json.dumps({"restoreId": "restore_remote_rust01", "phase": "planned"})
 
+        if path.startswith("/api/traces/") and path.endswith("/export.json") and method == "GET":
+            tid = path.split("/")[3]
+            return 200, {}, json.dumps({"schemaVersion": "trace-export.v1", "trace": state["traces"][tid]})
+
+        if path.startswith("/api/traces/") and method == "GET":
+            tid = path.split("/")[3]
+            return 200, {}, json.dumps({"ok": True, "trace": state["traces"][tid]})
+
+        if path == "/api/budget" and method == "GET":
+            return 200, {}, json.dumps(
+                {
+                    "ok": True,
+                    "budget": {
+                        "today": {
+                            "promptTokens": state["budget_prompt_tokens"],
+                            "modelCalls": state["budget_model_calls"],
+                        }
+                    },
+                }
+            )
+
+        if path == "/api/tool-policy" and method == "GET":
+            return 200, {}, json.dumps({"ok": True, "audit": [{"tool": "legacy_tool"}]})
+
+        if path == "/api/file-reader" and method == "POST":
+            assert isinstance(payload, dict)
+            fid = str(payload["fileId"])
+            return 200, {}, json.dumps({"ok": True, "chunks": [{"index": 1, "text": state["files"][fid]}]})
+
+        if path == "/api/file-text" and method == "POST":
+            state["files"]["file-rust-1"] = "Native Rust uploaded file content"
+            return 200, {}, json.dumps({"file": {"id": "file-rust-1"}, "files": [{"id": "file-rust-1"}], "errors": []})
+
+        if path == "/api/chat" and method == "POST":
+            state["traces"]["trace-rust-1"] = {"traceId": "trace-rust-1"}
+            state["budget_prompt_tokens"] += 15
+            state["budget_model_calls"] += 1
+            return 200, {}, json.dumps({"type": "done", "diagnostics": {"traceId": "trace-rust-1"}}) + "\n"
+
+        if path == "/api/media" and method == "GET":
+            return 200, {}, json.dumps({"ok": True, "media": [{"mediaId": "media-legacy-1", "title": "Legacy Media Item"}]})
+
+        if path == "/api/media/media-legacy-1" and method == "GET":
+            return 200, {}, json.dumps({"ok": True, "media": {"mediaId": "media-legacy-1", "title": "Legacy Media Item"}})
+
+        if path == "/api/media/media-legacy-1/segments" and method == "GET":
+            return 200, {}, json.dumps({"ok": True, "segments": [{"type": "caption", "text": "Legacy media caption"}]})
+
         raise AssertionError(f"Unhandled mocked request: {method} {path}")
 
     monkeypatch.setattr(verifier, "GatewayProcess", _FakeGateway)
@@ -782,7 +871,7 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
     assert report["schema"] == verifier.SCHEMA
     assert report["ok"] is True
     assert report["status"] == "PASS"
-    assert report["mechanicalDenialsVerified"] == 27
+    assert report["mechanicalDenialsVerified"] == 32
     assert set(report["domains"]) == set(verifier.SUPPORTED_DOMAINS)
 
 

@@ -11,8 +11,11 @@ under `python_authoritative` -> authenticated public writes under `python_disabl
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+import contextlib
 import hashlib
 import http.client
+import http.server
 import importlib
 import json
 import os
@@ -25,6 +28,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 from urllib.parse import urlparse
@@ -81,6 +85,11 @@ SUPPORTED_DOMAINS = (
     "resilience_journal_store",
     "resilience_wave_store",
     "generated_files_store",
+    "observability_trace_store",
+    "budget_ledger_store",
+    "tool_audit_store",
+    "file_cache_store",
+    "media_library_store",
 )
 S0_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("authority_retention_store", ".backup-authority-retention"),
@@ -112,6 +121,11 @@ CORE_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("resilience_journal_store", ".resilience-journal"),
     ("resilience_wave_store", ".resilience-waves"),
     ("generated_files_store", ".generated"),
+    ("observability_trace_store", ".traces"),
+    ("budget_ledger_store", ".budget"),
+    ("tool_audit_store", ".tool-audit"),
+    ("file_cache_store", ".file-cache"),
+    ("media_library_store", ".media"),
 )
 TEST_AGE_RECIPIENT = "age1fu59d59ghmr8x2t5dyzjs9xdcjgnakujp7mjy7cz2v7fq6vjqypskh4e62"
 KEEP_MUTATION_CLASSES = [
@@ -162,6 +176,7 @@ def _http_request(
     method: str = "GET",
     headers: dict[str, str] | None = None,
     payload: Any | None = None,
+    raw_body: bytes | None = None,
     timeout: float = 10.0,
 ) -> tuple[int, dict[str, str], str]:
     parsed = urlparse(url)
@@ -175,10 +190,12 @@ def _http_request(
     req_headers: dict[str, str] = {"Host": "127.0.0.1"}
     if headers:
         req_headers.update(headers)
-    body_bytes: bytes | None = None
+    body_bytes: bytes | None = raw_body
     if payload is not None:
         body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req_headers.setdefault("Content-Type", "application/json")
+    if body_bytes is not None:
+        req_headers.setdefault("Content-Length", str(len(body_bytes)))
 
     conn = http.client.HTTPConnection(parsed.hostname, port, timeout=timeout)
     try:
@@ -189,6 +206,69 @@ def _http_request(
         return int(resp.status), resp_headers, raw
     finally:
         conn.close()
+
+
+@contextlib.contextmanager
+def _mock_chat_upstream_server() -> Iterator[str]:
+    """Serve a single-round SSE chat response to exercise native trace & budget writes."""
+
+    class _Handler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_POST(self) -> None:  # noqa: N802
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                content_length = 0
+            if content_length > 0:
+                _ = self.rfile.read(content_length)
+            chunk = {
+                "id": "mock-cutover-chat-1",
+                "model": "deepseek-v4-pro",
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {
+                            "role": "assistant",
+                            "content": "Native Rust cutover chat response.",
+                        },
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 15,
+                    "completion_tokens": 5,
+                    "total_tokens": 20,
+                },
+            }
+            sse_bytes = (
+                f"data: {json.dumps(chunk, separators=(',', ':'))}\n\n"
+                "data: [DONE]\n\n"
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Content-Length", str(len(sse_bytes)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(sse_bytes)
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            _ = format, args
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(
+        target=server.serve_forever,
+        kwargs={"poll_interval": 0.1},
+        daemon=True,
+    )
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{int(server.server_address[1])}/chat/completions"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5.0)
 
 
 def _json_body(raw: str, *, context: str) -> dict[str, Any]:
@@ -321,6 +401,7 @@ class GatewayProcess:
         runtime_mode: str,
         public_token: str,
         windows: bool,
+        extra_env: dict[str, str] | None = None,
     ) -> None:
         self.gateway_bin = gateway_bin
         self.static_dir = static_dir
@@ -330,6 +411,7 @@ class GatewayProcess:
         self.runtime_mode = runtime_mode
         self.public_token = public_token
         self.windows = windows
+        self.extra_env = dict(extra_env or {})
         self.port = _free_port()
         self.base_url = f"http://127.0.0.1:{self.port}"
         self._proc: subprocess.Popen[str] | None = None
@@ -360,6 +442,7 @@ class GatewayProcess:
                 "TEMP": str(self.sys_temp_dir),
             }
         )
+        env.update(self.extra_env)
         creationflags = (
             getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
             if self.windows and os.name == "nt"
@@ -599,6 +682,11 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     res_cap_mod: Any = None
     res_forecast_mod: Any = None
     res_wave_mod: Any = None
+    obs_mod: Any = None
+    budget_mod: Any = None
+    tool_policy_mod: Any = None
+    rag_files_mod: Any = None
+    media_lib_mod: Any = None
     orig_proj_dir: Path | None = None
     orig_auto_dir: Path | None = None
     orig_skills_dir: Path | None = None
@@ -630,6 +718,14 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     orig_res_forecast_db: Path | None = None
     orig_res_wave_dir: Path | None = None
     orig_res_wave_db: Path | None = None
+    orig_trace_dir: Path | None = None
+    orig_trace_db: Path | None = None
+    orig_budget_dir: Path | None = None
+    orig_budget_db: Path | None = None
+    orig_tool_audit_dir: Path | None = None
+    orig_tool_audit_log: Path | None = None
+    orig_file_cache_dir: Path | None = None
+    orig_media_dir: Path | None = None
     try:
         projects_mod = importlib.import_module("deepseek_infra.infra.data.projects")
         automation_mod = importlib.import_module("deepseek_infra.infra.automation.registry")
@@ -732,6 +828,34 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         orig_res_wave_db = getattr(res_wave_mod, "WAVE_EXECUTOR_DB")
     except ModuleNotFoundError:
         res_wave_mod = None
+    try:
+        obs_mod = importlib.import_module("deepseek_infra.infra.observability.observability")
+        orig_trace_dir = getattr(obs_mod, "TRACE_DIR")
+        orig_trace_db = getattr(obs_mod, "TRACE_DB")
+    except ModuleNotFoundError:
+        obs_mod = None
+    try:
+        budget_mod = importlib.import_module("deepseek_infra.infra.gateway.budget_manager")
+        orig_budget_dir = getattr(budget_mod, "BUDGET_DIR")
+        orig_budget_db = getattr(budget_mod, "BUDGET_DB")
+    except ModuleNotFoundError:
+        budget_mod = None
+    try:
+        tool_policy_mod = importlib.import_module("deepseek_infra.infra.tool_runtime.tool_policy")
+        orig_tool_audit_dir = getattr(tool_policy_mod, "TOOL_POLICY_AUDIT_DIR")
+        orig_tool_audit_log = getattr(tool_policy_mod, "TOOL_POLICY_AUDIT_LOG")
+    except ModuleNotFoundError:
+        tool_policy_mod = None
+    try:
+        rag_files_mod = importlib.import_module("deepseek_infra.infra.rag.files")
+        orig_file_cache_dir = getattr(rag_files_mod, "FILE_CACHE_DIR")
+    except ModuleNotFoundError:
+        rag_files_mod = None
+    try:
+        media_lib_mod = importlib.import_module("deepseek_infra.infra.media.library")
+        orig_media_dir = getattr(media_lib_mod, "MEDIA_DIR")
+    except ModuleNotFoundError:
+        media_lib_mod = None
 
     try:
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_authoritative"
@@ -816,6 +940,27 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         if res_wave_mod is not None:
             setattr(res_wave_mod, "WAVE_EXECUTOR_DIR", res_wave_dir)
             setattr(res_wave_mod, "WAVE_EXECUTOR_DB", res_wave_db)
+        trace_dir = legacy_root / ".traces"
+        trace_db = trace_dir / "traces.sqlite3"
+        if obs_mod is not None:
+            setattr(obs_mod, "TRACE_DIR", trace_dir)
+            setattr(obs_mod, "TRACE_DB", trace_db)
+        budget_dir = legacy_root / ".budget"
+        budget_db = budget_dir / "budget.db"
+        if budget_mod is not None:
+            setattr(budget_mod, "BUDGET_DIR", budget_dir)
+            setattr(budget_mod, "BUDGET_DB", budget_db)
+        tool_audit_dir = legacy_root / ".tool-audit"
+        tool_audit_log = tool_audit_dir / "audit.jsonl"
+        if tool_policy_mod is not None:
+            setattr(tool_policy_mod, "TOOL_POLICY_AUDIT_DIR", tool_audit_dir)
+            setattr(tool_policy_mod, "TOOL_POLICY_AUDIT_LOG", tool_audit_log)
+        file_cache_dir = legacy_root / ".file-cache"
+        if rag_files_mod is not None:
+            setattr(rag_files_mod, "FILE_CACHE_DIR", file_cache_dir)
+        media_dir = legacy_root / ".media"
+        if media_lib_mod is not None:
+            setattr(media_lib_mod, "MEDIA_DIR", media_dir)
         local_rag.LOCAL_RAG_DIR = legacy_root / ".local-rag"
         local_rag.LOCAL_RAG_DB = local_rag.LOCAL_RAG_DIR / "rag.sqlite3"
         local_rag.MEMORY_FILE = memory.MEMORY_FILE
@@ -1507,6 +1652,270 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             conn.close()
         _checkpoint_sqlite(res_cap_db)
 
+        if obs_mod is not None:
+            conn = obs_mod.connect_db()
+            try:
+                obs_mod.initialize_schema(conn)
+                conn.execute(
+                    """
+                    INSERT INTO trace_runs(
+                        trace_id, kind, title, status, started_at, started_epoch,
+                        completed_at, completed_epoch, duration_ms, metadata, error
+                    ) VALUES (
+                        'trace-legacy-1', 'chat', 'Legacy Seeded Trace', 'ok',
+                        '2026-11-09T00:00:00Z', 1794182400.0, '2026-11-09T00:00:01Z',
+                        1794182401.0, 1000, '{}', ''
+                    )
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        else:
+            assert_python_writer_allowed("observability_trace_store")
+            trace_dir.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(trace_db))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS trace_runs (
+                        trace_id TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        started_at TEXT NOT NULL,
+                        started_epoch REAL NOT NULL,
+                        completed_at TEXT NOT NULL,
+                        completed_epoch REAL,
+                        duration_ms INTEGER NOT NULL,
+                        metadata TEXT NOT NULL,
+                        error TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS trace_spans (
+                        span_id TEXT PRIMARY KEY,
+                        trace_id TEXT NOT NULL,
+                        parent_span_id TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        kind TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        started_at TEXT NOT NULL,
+                        started_epoch REAL NOT NULL,
+                        completed_at TEXT NOT NULL,
+                        completed_epoch REAL NOT NULL,
+                        duration_ms INTEGER NOT NULL,
+                        input_json TEXT NOT NULL,
+                        output_json TEXT NOT NULL,
+                        usage_json TEXT NOT NULL,
+                        diagnostics_json TEXT NOT NULL,
+                        cache_hit_rate REAL NOT NULL,
+                        total_tokens INTEGER NOT NULL,
+                        error TEXT NOT NULL
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO trace_runs(
+                        trace_id, kind, title, status, started_at, started_epoch,
+                        completed_at, completed_epoch, duration_ms, metadata, error
+                    ) VALUES (
+                        'trace-legacy-1', 'chat', 'Legacy Seeded Trace', 'ok',
+                        '2026-11-09T00:00:00Z', 1794182400.0, '2026-11-09T00:00:01Z',
+                        1794182401.0, 1000, '{}', ''
+                    )
+                    """
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        _checkpoint_sqlite(trace_db)
+
+        utc_day = time.strftime("%Y-%m-%d", time.gmtime())
+        if budget_mod is not None:
+            conn = budget_mod.connect_db()
+            try:
+                budget_mod.initialize_schema(conn)
+                conn.execute(
+                    """
+                    INSERT INTO budget_daily(
+                        scope, day, prompt_tokens, completion_tokens, cost_usd,
+                        model_calls, search_calls, tool_calls, updated_at
+                    ) VALUES ('global', ?, 100, 50, 0.01, 1, 0, 0, '2026-11-09T00:00:00Z')
+                    """,
+                    (utc_day,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        else:
+            assert_python_writer_allowed("budget_ledger_store")
+            budget_dir.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(str(budget_db))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS budget_daily (
+                        scope TEXT NOT NULL,
+                        day TEXT NOT NULL,
+                        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                        completion_tokens INTEGER NOT NULL DEFAULT 0,
+                        cost_usd REAL NOT NULL DEFAULT 0,
+                        model_calls INTEGER NOT NULL DEFAULT 0,
+                        search_calls INTEGER NOT NULL DEFAULT 0,
+                        tool_calls INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (scope, day)
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO budget_daily(
+                        scope, day, prompt_tokens, completion_tokens, cost_usd,
+                        model_calls, search_calls, tool_calls, updated_at
+                    ) VALUES ('global', ?, 100, 50, 0.01, 1, 0, 0, '2026-11-09T00:00:00Z')
+                    """,
+                    (utc_day,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        _checkpoint_sqlite(budget_db)
+
+        if tool_policy_mod is not None:
+            tool_policy_mod.write_external_audit_entry(
+                server="legacy-srv",
+                tool="legacy_tool",
+                bridged_tool="mcp__legacy-srv__legacy_tool",
+                args_hash="abc123",
+                policy_verdict="allow",
+                risk="low",
+                latency_ms=5,
+            )
+        else:
+            assert_python_writer_allowed("tool_audit_store")
+            tool_audit_dir.mkdir(parents=True, exist_ok=True)
+            audit_entry = {
+                "ts": "2026-11-09T00:00:00Z",
+                "scope": "mcp_external",
+                "server": "legacy-srv",
+                "tool": "legacy_tool",
+                "bridgedTool": "mcp__legacy-srv__legacy_tool",
+                "argsHash": "abc123",
+                "policyVerdict": "allow",
+                "risk": "low",
+                "latencyMs": 5,
+            }
+            tool_audit_log.write_text(json.dumps(audit_entry, ensure_ascii=False) + "\n", encoding="utf-8")
+
+        legacy_file_text = "Legacy cached document content"
+        legacy_file_bytes = legacy_file_text.encode("utf-8")
+        legacy_chunks = [{"index": 1, "start": 0, "end": len(legacy_file_text), "text": legacy_file_text}]
+        if rag_files_mod is not None:
+            rag_files_mod.cache_file_chunks(
+                filename="legacy.txt",
+                content_type="text/plain",
+                size=len(legacy_file_bytes),
+                kind="text",
+                text=legacy_file_text,
+                chunks=legacy_chunks,
+                source_bytes=legacy_file_bytes,
+                file_id="file-legacy-1",
+            )
+        else:
+            assert_python_writer_allowed("file_cache_store")
+            file_cache_dir.mkdir(parents=True, exist_ok=True)
+            (file_cache_dir / "file-legacy-1.source").write_bytes(legacy_file_bytes)
+            (file_cache_dir / "file-legacy-1.json").write_text(
+                json.dumps(
+                    {
+                        "id": "file-legacy-1",
+                        "name": "legacy.txt",
+                        "type": "text/plain",
+                        "size": len(legacy_file_bytes),
+                        "kind": "text",
+                        "projectId": "",
+                        "sourceAvailable": True,
+                        "pageCount": 0,
+                        "pageTexts": [],
+                        "charCount": len(legacy_file_text),
+                        "chunkCount": 1,
+                        "chunks": legacy_chunks,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+        if media_lib_mod is not None:
+            media_lib_mod.register_media(
+                media_id="media-legacy-1",
+                media_type="image",
+                title="Legacy Media Item",
+                mime_type="image/png",
+                status="ready",
+            )
+            media_lib_mod.save_segments(
+                "media-legacy-1",
+                [{"type": "caption", "text": "Legacy media caption"}],
+            )
+        else:
+            assert_python_writer_allowed("media_library_store")
+            media_dir.mkdir(parents=True, exist_ok=True)
+            (media_dir / "library.json").write_text(
+                json.dumps(
+                    {
+                        "media": [
+                            {
+                                "mediaId": "media-legacy-1",
+                                "projectId": "",
+                                "type": "image",
+                                "title": "Legacy Media Item",
+                                "mimeType": "image/png",
+                                "path": "",
+                                "source": {},
+                                "status": "ready",
+                                "createdAt": "2026-11-09T00:00:00Z",
+                                "updatedAt": "2026-11-09T00:00:00Z",
+                                "metadata": {},
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            seg_dir = media_dir / "segments"
+            seg_dir.mkdir(parents=True, exist_ok=True)
+            (seg_dir / "media-legacy-1.json").write_text(
+                json.dumps(
+                    {
+                        "segments": [
+                            {
+                                "segmentId": "seg-legacy-1",
+                                "mediaId": "media-legacy-1",
+                                "type": "caption",
+                                "index": 0,
+                                "text": "Legacy media caption",
+                                "metadata": {},
+                            }
+                        ]
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
         # Flip runtime mode to python_disabled and prove every Python writer fails closed.
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_disabled"
         _assert_python_denied(
@@ -1752,6 +2161,68 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 "resilience_capacity_store",
                 lambda: assert_python_writer_allowed("resilience_capacity_store"),
             )
+        if obs_mod is not None:
+            _assert_python_denied(
+                "observability_trace_store",
+                lambda: obs_mod.connect_db(),
+            )
+        else:
+            _assert_python_denied(
+                "observability_trace_store",
+                lambda: assert_python_writer_allowed("observability_trace_store"),
+            )
+        if budget_mod is not None:
+            _assert_python_denied(
+                "budget_ledger_store",
+                lambda: budget_mod.record_spend("global", prompt_tokens=1, model_calls=1),
+            )
+        else:
+            _assert_python_denied(
+                "budget_ledger_store",
+                lambda: assert_python_writer_allowed("budget_ledger_store"),
+            )
+        if tool_policy_mod is not None:
+            _assert_python_denied(
+                "tool_audit_store",
+                lambda: tool_policy_mod.write_external_audit_entry(
+                    server="blocked-srv",
+                    tool="blocked_tool",
+                    bridged_tool="mcp__blocked-srv__blocked_tool",
+                    args_hash="0",
+                    policy_verdict="deny",
+                    risk="high",
+                    latency_ms=1,
+                ),
+            )
+        else:
+            _assert_python_denied(
+                "tool_audit_store",
+                lambda: assert_python_writer_allowed("tool_audit_store"),
+            )
+        if rag_files_mod is not None:
+            _assert_python_denied(
+                "file_cache_store",
+                lambda: rag_files_mod.cleanup_file_cache(),
+            )
+        else:
+            _assert_python_denied(
+                "file_cache_store",
+                lambda: assert_python_writer_allowed("file_cache_store"),
+            )
+        if media_lib_mod is not None:
+            _assert_python_denied(
+                "media_library_store",
+                lambda: media_lib_mod.register_media(
+                    media_id="media-blocked",
+                    media_type="image",
+                    title="Blocked Media",
+                ),
+            )
+        else:
+            _assert_python_denied(
+                "media_library_store",
+                lambda: assert_python_writer_allowed("media_library_store"),
+            )
 
         return {
             "policy": seeded_policy,
@@ -1778,6 +2249,10 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             "componentCacheDigest": cache_digest,
             "waveScheduleId": "sched-legacy-1",
             "capacityForecastId": "fc-legacy-1",
+            "legacyTraceId": "trace-legacy-1",
+            "legacyFileId": "file-legacy-1",
+            "legacyMediaId": "media-legacy-1",
+            "legacyAuditTool": "legacy_tool",
             "memoryId": "mem-legacy-1",
             "ragMemoryItemId": "memory:mem-legacy-1",
             "reminderId": str(seeded_reminder["id"]),
@@ -1852,6 +2327,19 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         if res_wave_mod is not None and orig_res_wave_dir is not None and orig_res_wave_db is not None:
             setattr(res_wave_mod, "WAVE_EXECUTOR_DIR", orig_res_wave_dir)
             setattr(res_wave_mod, "WAVE_EXECUTOR_DB", orig_res_wave_db)
+        if obs_mod is not None and orig_trace_dir is not None and orig_trace_db is not None:
+            setattr(obs_mod, "TRACE_DIR", orig_trace_dir)
+            setattr(obs_mod, "TRACE_DB", orig_trace_db)
+        if budget_mod is not None and orig_budget_dir is not None and orig_budget_db is not None:
+            setattr(budget_mod, "BUDGET_DIR", orig_budget_dir)
+            setattr(budget_mod, "BUDGET_DB", orig_budget_db)
+        if tool_policy_mod is not None and orig_tool_audit_dir is not None and orig_tool_audit_log is not None:
+            setattr(tool_policy_mod, "TOOL_POLICY_AUDIT_DIR", orig_tool_audit_dir)
+            setattr(tool_policy_mod, "TOOL_POLICY_AUDIT_LOG", orig_tool_audit_log)
+        if rag_files_mod is not None and orig_file_cache_dir is not None:
+            setattr(rag_files_mod, "FILE_CACHE_DIR", orig_file_cache_dir)
+        if media_lib_mod is not None and orig_media_dir is not None:
+            setattr(media_lib_mod, "MEDIA_DIR", orig_media_dir)
         local_rag.LOCAL_RAG_DIR = orig_rag_dir
         local_rag.LOCAL_RAG_DB = orig_rag_db
         local_rag.MEMORY_FILE = orig_rag_mem
@@ -2094,7 +2582,12 @@ def verify_rust_store_cutover(
             },
         )
 
-        def open_gateway(name: str, mode: str) -> GatewayProcess:
+        def open_gateway(
+            name: str,
+            mode: str,
+            *,
+            extra_env: dict[str, str] | None = None,
+        ) -> GatewayProcess:
             return GatewayProcess(
                 gateway_bin=gateway_bin,
                 static_dir=resolved_static,
@@ -2104,6 +2597,7 @@ def verify_rust_store_cutover(
                 runtime_mode=mode,
                 public_token=public_token,
                 windows=windows,
+                extra_env=extra_env,
             )
 
         # Phase 3: Boot under python_authoritative — unauth refusal, legacy reads, write refusals.
@@ -2198,6 +2692,85 @@ def verify_rust_store_cutover(
             }
             if "managed-local" not in cap_targets:
                 raise CutoverVerificationError(f"legacy resilience capacity forecast mismatch: {cap_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/traces/{seeded['legacyTraceId']}",
+                headers=auth_headers,
+            )
+            tr_read = _expect_status(s, 200, raw, context="python_authoritative trace detail read")
+            if tr_read.get("trace", {}).get("traceId") != seeded["legacyTraceId"]:
+                raise CutoverVerificationError(f"legacy trace read mismatch: {tr_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/traces/{seeded['legacyTraceId']}/export.json",
+                headers=auth_headers,
+            )
+            tr_exp_read = _expect_status(s, 200, raw, context="python_authoritative trace export read")
+            if tr_exp_read.get("schemaVersion") != "trace-export.v1":
+                raise CutoverVerificationError(f"legacy trace export mismatch: {tr_exp_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/budget",
+                headers=auth_headers,
+            )
+            bud_read = _expect_status(s, 200, raw, context="python_authoritative budget read")
+            bud_today = bud_read.get("budget", {}).get("today", {})
+            if int(bud_today.get("promptTokens", 0)) < 100 or int(bud_today.get("modelCalls", 0)) < 1:
+                raise CutoverVerificationError(f"legacy budget spend mismatch: {bud_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/tool-policy",
+                headers=auth_headers,
+            )
+            tp_read = _expect_status(s, 200, raw, context="python_authoritative tool-policy audit read")
+            audit_tools = {
+                item.get("tool")
+                for item in tp_read.get("audit", [])
+                if isinstance(item, dict)
+            }
+            if seeded["legacyAuditTool"] not in audit_tools:
+                raise CutoverVerificationError(f"legacy tool audit missing: {tp_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/file-reader",
+                method="POST",
+                headers=auth_headers,
+                payload={"fileId": seeded["legacyFileId"]},
+            )
+            fr_read = _expect_status(s, 200, raw, context="python_authoritative file-reader legacy read")
+            fr_text = "\n".join(
+                str(chunk.get("text") or "")
+                for chunk in fr_read.get("chunks", [])
+                if isinstance(chunk, dict)
+            )
+            if "Legacy cached document content" not in fr_text:
+                raise CutoverVerificationError(f"legacy file cache read mismatch: {fr_read!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/media",
+                headers=auth_headers,
+            )
+            media_list = _expect_status(s, 200, raw, context="python_authoritative media list read")
+            media_ids = {
+                item.get("mediaId")
+                for item in media_list.get("media", [])
+                if isinstance(item, dict)
+            }
+            if seeded["legacyMediaId"] not in media_ids:
+                raise CutoverVerificationError(f"legacy media item missing: {media_list!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/media/{seeded['legacyMediaId']}/segments",
+                headers=auth_headers,
+            )
+            seg_read = _expect_status(s, 200, raw, context="python_authoritative media segments read")
+            seg_texts = [
+                str(item.get("text") or "")
+                for item in seg_read.get("segments", [])
+                if isinstance(item, dict)
+            ]
+            if not any("Legacy media caption" in text for text in seg_texts):
+                raise CutoverVerificationError(f"legacy media segments mismatch: {seg_read!r}")
 
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/skills",
@@ -2555,8 +3128,15 @@ def verify_rust_store_cutover(
                 context="python_authoritative resilience wave admit write refusal",
             )
 
-        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 27 stores.
-        with open_gateway("gateway-python-disabled-write", "python_disabled") as gw:
+        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 32 stores.
+        with (
+            _mock_chat_upstream_server() as mock_chat_url,
+            open_gateway(
+                "gateway-python-disabled-write",
+                "python_disabled",
+                extra_env={"DEEPSEEK_API_URL": mock_chat_url},
+            ) as gw,
+        ):
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
                 method="POST",
@@ -2925,7 +3505,57 @@ def verify_rust_store_cutover(
             if not coord_res.get("riskDigest"):
                 raise CutoverVerificationError(f"resilience coordination plan mismatch: {coord_res!r}")
 
-        # Phase 5: Restart deepseek-gateway and verify all 27 Rust store mutations persisted + delete paths.
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/chat",
+                method="POST",
+                headers=auth_headers,
+                payload={
+                    "model": "deepseek-v4-pro",
+                    "apiKey": "mock-cutover-key",
+                    "stream": True,
+                    "cascade": False,
+                    "thinkingEnabled": False,
+                    "searchEnabled": False,
+                    "messages": [{"role": "user", "content": "Write trace and budget natively"}],
+                },
+                timeout=20.0,
+            )
+            if s != 200:
+                raise CutoverVerificationError(f"python_disabled chat write failed: {s} {raw[:400]!r}")
+            chat_done_events = [
+                json.loads(line)
+                for line in raw.splitlines()
+                if line.strip() and json.loads(line).get("type") == "done"
+            ]
+            if not chat_done_events:
+                raise CutoverVerificationError(f"python_disabled chat missing done event: {raw[:400]!r}")
+            rust_trace_id = str((chat_done_events[-1].get("diagnostics") or {}).get("traceId") or "")
+            if not rust_trace_id:
+                raise CutoverVerificationError(f"python_disabled chat missing diagnostics.traceId: {chat_done_events[-1]!r}")
+
+            boundary = "----DeepSeekCutoverBoundary"
+            multipart_body = (
+                f"--{boundary}\r\n"
+                'Content-Disposition: form-data; name="file"; filename="rust-cutover.txt"\r\n'
+                "Content-Type: text/plain\r\n\r\n"
+                "Native Rust uploaded file content\n"
+                f"\r\n--{boundary}--\r\n"
+            ).encode("utf-8")
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/file-text",
+                method="POST",
+                headers={
+                    **auth_headers,
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                },
+                raw_body=multipart_body,
+            )
+            upload_res = _expect_status(s, 200, raw, context="python_disabled file-text multipart upload")
+            rust_file_id = str((upload_res.get("file") or {}).get("id") or "")
+            if not rust_file_id:
+                raise CutoverVerificationError(f"file-text upload missing file.id: {upload_res!r}")
+
+        # Phase 5: Restart deepseek-gateway and verify all 32 Rust store mutations persisted + delete paths.
         with open_gateway("gateway-python-disabled-restart", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -3210,6 +3840,69 @@ def verify_rust_store_cutover(
                 if isinstance(item, dict)
             }:
                 raise CutoverVerificationError(f"resilience capacity forecast mismatch after restart: {cap_restart!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/traces/{rust_trace_id}",
+                headers=auth_headers,
+            )
+            tr_persisted = _expect_status(s, 200, raw, context="restart rust trace detail read")
+            if tr_persisted.get("trace", {}).get("traceId") != rust_trace_id:
+                raise CutoverVerificationError(f"rust trace did not persist across restart: {tr_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/traces/{seeded['legacyTraceId']}",
+                headers=auth_headers,
+            )
+            tr_legacy_persisted = _expect_status(s, 200, raw, context="restart legacy trace detail read")
+            if tr_legacy_persisted.get("trace", {}).get("traceId") != seeded["legacyTraceId"]:
+                raise CutoverVerificationError(f"legacy trace missing after restart: {tr_legacy_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/budget",
+                headers=auth_headers,
+            )
+            bud_persisted = _expect_status(s, 200, raw, context="restart budget spend read")
+            bud_persisted_today = bud_persisted.get("budget", {}).get("today", {})
+            if (
+                int(bud_persisted_today.get("promptTokens", 0)) < 115
+                or int(bud_persisted_today.get("modelCalls", 0)) < 2
+            ):
+                raise CutoverVerificationError(f"rust budget spend did not persist across restart: {bud_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/tool-policy",
+                headers=auth_headers,
+            )
+            tp_persisted = _expect_status(s, 200, raw, context="restart tool-policy audit read")
+            if seeded["legacyAuditTool"] not in {
+                item.get("tool")
+                for item in tp_persisted.get("audit", [])
+                if isinstance(item, dict)
+            }:
+                raise CutoverVerificationError(f"tool audit missing after restart: {tp_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/file-reader",
+                method="POST",
+                headers=auth_headers,
+                payload={"fileId": rust_file_id},
+            )
+            fr_rust_persisted = _expect_status(s, 200, raw, context="restart rust file-reader read")
+            fr_rust_text = "\n".join(
+                str(chunk.get("text") or "")
+                for chunk in fr_rust_persisted.get("chunks", [])
+                if isinstance(chunk, dict)
+            )
+            if "Native Rust uploaded file content" not in fr_rust_text:
+                raise CutoverVerificationError(f"rust uploaded file did not persist across restart: {fr_rust_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/media/{seeded['legacyMediaId']}",
+                headers=auth_headers,
+            )
+            media_persisted = _expect_status(s, 200, raw, context="restart media detail read")
+            if media_persisted.get("media", {}).get("title") != "Legacy Media Item":
+                raise CutoverVerificationError(f"media item missing after restart: {media_persisted!r}")
 
         # Phase 6: Offline fenced S0 rollback + post-rollback restart verification.
         rollback_records: dict[str, Any] = {}
@@ -3581,6 +4274,29 @@ def verify_rust_store_cutover(
                 "transfer": transferred["coreStores"]["generated_files_store"],
                 "seededId": seeded["exportId"],
                 "createdId": rust_export_id,
+            },
+            "observability_trace_store": {
+                "transfer": transferred["coreStores"]["observability_trace_store"],
+                "seededTraceId": seeded["legacyTraceId"],
+                "createdTraceId": rust_trace_id,
+            },
+            "budget_ledger_store": {
+                "transfer": transferred["coreStores"]["budget_ledger_store"],
+                "persistedPromptTokens": int(bud_persisted_today.get("promptTokens", 0)),
+                "persistedModelCalls": int(bud_persisted_today.get("modelCalls", 0)),
+            },
+            "tool_audit_store": {
+                "transfer": transferred["coreStores"]["tool_audit_store"],
+                "seededTool": seeded["legacyAuditTool"],
+            },
+            "file_cache_store": {
+                "transfer": transferred["coreStores"]["file_cache_store"],
+                "seededFileId": seeded["legacyFileId"],
+                "uploadedFileId": rust_file_id,
+            },
+            "media_library_store": {
+                "transfer": transferred["coreStores"]["media_library_store"],
+                "seededMediaId": seeded["legacyMediaId"],
             },
         }
 
