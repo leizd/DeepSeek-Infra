@@ -40,6 +40,7 @@ use crate::scheduler_routes::env_bool;
 
 const MAX_JSON_BODY_BYTES: i64 = 2_000_000;
 const MAX_RAG_TEXT_CHARS: usize = 12_000;
+const LOCAL_RAG_WRITE_NOT_OWNED: &str = "NATIVE_LOCAL_RAG_WRITE_NOT_OWNED";
 
 static REINDEX_LOCK: Mutex<()> = Mutex::new(());
 
@@ -904,6 +905,13 @@ fn reindex_payload(payload: &Value) -> Result<Value, AppError> {
     };
     if action != "reindex" && action != "rebuild" {
         return Err(AppError::invalid_payload("Unsupported RAG action"));
+    }
+    if !crate::may_write_native_store("local_rag_store") {
+        return Err(AppError {
+            message: "The local RAG index store is still written by the Python runtime; reindexing requires DEEPSEEK_RUNTIME_MODE=python_disabled.".to_string(),
+            code: LOCAL_RAG_WRITE_NOT_OWNED,
+            status: 409,
+        });
     }
 
     let _guard = REINDEX_LOCK

@@ -70,6 +70,7 @@ fn build_app(root: &std::path::Path) -> (tempfile::TempDir, EnvGuard, axum::Rout
         ("AUTH_ALLOWED_HOSTS", String::new()),
         ("HOST", String::new()),
         ("LOCAL_RAG_ENABLED", "1".to_string()),
+        ("DEEPSEEK_RUNTIME_MODE", String::new()),
     ]);
     let app = create_production_app(static_root.path()).unwrap();
     (static_root, env, app)
@@ -271,6 +272,18 @@ async fn rag_reindex_rebuilds_files_memories_and_media_and_rejects_bad_action() 
     )
     .unwrap();
 
+    let (denied_s, denied_b) = call_rag(
+        &app,
+        "POST",
+        "/api/rag/reindex",
+        Some(json!({"action": "rebuild"})),
+    )
+    .await;
+    assert_eq!(denied_s, StatusCode::CONFLICT, "expected 409: {denied_b}");
+    assert_eq!(denied_b["code"], "NATIVE_LOCAL_RAG_WRITE_NOT_OWNED");
+    assert!(!root.path().join(".local-rag").exists());
+
+    let _mode = EnvGuard::set(&[("DEEPSEEK_RUNTIME_MODE", "python_disabled".to_string())]);
     let (ok_s, ok_b) = call_rag(
         &app,
         "POST",

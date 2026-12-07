@@ -306,7 +306,7 @@
     {
       "id": "policy_crud",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -314,7 +314,7 @@
     {
       "id": "target_registry",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -485,7 +485,7 @@
     {
       "id": "backup_catalog_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -738,7 +738,7 @@
     {
       "id": "authority_retention_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -796,7 +796,7 @@
     {
       "id": "automation_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"

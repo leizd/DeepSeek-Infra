@@ -11,8 +11,17 @@ import pytest
 
 from deepseek_infra.infra.automation import registry as automation_registry
 from deepseek_infra.infra.data import memory, projects, reminders
+from deepseek_infra.infra.gateway import semantic_cache
 from deepseek_infra.infra.rag import local_rag
-from deepseek_infra.infra.workspace import authority_retention
+from deepseek_infra.infra.skills import registry as skills_registry
+from deepseek_infra.infra.workspace import (
+    authority_retention,
+    autonomous_action_policy,
+    backup_dr_ledger,
+    resilience_action_journal,
+    resilience_risk_observations,
+    resilience_slo_ledger,
+)
 from scripts import native_workspace_store_cutover as cutover
 from scripts import verify_native_rust_store_cutover as verifier
 
@@ -22,37 +31,68 @@ def test_seed_legacy_stores_writes_real_stores_denies_under_python_disabled_and_
 ) -> None:
     before = {
         "auth_ret": authority_retention.AUTHORITY_RETENTION_DIR,
+        "dr_dir": backup_dr_ledger.BACKUP_DR_DIR,
+        "dr_db": backup_dr_ledger.EVIDENCE_DB,
         "mem_dir": memory.MEMORY_DIR,
         "mem_file": memory.MEMORY_FILE,
         "rem_dir": reminders.REMINDERS_DIR,
         "rem_file": reminders.REMINDERS_FILE,
         "proj_dir": projects.PROJECTS_DIR,
         "auto_dir": automation_registry.AUTOMATION_DIR,
+        "skills_dir": skills_registry.SKILLS_DIR,
+        "sc_dir": semantic_cache.SEMANTIC_CACHE_DIR,
+        "sc_db": semantic_cache.SEMANTIC_CACHE_DB,
         "rag_dir": local_rag.LOCAL_RAG_DIR,
         "rag_db": local_rag.LOCAL_RAG_DB,
+        "risk_dir": resilience_risk_observations.RISK_LEDGER_DIR,
+        "risk_db": resilience_risk_observations.RISK_LEDGER_DB,
+        "slo_dir": resilience_slo_ledger.SLO_LEDGER_DIR,
+        "slo_db": resilience_slo_ledger.SLO_LEDGER_DB,
+        "journal_dir": resilience_action_journal.JOURNAL_DIR,
+        "journal_db": resilience_action_journal.JOURNAL_DB,
+        "policy_dir": autonomous_action_policy.POLICY_DIR,
         "mode": os.environ.get("DEEPSEEK_RUNTIME_MODE"),
     }
 
     legacy_root = tmp_path / "legacy-seed"
     seeded = verifier.seed_legacy_stores(legacy_root)
 
-    assert seeded["mechanicalDenialsVerified"] == 6
+    assert seeded["mechanicalDenialsVerified"] == 13
     assert (legacy_root / ".backup-authority-retention" / "policy.json").is_file()
     assert (legacy_root / ".backups" / "catalog" / "catalog-v1.jsonl").is_file()
+    assert (legacy_root / ".backup-dr" / "evidence.sqlite3").is_file()
     assert (legacy_root / ".memory" / "memories.json").is_file()
     assert (legacy_root / ".reminders" / "reminders.json").is_file()
     assert (legacy_root / ".projects" / str(seeded["projectId"]) / "project.json").is_file()
     assert (legacy_root / ".automation" / "automations.json").is_file()
+    assert (legacy_root / ".skills" / "custom" / "skill-legacy-1.json").is_file()
+    assert (legacy_root / ".semantic-cache" / "cache.sqlite3").is_file()
+    assert (legacy_root / ".local-rag" / "rag.sqlite3").is_file()
+    assert (legacy_root / ".resilience-risk" / "risk.sqlite3").is_file()
+    assert (legacy_root / ".resilience-slo" / "slo.sqlite3").is_file()
+    assert (legacy_root / ".resilience-journal" / "journal.sqlite3").is_file()
 
     assert authority_retention.AUTHORITY_RETENTION_DIR == before["auth_ret"]
+    assert backup_dr_ledger.BACKUP_DR_DIR == before["dr_dir"]
+    assert backup_dr_ledger.EVIDENCE_DB == before["dr_db"]
     assert memory.MEMORY_DIR == before["mem_dir"]
     assert memory.MEMORY_FILE == before["mem_file"]
     assert reminders.REMINDERS_DIR == before["rem_dir"]
     assert reminders.REMINDERS_FILE == before["rem_file"]
     assert projects.PROJECTS_DIR == before["proj_dir"]
     assert automation_registry.AUTOMATION_DIR == before["auto_dir"]
+    assert skills_registry.SKILLS_DIR == before["skills_dir"]
+    assert semantic_cache.SEMANTIC_CACHE_DIR == before["sc_dir"]
+    assert semantic_cache.SEMANTIC_CACHE_DB == before["sc_db"]
     assert local_rag.LOCAL_RAG_DIR == before["rag_dir"]
     assert local_rag.LOCAL_RAG_DB == before["rag_db"]
+    assert resilience_risk_observations.RISK_LEDGER_DIR == before["risk_dir"]
+    assert resilience_risk_observations.RISK_LEDGER_DB == before["risk_db"]
+    assert resilience_slo_ledger.SLO_LEDGER_DIR == before["slo_dir"]
+    assert resilience_slo_ledger.SLO_LEDGER_DB == before["slo_db"]
+    assert resilience_action_journal.JOURNAL_DIR == before["journal_dir"]
+    assert resilience_action_journal.JOURNAL_DB == before["journal_db"]
+    assert autonomous_action_policy.POLICY_DIR == before["policy_dir"]
     assert os.environ.get("DEEPSEEK_RUNTIME_MODE") == before["mode"]
 
 
@@ -63,16 +103,22 @@ def test_seed_legacy_stores_falls_back_when_optional_project_deps_missing(
     real_import = verifier.importlib.import_module
 
     def fake_import(name: str, package: str | None = None) -> Any:
-        if name == "deepseek_infra.infra.data.projects":
+        if name in {
+            "deepseek_infra.infra.data.projects",
+            "deepseek_infra.infra.skills.registry",
+            "deepseek_infra.infra.gateway.semantic_cache",
+        }:
             raise ModuleNotFoundError("No module named 'defusedxml'")
         return real_import(name, package)
 
     monkeypatch.setattr(verifier.importlib, "import_module", fake_import)
     legacy_root = tmp_path / "legacy-bare"
     seeded = verifier.seed_legacy_stores(legacy_root)
-    assert seeded["mechanicalDenialsVerified"] == 6
+    assert seeded["mechanicalDenialsVerified"] == 13
     assert (legacy_root / ".projects" / str(seeded["projectId"]) / "project.json").is_file()
     assert (legacy_root / ".automation" / "automations.json").is_file()
+    assert (legacy_root / ".skills" / "custom" / "skill-legacy-1.json").is_file()
+    assert (legacy_root / ".semantic-cache" / "cache.sqlite3").is_file()
 
 
 def test_transfer_s0_stores_round_trip_duplicate_refusal_and_rollback(tmp_path: Path) -> None:
@@ -83,7 +129,7 @@ def test_transfer_s0_stores_round_trip_duplicate_refusal_and_rollback(tmp_path: 
     verifier.seed_legacy_stores(legacy_root)
     transferred = verifier.transfer_s0_stores(legacy_root, runtime_root, staging_dir)
 
-    for store_id in ("authority_retention_store", "backup_catalog_store"):
+    for store_id in ("authority_retention_store", "backup_catalog_store", "backup_dr_ledger_store"):
         record = transferred["s0Stores"][store_id]
         assert record["entries"] > 0
         assert record["duplicateImportRefused"] is True
@@ -129,6 +175,13 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
         "projects": None,
         "automation_enabled": True,
         "automation_deleted": False,
+        "dr_audit_id": None,
+        "skills": [{"skillId": "skill-legacy-1", "name": "Legacy Seeded Skill"}],
+        "semantic_cache_items": 1,
+        "semantic_cache_hits": 3,
+        "rag_grounded": {"memory:mem-legacy-1"},
+        "resilience_score": 50,
+        "planned_actions": [{"actionId": "act-legacy-1", "state": "PENDING"}],
     }
 
     class _FakeGateway:
@@ -260,6 +313,90 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
                 state["automation_deleted"] = True
                 return 200, {}, json.dumps({"ok": True, "deleted": 1})
 
+        if path == "/api/workspace/disaster-recovery/status" and method == "GET":
+            return 200, {}, json.dumps(
+                {
+                    "source": "dr-evidence-ledger",
+                    "recoveryPoint": {"backupId": "bk-legacy-1"},
+                    "scopes": [{"recoveryPoint": {"backupId": "bk-legacy-1"}}],
+                }
+            )
+
+        if path == "/api/workspace/disaster-recovery/audit" and method == "POST":
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_BACKUP_DR_LEDGER_WRITE_NOT_OWNED"})
+            state["dr_audit_id"] = "audit-rust-1"
+            return 200, {}, json.dumps({"auditId": "audit-rust-1", "targetId": "managed-local", "phase": "completed"})
+
+        if path.startswith("/api/workspace/disaster-recovery/audit/") and path.endswith("/resume") and method == "POST":
+            if state["rolled_back"] or not state["dr_audit_id"]:
+                return 404, {}, json.dumps({"error": "Audit job not found", "code": "not_found"})
+            return 200, {}, json.dumps({"auditId": state["dr_audit_id"], "phase": "completed", "resumed": False})
+
+        if path == "/api/skills" and method == "POST":
+            assert isinstance(payload, dict)
+            action = payload.get("action")
+            if action == "list":
+                return 200, {}, json.dumps({"ok": True, "skills": list(state["skills"])})
+            if action == "get":
+                target = next((s for s in state["skills"] if s["skillId"] == payload["skillId"]), None)
+                assert target is not None
+                return 200, {}, json.dumps({"ok": True, "skill": target})
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_SKILLS_WRITE_NOT_OWNED"})
+            if action == "create":
+                skill = dict(payload["skill"])
+                state["skills"].append(skill)
+                return 200, {}, json.dumps({"ok": True, "skill": skill})
+            if action == "delete":
+                state["skills"] = [s for s in state["skills"] if s["skillId"] != payload["skillId"]]
+                return 200, {}, json.dumps({"ok": True, "deleted": True})
+
+        if path == "/api/semantic-cache/status" and method == "GET":
+            return 200, {}, json.dumps(
+                {
+                    "ok": True,
+                    "semanticCache": {
+                        "items": state["semantic_cache_items"],
+                        "hits": state["semantic_cache_hits"],
+                    },
+                }
+            )
+
+        if path == "/api/semantic-cache" and method == "POST":
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_SEMANTIC_CACHE_WRITE_NOT_OWNED"})
+            assert isinstance(payload, dict) and payload.get("action") == "clear"
+            state["semantic_cache_items"] = 0
+            return 200, {}, json.dumps({"ok": True, "semanticCache": {"items": 0, "hits": 0}})
+
+        if path == "/api/rag/verify-citation" and method == "POST":
+            assert isinstance(payload, dict)
+            grounded = payload.get("itemId") in state["rag_grounded"]
+            return 200, {}, json.dumps({"ok": True, "citation": {"grounded": grounded, "itemId": payload.get("itemId")}})
+
+        if path == "/api/rag/reindex" and method == "POST":
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_LOCAL_RAG_WRITE_NOT_OWNED"})
+            state["rag_grounded"] = {f"memory:{m['id']}" for m in state["memories"]}
+            return 200, {}, json.dumps({"ok": True, "memories": len(state["rag_grounded"])})
+
+        if path == "/api/workspace/resilience/snapshot" and method == "GET":
+            return 200, {}, json.dumps({"score": state["resilience_score"], "plannedActions": len(state["planned_actions"])})
+
+        if path == "/api/workspace/resilience/journal" and method == "GET":
+            return 200, {}, json.dumps(list(state["planned_actions"]))
+
+        if path == "/api/workspace/resilience/assess" and method == "POST":
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_RESILIENCE_STORE_WRITE_NOT_OWNED"})
+            return 200, {}, json.dumps({"riskSnapshot": {"riskDigest": "risk-digest-rust-1"}, "resilienceScore": {"generatedAt": "2026-12-07T00:00:00Z"}})
+
+        if path == "/api/workspace/resilience/plan" and method == "POST":
+            if mode != "python_disabled":
+                return 409, {}, json.dumps({"code": "NATIVE_RESILIENCE_STORE_WRITE_NOT_OWNED"})
+            return 200, {}, json.dumps({"planId": "plan-rust-1", "planDigest": "plan-digest-rust-1"})
+
         raise AssertionError(f"Unhandled mocked request: {method} {path}")
 
     monkeypatch.setattr(verifier, "GatewayProcess", _FakeGateway)
@@ -289,7 +426,7 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
     assert report["schema"] == verifier.SCHEMA
     assert report["ok"] is True
     assert report["status"] == "PASS"
-    assert report["mechanicalDenialsVerified"] == 6
+    assert report["mechanicalDenialsVerified"] == 13
     assert set(report["domains"]) == set(verifier.SUPPORTED_DOMAINS)
 
 

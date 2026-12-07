@@ -381,10 +381,7 @@ def main(argv: list[str] | None = None) -> int:
         if missing:
             print("legacy markers missing: " + ", ".join(str(item) for item in missing), file=sys.stderr)
             return 1
-        if inventory["ownership_domains_current_owner_go"]:
-            print("unexpected go-owned production domains", file=sys.stderr)
-            return 1
-        if not inventory["ownership_domains_current_owner_python"]:
+        if inventory["current_production_authority"] == "python" and not inventory["ownership_domains_current_owner_python"]:
             print("inventory lost the remaining python domains", file=sys.stderr)
             return 1
         return 0

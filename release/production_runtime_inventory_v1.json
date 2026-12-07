@@ -237,8 +237,6 @@
     "worker_checkpoint",
     "config_runtime_lifecycle",
     "control_api",
-    "policy_crud",
-    "target_registry",
     "backup_scheduler",
     "agent_dag_scheduler",
     "job_controller",
@@ -256,7 +254,6 @@
     "dr_orchestration",
     "health_readiness",
     "media_library_store",
-    "backup_catalog_store",
     "backup_index_store",
     "backup_spool_store",
     "backup_dr_ledger_store",
@@ -268,10 +265,8 @@
     "backup_component_cache_store",
     "backup_write_continuity_store",
     "backup_retention_store",
-    "authority_retention_store",
     "resilience_scheduler_store",
     "resilience_capacity_store",
-    "automation_store",
     "semantic_cache_store",
     "request_queue_store",
     "scheduler_dlq_store",
@@ -301,9 +296,15 @@
     "mcp_jsonrpc",
     "rag_hot_path",
     "tool_sandbox",
-    "url_path_capability_policy"
+    "url_path_capability_policy",
+    "backup_catalog_store",
+    "authority_retention_store",
+    "automation_store"
   ],
-  "ownership_domains_current_owner_go": [],
+  "ownership_domains_current_owner_go": [
+    "policy_crud",
+    "target_registry"
+  ],
   "non_production_left_on_python_or_typescript": [
     "offline_eval_oracle",
     "migration_release_tooling",

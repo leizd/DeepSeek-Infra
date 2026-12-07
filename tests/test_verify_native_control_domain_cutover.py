@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from unittest import mock
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from deepseek_infra.infra.native_runtime.authority import PythonWriterMechanicallyDeniedError
+from deepseek_infra.infra.native_runtime.mutation_request import (
+    MutationRequestContext,
+    MutationRequestError,
+    verify_mutation_request_v2_document,
+)
 from deepseek_infra.infra.workspace import backup_control, backup_scheduler
 from scripts import verify_native_control_domain_cutover as verifier
 
@@ -94,13 +101,18 @@ def test_main_orchestrates_all_eight_phases_and_writes_report(tmp_path: Path) ->
         "imported": {"policy": False, "target": False},
         "policies": {},
         "targets": {},
+        "records": {},
+        "operations": {},
         "next_target_seq": 0,
+        "mutation_signer_public_key": "",
     }
 
     class FakeStack:
         def __init__(self, **kwargs: Any) -> None:
             state["fence"] += 1
             state["active_store"] = str(kwargs["go_store_dir"])
+            if kwargs.get("mutation_signer_public_key"):
+                state["mutation_signer_public_key"] = str(kwargs["mutation_signer_public_key"])
             self.writer_fence = state["fence"]
             self.go_url = "http://127.0.0.1:18090"
             self.gateway_url = "http://127.0.0.1:18000"
@@ -195,12 +207,76 @@ def test_main_orchestrates_all_eight_phases_and_writes_report(tmp_path: Path) ->
                 state["domains"][dom] = nxt
                 history[(dom, tid)] = {"to": req["To"]}
                 return 200, {}, json.dumps(nxt)
+            if path_part == "/internal/shadow/snapshot":
+                return 200, {}, json.dumps({"schemaVersion": 16, "records": list(state["records"].values())})
+            if path_part == "/internal/mutation/apply":
+                assert raw_body is not None
+                doc = json.loads(raw_body.decode("utf-8"))
+                dom = doc["domain"]
+                if dom in verifier.FENCED_ADDITIONAL_DOMAINS:
+                    return 409, {}, json.dumps({"error": "MUTATION_REQUEST_DOMAIN_FENCED"})
+                cur = state["domains"][dom]
+                if cur["state"] != "go_authoritative":
+                    return 409, {}, json.dumps({"error": "CUTOVER_NOT_AUTHORIZED"})
+                try:
+                    verify_mutation_request_v2_document(
+                        raw_body,
+                        MutationRequestContext(
+                            now=datetime.now(timezone.utc),
+                            signer_public_key=state["mutation_signer_public_key"],
+                            signer_key_id=doc["signerKeyId"],
+                            expected_domain=dom,
+                            expected_operation="apply-mutation",
+                            expected_runtime="go",
+                            expected_mode="shadow",
+                            expected_fleet_id=verifier.FLEET_ID,
+                            expected_environment=verifier.ENVIRONMENT,
+                            expected_role="control-plane",
+                            current_fencing_token=cur["fencingToken"],
+                            live_epoch=cur["epoch"],
+                            seen_request_ids=frozenset(),
+                            seen_nonces=frozenset(),
+                            seen_operation_digests={},
+                        ),
+                    )
+                except MutationRequestError as exc:
+                    return 409, {}, json.dumps({"error": str(exc)})
+                op_id = doc["operationId"]
+                existing_op = state["operations"].get(op_id)
+                if existing_op is not None:
+                    if existing_op["domain"] != dom or existing_op["payloadDigest"] != doc["payloadDigest"]:
+                        return 409, {}, json.dumps({"error": "MUTATION_REQUEST_REPLAY_CONFLICT"})
+                    return 200, {}, json.dumps({**existing_op["result"], "status": "ALREADY_APPLIED"})
+                pay = doc["payload"]
+                state["records"][(dom, pay["recordId"])] = {
+                    "domain": dom,
+                    "id": pay["recordId"],
+                    "revision": pay["revision"],
+                    "state": pay["state"],
+                    "payload": pay["recordPayload"],
+                }
+                res = {
+                    "status": "APPLIED",
+                    "operationId": op_id,
+                    "requestId": doc["requestId"],
+                    "domain": dom,
+                    "payloadDigest": doc["payloadDigest"],
+                    "requestDigest": doc["digest"],
+                }
+                state["operations"][op_id] = {"domain": dom, "payloadDigest": doc["payloadDigest"], "result": res}
+                return 200, {}, json.dumps(res)
 
         # Public gateway routes
         if host == "evil.example":
             return 403, {}, json.dumps({"error": "Host not allowed"})
         if not token or token.startswith("wrong-"):
             return 401, {}, json.dumps({"error": "Auth required"})
+        if path_part == "/api/config":
+            return 200, {}, json.dumps({"ok": True, "version": "4.8.0"})
+        if path_part == "/api/control/status":
+            return 200, {}, json.dumps({"ok": True, "mode": "authoritative", "mutationAuthority": "go", "productionMutation": True})
+        if path_part == "/api/a2a":
+            return 200, {}, json.dumps({"ok": True, "a2a": {"enabled": True}})
         if path_part.startswith("/api/cutover/status?domain="):
             dom = path_part.split("=", 1)[1]
             return 200, {}, json.dumps(state["domains"][dom])
@@ -298,6 +374,8 @@ def test_main_orchestrates_all_eight_phases_and_writes_report(tmp_path: Path) ->
         assert dom_report["writerFences"] == sorted(set(dom_report["writerFences"]))
     additional = report["additionalControlDomains"]
     assert additional["status"] == "PASS"
+    assert additional["publicSurface"]["unauthenticatedRefused"] is True
+    assert additional["publicSurface"]["controlStatusAuthority"] == "go"
     assert len(additional["writerFences"]) == 3
     assert additional["writerFences"] == sorted(set(additional["writerFences"]))
     assert set(additional["domains"]) == set(verifier.ADDITIONAL_CONTROL_DOMAINS)
@@ -306,6 +384,16 @@ def test_main_orchestrates_all_eight_phases_and_writes_report(tmp_path: Path) ->
         assert entry["rollback"]["state"] == "shadow"
         assert entry["rollback"]["owner"] == "python"
         assert entry["rollback"]["previousOwner"] == "go"
+        if dom in verifier.FENCED_ADDITIONAL_DOMAINS:
+            assert entry["fencedDomainRefused"] is True
+            assert entry["unfencedDispatchRefused"] is True
+        else:
+            assert entry["persistedAfterRestart"] is True
+            assert entry["postRollbackApplyRefused"] is True
+            assert entry["mutation"]["replayIdempotent"] is True
+            assert entry["mutation"]["conflictRefused"] is True
+            assert entry["mutation"]["staleEpochRefused"] is True
+            assert entry["mutation"]["tamperedSignatureRefused"] is True
 
 
 def test_main_fails_closed_when_binaries_or_domains_are_invalid(tmp_path: Path) -> None:
@@ -337,3 +425,82 @@ def test_main_fails_closed_when_binaries_or_domains_are_invalid(tmp_path: Path) 
         == 1
     )
     assert not out_path.exists()
+
+
+def test_sign_control_mutation_v2_matches_v32_contract_and_pure_rfc8032() -> None:
+    import base64
+
+    seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+    _, pub_b64, key_id = verifier._derive_ed25519_signer(seed)
+    assert verifier._b64url_nopad(verifier._ed25519_public_from_seed_pure(seed)) == pub_b64
+    assert key_id.startswith("ctrl-signer-")
+
+    doc, raw = verifier._sign_control_mutation_v2(
+        seed=seed,
+        public_key=pub_b64,
+        domain="risk",
+        action_id="act-risk-1",
+        execution_epoch=4,
+        revision=3,
+        fencing_token=3,
+        operation_id="a" * 64,
+        request_id="b" * 64,
+        nonce="c" * 64,
+        record_id="rec-risk-1",
+        record_revision=1,
+        state="ACTIVE",
+        record_payload={"domain": "risk", "kind": "cutover-verify", "seq": 1},
+    )
+    verified = verify_mutation_request_v2_document(
+        raw,
+        MutationRequestContext(
+            now=datetime.now(timezone.utc),
+            signer_public_key=pub_b64,
+            signer_key_id=key_id,
+            expected_domain="risk",
+            expected_operation="apply-mutation",
+            expected_runtime="go",
+            expected_mode="shadow",
+            expected_fleet_id=verifier.FLEET_ID,
+            expected_environment=verifier.ENVIRONMENT,
+            expected_role="control-plane",
+            current_fencing_token=3,
+            live_epoch=3,
+            seen_request_ids=frozenset(),
+            seen_nonces=frozenset(),
+            seen_operation_digests={},
+        ),
+    )
+    assert verified == doc
+
+    # Verify pure-Python RFC 8032 signature matches cryptography verification and tamper fails.
+    pub_raw = base64.urlsafe_b64decode(pub_b64 + "=" * (-len(pub_b64) % 4))
+    unsigned = {k: v for k, v in doc.items() if k != "signature"}
+    msg = verifier.MUTATION_V2_SIGNATURE_DOMAIN + verifier._canonical_signing_json(unsigned)
+    pure_sig = verifier._ed25519_sign_pure(seed, msg)
+    Ed25519PublicKey.from_public_bytes(pub_raw).verify(pure_sig, msg)
+    assert verifier._b64url_nopad(pure_sig) == doc["signature"]
+
+    tampered = dict(doc)
+    tampered["signature"] = ("A" if doc["signature"][0] != "A" else "B") + doc["signature"][1:]
+    with pytest.raises(MutationRequestError, match="MUTATION_REQUEST_SIGNATURE_INVALID"):
+        verify_mutation_request_v2_document(
+            verifier._canonical_signing_json(tampered),
+            MutationRequestContext(
+                now=datetime.now(timezone.utc),
+                signer_public_key=pub_b64,
+                signer_key_id=key_id,
+                expected_domain="risk",
+                expected_operation="apply-mutation",
+                expected_runtime="go",
+                expected_mode="shadow",
+                expected_fleet_id=verifier.FLEET_ID,
+                expected_environment=verifier.ENVIRONMENT,
+                expected_role="control-plane",
+                current_fencing_token=3,
+                live_epoch=3,
+                seen_request_ids=frozenset(),
+                seen_nonces=frozenset(),
+                seen_operation_digests={},
+            ),
+        )

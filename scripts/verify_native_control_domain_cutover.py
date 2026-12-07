@@ -11,7 +11,9 @@ unauthenticated rollback to shadow -> post-rollback restart persistence.
 from __future__ import annotations
 
 import argparse
+import base64
 from contextlib import closing
+import hashlib
 import http.client
 import json
 import os
@@ -54,6 +56,9 @@ ADDITIONAL_CONTROL_DOMAINS = (
     "forecast",
     "agent_run",
 )
+FENCED_ADDITIONAL_DOMAINS = frozenset({"scheduler_run", "action", "wave", "transfer"})
+NON_FENCED_ADDITIONAL_DOMAINS = ("risk", "peer", "grant", "session", "forecast", "agent_run")
+MUTATION_V2_SIGNATURE_DOMAIN = b"deepseek-infra:control-mutation-request-v2\x00"
 TEST_AGE_RECIPIENT = "age1fu59d59ghmr8x2t5dyzjs9xdcjgnakujp7mjy7cz2v7fq6vjqypskh4e62"
 FLEET_ID = "cutover-verify-fleet"
 ENVIRONMENT = "isolated"
@@ -347,6 +352,7 @@ class _NativeStack:
         owner: str,
         windows: bool,
         log_dir: Path,
+        mutation_signer_public_key: str = "",
     ) -> None:
         self.binaries_dir = binaries_dir
         self.static_dir = static_dir
@@ -356,6 +362,7 @@ class _NativeStack:
         self.internal_bearer = internal_bearer
         self.public_token = public_token
         self.promotion_public_key = promotion_public_key
+        self.mutation_signer_public_key = mutation_signer_public_key
         self.owner = owner
         self.windows = windows
         self.log_dir = log_dir
@@ -411,6 +418,8 @@ class _NativeStack:
             "TMP": str(self.sys_temp_dir),
             "TEMP": str(self.sys_temp_dir),
         }
+        if self.mutation_signer_public_key:
+            go_env["DEEPSEEKD_MUTATION_SIGNER_KEY"] = self.mutation_signer_public_key
         self._go_log = (self.log_dir / "deepseekd.log").open("w+", encoding="utf-8", errors="replace")
         self._go_proc = subprocess.Popen(
             [str(deepseekd_bin)],
@@ -537,6 +546,182 @@ def _derive_promotion_keypair(promo_bin: Path, key_file: Path) -> tuple[str, str
     if not public_key or not signer_key_id:
         raise CutoverVerificationError(f"Invalid -print-public-key output: {out!r}")
     return public_key, signer_key_id
+
+
+_ED25519_Q = (1 << 255) - 19
+_ED25519_L = (1 << 252) + 27742317777372353535851937790883648493
+_ED25519_D = (-121665 * pow(121666, _ED25519_Q - 2, _ED25519_Q)) % _ED25519_Q
+_ED25519_I = pow(2, (_ED25519_Q - 1) // 4, _ED25519_Q)
+_ED25519_BY = (4 * pow(5, _ED25519_Q - 2, _ED25519_Q)) % _ED25519_Q
+_ED25519_BX_SQ = ((_ED25519_BY * _ED25519_BY - 1) * pow(_ED25519_D * _ED25519_BY * _ED25519_BY + 1, _ED25519_Q - 2, _ED25519_Q)) % _ED25519_Q
+_ED25519_BX = pow(_ED25519_BX_SQ, (_ED25519_Q + 3) // 8, _ED25519_Q)
+if (_ED25519_BX * _ED25519_BX - _ED25519_BX_SQ) % _ED25519_Q != 0:
+    _ED25519_BX = (_ED25519_BX * _ED25519_I) % _ED25519_Q
+if _ED25519_BX & 1:
+    _ED25519_BX = _ED25519_Q - _ED25519_BX
+_ED25519_B = (_ED25519_BX, _ED25519_BY, 1, (_ED25519_BX * _ED25519_BY) % _ED25519_Q)
+
+
+def _ed_add(p: tuple[int, int, int, int], q: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    x1, y1, z1, t1 = p
+    x2, y2, z2, t2 = q
+    a = ((y1 - x1) * (y2 - x2)) % _ED25519_Q
+    b = ((y1 + x1) * (y2 + x2)) % _ED25519_Q
+    c = (2 * t1 * t2 * _ED25519_D) % _ED25519_Q
+    d = (2 * z1 * z2) % _ED25519_Q
+    e = (b - a) % _ED25519_Q
+    f = (d - c) % _ED25519_Q
+    g = (d + c) % _ED25519_Q
+    h = (b + a) % _ED25519_Q
+    return ((e * f) % _ED25519_Q, (g * h) % _ED25519_Q, (f * g) % _ED25519_Q, (e * h) % _ED25519_Q)
+
+
+def _ed_scalarmult(p: tuple[int, int, int, int], scalar: int) -> tuple[int, int, int, int]:
+    acc = (0, 1, 1, 0)
+    addend = p
+    k = scalar
+    while k > 0:
+        if k & 1:
+            acc = _ed_add(acc, addend)
+        addend = _ed_add(addend, addend)
+        k >>= 1
+    return acc
+
+
+def _ed_encode_point(p: tuple[int, int, int, int]) -> bytes:
+    x, y, z, _ = p
+    z_inv = pow(z, _ED25519_Q - 2, _ED25519_Q)
+    rx = (x * z_inv) % _ED25519_Q
+    ry = (y * z_inv) % _ED25519_Q
+    encoded = bytearray(ry.to_bytes(32, "little"))
+    if rx & 1:
+        encoded[31] |= 0x80
+    return bytes(encoded)
+
+
+def _ed_clamp_digest(seed: bytes) -> tuple[int, bytes]:
+    digest = hashlib.sha512(seed).digest()
+    a_bytes = bytearray(digest[:32])
+    a_bytes[0] &= 248
+    a_bytes[31] &= 127
+    a_bytes[31] |= 64
+    return int.from_bytes(a_bytes, "little"), digest[32:]
+
+
+def _ed25519_public_from_seed_pure(seed: bytes) -> bytes:
+    a, _ = _ed_clamp_digest(seed)
+    return _ed_encode_point(_ed_scalarmult(_ED25519_B, a))
+
+
+def _ed25519_sign_pure(seed: bytes, message: bytes) -> bytes:
+    a, prefix = _ed_clamp_digest(seed)
+    pub = _ed_encode_point(_ed_scalarmult(_ED25519_B, a))
+    r = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % _ED25519_L
+    r_bytes = _ed_encode_point(_ed_scalarmult(_ED25519_B, r))
+    k = int.from_bytes(hashlib.sha512(r_bytes + pub + message).digest(), "little") % _ED25519_L
+    s = (r + k * a) % _ED25519_L
+    return r_bytes + s.to_bytes(32, "little")
+
+
+def _ed25519_public_from_seed(seed: bytes) -> bytes:
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+    except ImportError:
+        return _ed25519_public_from_seed_pure(seed)
+    return Ed25519PrivateKey.from_private_bytes(seed).public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+
+
+def _ed25519_sign(seed: bytes, message: bytes) -> bytes:
+    try:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    except ImportError:
+        return _ed25519_sign_pure(seed, message)
+    return Ed25519PrivateKey.from_private_bytes(seed).sign(message)
+
+
+def _b64url_nopad(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _derive_ed25519_signer(seed: bytes | None = None) -> tuple[bytes, str, str]:
+    key_seed = secrets.token_bytes(32) if seed is None else seed
+    if len(key_seed) != 32:
+        raise ValueError("Ed25519 seed must be 32 bytes")
+    pub_raw = _ed25519_public_from_seed(key_seed)
+    pub_b64 = _b64url_nopad(pub_raw)
+    signer_key_id = "ctrl-signer-" + hashlib.sha256(pub_raw).hexdigest()[:16]
+    return key_seed, pub_b64, signer_key_id
+
+
+def _canonical_signing_json(value: Any) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def _typed_digest(value: Any) -> str:
+    return "sha256:" + hashlib.sha256(_canonical_signing_json(value)).hexdigest()
+
+
+def _sign_control_mutation_v2(
+    *,
+    seed: bytes,
+    public_key: str,
+    domain: str,
+    action_id: str,
+    execution_epoch: int,
+    revision: int,
+    fencing_token: int,
+    operation_id: str,
+    request_id: str,
+    nonce: str,
+    record_id: str,
+    record_revision: int,
+    state: str,
+    record_payload: dict[str, Any],
+    issued_at: str | None = None,
+    expires_at: str | None = None,
+) -> tuple[dict[str, Any], bytes]:
+    pub_raw = base64.urlsafe_b64decode(public_key + "=" * (-len(public_key) % 4))
+    signer_key_id = "ctrl-signer-" + hashlib.sha256(pub_raw).hexdigest()[:16]
+    now_epoch = int(time.time())
+    issued = issued_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_epoch - 5))
+    expires = expires_at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now_epoch + 240))
+    payload_obj: dict[str, Any] = {
+        "intent": "apply-mutation",
+        "recordId": record_id,
+        "recordPayload": record_payload,
+        "revision": record_revision,
+        "state": state,
+    }
+    unsigned: dict[str, Any] = {
+        "actionId": action_id,
+        "domain": domain,
+        "environment": ENVIRONMENT,
+        "executionEpoch": execution_epoch,
+        "expiresAt": expires,
+        "fencingToken": fencing_token,
+        "fleetId": FLEET_ID,
+        "issuedAt": issued,
+        "mode": "shadow",
+        "nonce": nonce,
+        "operation": "apply-mutation",
+        "operationId": operation_id,
+        "payload": payload_obj,
+        "payloadDigest": _typed_digest(payload_obj),
+        "requestId": request_id,
+        "revision": revision,
+        "role": "control-plane",
+        "runtime": "go",
+        "schema": "control-mutation-request-v2",
+        "schemaVersion": 2,
+        "signatureAlgorithm": "Ed25519",
+        "signerKeyId": signer_key_id,
+    }
+    unsigned["digest"] = _typed_digest(unsigned)
+    canonical_unsigned = _canonical_signing_json(unsigned)
+    signature = _b64url_nopad(_ed25519_sign(seed, MUTATION_V2_SIGNATURE_DOMAIN + canonical_unsigned))
+    signed = {**unsigned, "signature": signature}
+    return signed, _canonical_signing_json(signed)
 
 
 def _build_signed_transition_body(
@@ -1318,6 +1503,7 @@ def verify_control_domains_lifecycle(
     checkpoint, checkpoint_path = _snapshot_isolated_checkpoint(python_dir)
     key_file = artifacts_dir / "promotion.seed"
     promotion_public_key, signer_key_id = _derive_promotion_keypair(promo_bin, key_file)
+    mutation_seed, mutation_public_key, mutation_signer_key_id = _derive_ed25519_signer()
     internal_bearer = secrets.token_hex(24)
     public_token = secrets.token_hex(16)
 
@@ -1334,14 +1520,43 @@ def verify_control_domains_lifecycle(
             owner=f"cutover-batch-boot-{cycle}",
             windows=windows,
             log_dir=logs_dir / f"boot-{cycle}",
+            mutation_signer_public_key=mutation_public_key,
         )
 
     writer_fences: list[int] = []
     domain_results: dict[str, Any] = {}
+    mutated_records: dict[str, str] = {}
+    public_surface_checks: dict[str, Any] = {}
 
-    # Boot #1: claim authority and promote every additional Go control domain.
+    # Boot #1: claim authority, verify public Go control surface, promote & mutate/fence all 10 domains.
     with make_stack(1) as stack:
         writer_fences.append(stack.writer_fence)
+
+        # Public Go control surface checks & unauthenticated refusal through Rust gateway -> Go deepseekd.
+        s, _, b = _http_request(f"{stack.gateway_url}/api/control/status", host="127.0.0.1")
+        _assert_status(s, 401, b, context="public /api/control/status without bearer")
+        s, _, b = _http_request(f"{stack.gateway_url}/api/config", host="127.0.0.1", token=public_token)
+        _assert_status(s, 200, b, context="public /api/config")
+        if _parse_json(b, context="public /api/config").get("ok") is not True:
+            raise CutoverVerificationError(f"public /api/config missing ok=true: {b!r}")
+        s, _, b = _http_request(f"{stack.gateway_url}/api/control/status", host="127.0.0.1", token=public_token)
+        _assert_status(s, 200, b, context="public /api/control/status")
+        ctrl_status = _parse_json(b, context="public /api/control/status")
+        if ctrl_status.get("mode") != "authoritative" or ctrl_status.get("mutationAuthority") != "go":
+            raise CutoverVerificationError(f"unexpected /api/control/status payload: {ctrl_status!r}")
+        s, _, b = _http_request(f"{stack.gateway_url}/api/a2a", host="127.0.0.1", token=public_token)
+        _assert_status(s, 200, b, context="public /api/a2a")
+        a2a_body = _parse_json(b, context="public /api/a2a")
+        if a2a_body.get("ok") is not True or not isinstance(a2a_body.get("a2a"), dict):
+            raise CutoverVerificationError(f"unexpected /api/a2a payload: {a2a_body!r}")
+        public_surface_checks = {
+            "unauthenticatedRefused": True,
+            "configOk": True,
+            "controlStatusMode": ctrl_status.get("mode"),
+            "controlStatusAuthority": ctrl_status.get("mutationAuthority"),
+            "a2aOk": True,
+        }
+
         s, _, b = _http_request(
             f"{stack.go_url}/internal/authority/claim",
             method="POST",
@@ -1368,6 +1583,33 @@ def verify_control_domains_lifecycle(
             idle = _parse_json(b, context=f"{domain} initial status")
             if idle.get("state") != "shadow":
                 raise CutoverVerificationError(f"{domain} expected shadow, got {idle!r}")
+
+            if domain not in FENCED_ADDITIONAL_DOMAINS:
+                _, pre_apply_bytes = _sign_control_mutation_v2(
+                    seed=mutation_seed,
+                    public_key=mutation_public_key,
+                    domain=domain,
+                    action_id=f"act-pre-{domain}-1",
+                    execution_epoch=idle["epoch"] + 1,
+                    revision=idle["revision"],
+                    fencing_token=idle["fencingToken"],
+                    operation_id=secrets.token_hex(32),
+                    request_id=secrets.token_hex(32),
+                    nonce=secrets.token_hex(32),
+                    record_id=f"rec-{domain}-pre",
+                    record_revision=1,
+                    state="ACTIVE",
+                    record_payload={"domain": domain, "kind": "pre-promotion", "seq": 0},
+                )
+                s, _, b = _http_request(
+                    f"{stack.go_url}/internal/mutation/apply",
+                    method="POST",
+                    token=internal_bearer,
+                    raw_body=pre_apply_bytes,
+                )
+                _assert_status(s, 409, b, context=f"{domain} pre-promotion apply refusal")
+                if "CUTOVER_NOT_AUTHORIZED" not in b:
+                    raise CutoverVerificationError(f"{domain} expected CUTOVER_NOT_AUTHORIZED before promotion, got {b!r}")
 
             s, _, b = _http_request(
                 f"{stack.go_url}/internal/cutover/transition",
@@ -1481,7 +1723,7 @@ def verify_control_domains_lifecycle(
             if pub_rec.get("state") != "go_authoritative" or pub_rec.get("owner") != "go":
                 raise CutoverVerificationError(f"{domain} public cutover status mismatch: {pub_rec!r}")
 
-            domain_results[domain] = {
+            domain_entry: dict[str, Any] = {
                 "transferId": transfer_id,
                 "artifactDigest": promo_summary.get("artifactDigest"),
                 "promotedRevision": promoted["revision"],
@@ -1489,11 +1731,197 @@ def verify_control_domains_lifecycle(
                 "promotedFencingToken": promoted["fencingToken"],
             }
 
-    # Boot #2: verify go_authoritative persists across restart, then roll back to shadow.
+            if domain in FENCED_ADDITIONAL_DOMAINS:
+                _, fenced_apply_bytes = _sign_control_mutation_v2(
+                    seed=mutation_seed,
+                    public_key=mutation_public_key,
+                    domain=domain,
+                    action_id=f"act-fenced-{domain}-1",
+                    execution_epoch=promoted["epoch"] + 1,
+                    revision=promoted["revision"],
+                    fencing_token=promoted["fencingToken"],
+                    operation_id=secrets.token_hex(32),
+                    request_id=secrets.token_hex(32),
+                    nonce=secrets.token_hex(32),
+                    record_id=f"rec-{domain}-fenced",
+                    record_revision=1,
+                    state="ACTIVE",
+                    record_payload={"domain": domain, "kind": "fenced-check", "seq": 1},
+                )
+                s, _, b = _http_request(
+                    f"{stack.go_url}/internal/mutation/apply",
+                    method="POST",
+                    token=internal_bearer,
+                    raw_body=fenced_apply_bytes,
+                )
+                _assert_status(s, 409, b, context=f"{domain} fenced domain apply refusal")
+                if "MUTATION_REQUEST_DOMAIN_FENCED" not in b:
+                    raise CutoverVerificationError(f"{domain} expected MUTATION_REQUEST_DOMAIN_FENCED, got {b!r}")
+
+                s, _, b = _http_request(
+                    f"{stack.go_url}/internal/action/dispatch",
+                    method="POST",
+                    token=internal_bearer,
+                    payload={"kind": "ExecuteRepair", "actionId": f"act-batch-{domain}-1", "executionEpoch": 1},
+                )
+                _assert_status(s, 409, b, context=f"{domain} unfenced action dispatch refusal")
+                if "FENCE_MISMATCH" not in b:
+                    raise CutoverVerificationError(f"{domain} expected FENCE_MISMATCH on dispatch, got {b!r}")
+                domain_entry["fencedDomainRefused"] = True
+                domain_entry["unfencedDispatchRefused"] = True
+            else:
+                op_id = secrets.token_hex(32)
+                record_id = f"rec-{domain}-1"
+                _, apply_bytes = _sign_control_mutation_v2(
+                    seed=mutation_seed,
+                    public_key=mutation_public_key,
+                    domain=domain,
+                    action_id=f"act-apply-{domain}-1",
+                    execution_epoch=promoted["epoch"] + 1,
+                    revision=promoted["revision"],
+                    fencing_token=promoted["fencingToken"],
+                    operation_id=op_id,
+                    request_id=secrets.token_hex(32),
+                    nonce=secrets.token_hex(32),
+                    record_id=record_id,
+                    record_revision=1,
+                    state="ACTIVE",
+                    record_payload={"domain": domain, "kind": "cutover-verify", "seq": 1},
+                )
+                s, _, b = _http_request(
+                    f"{stack.go_url}/internal/mutation/apply",
+                    method="POST",
+                    token=internal_bearer,
+                    raw_body=apply_bytes,
+                )
+                _assert_status(s, 200, b, context=f"{domain} signed ApplyMutation")
+                applied = _parse_json(b, context=f"{domain} ApplyMutation result")
+                if applied.get("status") != "APPLIED" or applied.get("operationId") != op_id or applied.get("domain") != domain:
+                    raise CutoverVerificationError(f"{domain} unexpected ApplyMutation result: {applied!r}")
+
+                s, _, b = _http_request(
+                    f"{stack.go_url}/internal/mutation/apply",
+                    method="POST",
+                    token=internal_bearer,
+                    raw_body=apply_bytes,
+                )
+                _assert_status(s, 200, b, context=f"{domain} ApplyMutation idempotent replay")
+                replayed = _parse_json(b, context=f"{domain} ApplyMutation replay")
+                if replayed.get("status") != "ALREADY_APPLIED" or replayed.get("operationId") != op_id:
+                    raise CutoverVerificationError(f"{domain} expected ALREADY_APPLIED on replay: {replayed!r}")
+
+                _, conflict_bytes = _sign_control_mutation_v2(
+                    seed=mutation_seed,
+                    public_key=mutation_public_key,
+                    domain=domain,
+                    action_id=f"act-apply-{domain}-1",
+                    execution_epoch=promoted["epoch"] + 1,
+                    revision=promoted["revision"],
+                    fencing_token=promoted["fencingToken"],
+                    operation_id=op_id,
+                    request_id=secrets.token_hex(32),
+                    nonce=secrets.token_hex(32),
+                    record_id=record_id,
+                    record_revision=1,
+                    state="ACTIVE",
+                    record_payload={"domain": domain, "kind": "cutover-verify", "seq": 2},
+                )
+                s, _, b = _http_request(
+                    f"{stack.go_url}/internal/mutation/apply",
+                    method="POST",
+                    token=internal_bearer,
+                    raw_body=conflict_bytes,
+                )
+                _assert_status(s, 409, b, context=f"{domain} ApplyMutation conflicting replay")
+                if "MUTATION_REQUEST_REPLAY_CONFLICT" not in b:
+                    raise CutoverVerificationError(f"{domain} expected MUTATION_REQUEST_REPLAY_CONFLICT, got {b!r}")
+
+                _, stale_bytes = _sign_control_mutation_v2(
+                    seed=mutation_seed,
+                    public_key=mutation_public_key,
+                    domain=domain,
+                    action_id=f"act-stale-{domain}-1",
+                    execution_epoch=promoted["epoch"] - 1,
+                    revision=promoted["revision"],
+                    fencing_token=promoted["fencingToken"],
+                    operation_id=secrets.token_hex(32),
+                    request_id=secrets.token_hex(32),
+                    nonce=secrets.token_hex(32),
+                    record_id=f"rec-{domain}-stale",
+                    record_revision=1,
+                    state="ACTIVE",
+                    record_payload={"domain": domain, "kind": "stale-epoch", "seq": 1},
+                )
+                s, _, b = _http_request(
+                    f"{stack.go_url}/internal/mutation/apply",
+                    method="POST",
+                    token=internal_bearer,
+                    raw_body=stale_bytes,
+                )
+                _assert_status(s, 409, b, context=f"{domain} ApplyMutation stale epoch")
+                if "STALE_EXECUTION_EPOCH" not in b:
+                    raise CutoverVerificationError(f"{domain} expected STALE_EXECUTION_EPOCH on ApplyMutation, got {b!r}")
+
+                tampered_doc, _ = _sign_control_mutation_v2(
+                    seed=mutation_seed,
+                    public_key=mutation_public_key,
+                    domain=domain,
+                    action_id=f"act-tamper-{domain}-1",
+                    execution_epoch=promoted["epoch"] + 1,
+                    revision=promoted["revision"],
+                    fencing_token=promoted["fencingToken"],
+                    operation_id=secrets.token_hex(32),
+                    request_id=secrets.token_hex(32),
+                    nonce=secrets.token_hex(32),
+                    record_id=f"rec-{domain}-tamper",
+                    record_revision=1,
+                    state="ACTIVE",
+                    record_payload={"domain": domain, "kind": "tamper-sig", "seq": 1},
+                )
+                orig_sig = str(tampered_doc["signature"])
+                tampered_doc["signature"] = ("B" if orig_sig[0] != "B" else "C") + orig_sig[1:]
+                s, _, b = _http_request(
+                    f"{stack.go_url}/internal/mutation/apply",
+                    method="POST",
+                    token=internal_bearer,
+                    raw_body=_canonical_signing_json(tampered_doc),
+                )
+                _assert_status(s, 409, b, context=f"{domain} ApplyMutation tampered signature")
+                if "MUTATION_REQUEST_SIGNATURE_INVALID" not in b:
+                    raise CutoverVerificationError(f"{domain} expected MUTATION_REQUEST_SIGNATURE_INVALID, got {b!r}")
+
+                mutated_records[domain] = record_id
+                domain_entry["mutation"] = {
+                    "operationId": op_id,
+                    "recordId": record_id,
+                    "prePromotionRefused": True,
+                    "replayIdempotent": True,
+                    "conflictRefused": True,
+                    "staleEpochRefused": True,
+                    "tamperedSignatureRefused": True,
+                }
+
+            domain_results[domain] = domain_entry
+
+    # Boot #2: verify go_authoritative & mutated records persist across restart, then roll back to shadow.
     with make_stack(2) as stack:
         writer_fences.append(stack.writer_fence)
         if writer_fences[-1] <= writer_fences[-2]:
             raise CutoverVerificationError(f"batch writer fence did not advance on boot #2: {writer_fences}")
+
+        s, _, b = _http_request(f"{stack.go_url}/internal/shadow/snapshot", token=internal_bearer)
+        _assert_status(s, 200, b, context="boot #2 internal shadow snapshot")
+        snapshot_records = {
+            (str(rec.get("domain")), str(rec.get("id"))): rec
+            for rec in _parse_json(b, context="boot #2 snapshot").get("records", [])
+            if isinstance(rec, dict)
+        }
+        for domain, record_id in mutated_records.items():
+            rec = snapshot_records.get((domain, record_id))
+            if rec is None or rec.get("revision") != 1 or rec.get("state") != "ACTIVE":
+                raise CutoverVerificationError(f"{domain} mutated record {record_id} missing after restart: {rec!r}")
+            domain_results[domain]["persistedAfterRestart"] = True
+
         for domain in domains:
             s, _, b = _http_request(
                 f"{stack.gateway_url}/api/cutover/status?domain={domain}",
@@ -1540,6 +1968,34 @@ def verify_control_domains_lifecycle(
             if "STALE_EXECUTION_EPOCH" not in b:
                 raise CutoverVerificationError(f"{domain} expected STALE_EXECUTION_EPOCH after rollback, got {b!r}")
 
+            if domain in mutated_records:
+                _, post_rb_bytes = _sign_control_mutation_v2(
+                    seed=mutation_seed,
+                    public_key=mutation_public_key,
+                    domain=domain,
+                    action_id=f"act-post-rb-{domain}-1",
+                    execution_epoch=rolled["epoch"] + 1,
+                    revision=rolled["revision"],
+                    fencing_token=rolled["fencingToken"],
+                    operation_id=secrets.token_hex(32),
+                    request_id=secrets.token_hex(32),
+                    nonce=secrets.token_hex(32),
+                    record_id=f"rec-{domain}-post-rollback",
+                    record_revision=1,
+                    state="ACTIVE",
+                    record_payload={"domain": domain, "kind": "post-rollback", "seq": 1},
+                )
+                s, _, b = _http_request(
+                    f"{stack.go_url}/internal/mutation/apply",
+                    method="POST",
+                    token=internal_bearer,
+                    raw_body=post_rb_bytes,
+                )
+                _assert_status(s, 409, b, context=f"{domain} post-rollback apply refusal")
+                if "CUTOVER_NOT_AUTHORIZED" not in b:
+                    raise CutoverVerificationError(f"{domain} expected CUTOVER_NOT_AUTHORIZED after rollback, got {b!r}")
+                domain_results[domain]["postRollbackApplyRefused"] = True
+
     # Boot #3: verify rollback persists across restart.
     with make_stack(3) as stack:
         writer_fences.append(stack.writer_fence)
@@ -1566,6 +2022,8 @@ def verify_control_domains_lifecycle(
     return {
         "status": "PASS",
         "signerKeyId": signer_key_id,
+        "mutationSignerKeyId": mutation_signer_key_id,
+        "publicSurface": public_surface_checks,
         "writerFences": writer_fences,
         "domains": domain_results,
     }

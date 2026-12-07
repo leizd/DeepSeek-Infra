@@ -34,10 +34,17 @@ def test_production_runtime_inventory_matches_sources() -> None:
         for item in ownership["domains"]
         if item.get("production", True) is True and item["current_owner"] == "rust"
     ]
+    go_ids = [
+        item["id"]
+        for item in ownership["domains"]
+        if item.get("production", True) is True and item["current_owner"] == "go"
+    ]
     assert inventory["current_production_authority"] == "python"
     assert inventory["ownership_domains_current_owner_python"] == python_ids
     assert inventory["ownership_domains_current_owner_rust"] == rust_ids
-    assert inventory["ownership_domains_current_owner_go"] == []
+    assert inventory["ownership_domains_current_owner_go"] == go_ids
+    assert {"policy_crud", "target_registry"} <= set(go_ids)
+    assert {"authority_retention_store", "backup_catalog_store", "automation_store"} <= set(rust_ids)
     assert isinstance(inventory["http_routes_only_on_python"], list)
     legacy_ids = {item["id"] for item in inventory["legacy_production_entries"]}
     assert {

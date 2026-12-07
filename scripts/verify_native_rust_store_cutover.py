@@ -21,6 +21,7 @@ import secrets
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -40,27 +41,49 @@ from deepseek_infra.infra.native_runtime.authority import (  # noqa: E402
     assert_python_writer_allowed,
 )
 from deepseek_infra.infra.rag import local_rag  # noqa: E402
-from deepseek_infra.infra.workspace import authority_retention, backup_catalog  # noqa: E402
+from deepseek_infra.infra.workspace import (  # noqa: E402
+    authority_retention,
+    autonomous_action_policy,
+    backup_catalog,
+    backup_dr_ledger,
+    resilience_action_journal,
+    resilience_risk_observations,
+    resilience_slo_ledger,
+)
 from scripts import native_workspace_store_cutover as cutover  # noqa: E402
 
 SCHEMA = "native-rust-store-cutover-v1"
 SUPPORTED_DOMAINS = (
     "authority_retention_store",
     "backup_catalog_store",
+    "backup_dr_ledger_store",
     "memory_store",
     "reminders_store",
     "project_metadata_store",
     "automation_store",
+    "skills_store",
+    "semantic_cache_store",
+    "local_rag_store",
+    "resilience_risk_store",
+    "resilience_slo_store",
+    "resilience_journal_store",
 )
 S0_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("authority_retention_store", ".backup-authority-retention"),
     ("backup_catalog_store", ".backups"),
+    ("backup_dr_ledger_store", ".backup-dr"),
 )
 CORE_STORE_DIRS: tuple[tuple[str, str], ...] = (
     ("memory_store", ".memory"),
     ("reminders_store", ".reminders"),
     ("project_metadata_store", ".projects"),
     ("automation_store", ".automation"),
+    ("skills_store", ".skills"),
+    ("semantic_cache_store", ".semantic-cache"),
+    ("local_rag_store", ".local-rag"),
+    ("resilience_risk_store", ".resilience-risk"),
+    ("resilience_slo_store", ".resilience-slo"),
+    ("resilience_journal_store", ".resilience-journal"),
 )
 KEEP_MUTATION_CLASSES = [
     "authority-bootstrap",
@@ -161,6 +184,38 @@ def _expect_status(
             f"{context}: expected HTTP {expected}, got {status}: {raw[:400]}"
         )
     return _json_body(raw, context=context)
+
+
+def _expect_json_list(
+    status: int,
+    expected: int,
+    raw: str,
+    *,
+    context: str,
+) -> list[Any]:
+    if status != expected:
+        raise CutoverVerificationError(
+            f"{context}: expected HTTP {expected}, got {status}: {raw[:400]}"
+        )
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise CutoverVerificationError(f"{context}: expected JSON response, got {raw[:300]!r}") from exc
+    if not isinstance(parsed, list):
+        raise CutoverVerificationError(f"{context}: expected JSON list, got {type(parsed).__name__}")
+    return parsed
+
+
+def _checkpoint_sqlite(db_path: Path) -> None:
+    if not db_path.is_file():
+        return
+    conn = sqlite3.connect(str(db_path), timeout=10.0)
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _expect_write_refusal(
@@ -363,8 +418,113 @@ def _assert_python_denied(domain: str, fn: Any) -> None:
     )
 
 
+def _build_skill_payload(skill_id: str, name: str) -> dict[str, Any]:
+    return {
+        "skillId": skill_id,
+        "name": name,
+        "description": f"{name} verification skill",
+        "version": "1.0.0",
+        "systemPrompt": f"Verify {skill_id} natively.",
+        "inputSchema": {"type": "object", "properties": {}},
+        "outputSchema": {"type": "object", "properties": {}},
+        "allowedTools": [],
+        "memoryPolicy": {"scope": "none", "read": False, "write": False},
+        "artifactPolicy": {"autoSave": False, "types": []},
+        "projectBinding": {"enabled": False},
+        "disabled": False,
+    }
+
+
+def _seed_semantic_cache_sqlite(db_path: Path, semantic_cache_mod: Any | None) -> None:
+    now_ts = int(time.time())
+    row = (
+        "cache-legacy-1",
+        "prompt-hash-legacy-1",
+        "deepseek-chat",
+        "Legacy semantic prompt",
+        "[]",
+        b"",
+        0,
+        "",
+        json.dumps({"content": "Legacy cached response"}, ensure_ascii=False),
+        json.dumps({"total_tokens": 10}, ensure_ascii=False),
+        now_ts,
+        now_ts,
+        now_ts,
+        3,
+        "1:hash:128",
+        "global",
+        0.9,
+        "Legacy semantic prompt",
+    )
+    if semantic_cache_mod is not None:
+        conn = semantic_cache_mod.connect_db()
+        try:
+            semantic_cache_mod.initialize_schema(conn)
+            conn.execute(
+                """
+                INSERT INTO semantic_cache_items (
+                    cache_id, prompt_hash, model, prompt_text, embedding,
+                    embedding_blob, embedding_dimensions, embedding_format,
+                    response_json, usage_json, created_at, updated_at,
+                    last_hit_at, hit_count, cache_version, scope,
+                    quality_score, query_text
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                row,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    else:
+        assert_python_writer_allowed("semantic_cache_store")
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS semantic_cache_items (
+                    cache_id TEXT PRIMARY KEY,
+                    prompt_hash TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    prompt_text TEXT NOT NULL,
+                    embedding TEXT NOT NULL,
+                    embedding_blob BLOB,
+                    embedding_dimensions INTEGER NOT NULL DEFAULT 0,
+                    embedding_format TEXT NOT NULL DEFAULT '',
+                    response_json TEXT NOT NULL,
+                    usage_json TEXT NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    last_hit_at INTEGER NOT NULL,
+                    hit_count INTEGER NOT NULL,
+                    cache_version TEXT NOT NULL DEFAULT '',
+                    scope TEXT NOT NULL DEFAULT 'global',
+                    quality_score REAL NOT NULL DEFAULT 0,
+                    query_text TEXT NOT NULL DEFAULT ''
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO semantic_cache_items (
+                    cache_id, prompt_hash, model, prompt_text, embedding,
+                    embedding_blob, embedding_dimensions, embedding_format,
+                    response_json, usage_json, created_at, updated_at,
+                    last_hit_at, hit_count, cache_version, scope,
+                    quality_score, query_text
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                row,
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    _checkpoint_sqlite(db_path)
+
+
 def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
-    """Seed six representative workspace stores using real Python writers in an isolated root.
+    """Seed thirteen representative workspace stores using real Python writers in an isolated root.
 
     After seeding, switches `DEEPSEEK_RUNTIME_MODE=python_disabled` in-process and verifies
     every Python writer raises `PythonWriterMechanicallyDeniedError` fail-closed.
@@ -373,6 +533,8 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     orig_mode = os.environ.get("DEEPSEEK_RUNTIME_MODE")
     orig_legacy = os.environ.get("DEEPSEEK_LEGACY_PYTHON")
     orig_auth_ret_dir = authority_retention.AUTHORITY_RETENTION_DIR
+    orig_dr_dir = backup_dr_ledger.BACKUP_DR_DIR
+    orig_dr_db = backup_dr_ledger.EVIDENCE_DB
     orig_mem_dir = memory.MEMORY_DIR
     orig_mem_file = memory.MEMORY_FILE
     orig_rem_dir = reminders.REMINDERS_DIR
@@ -382,11 +544,23 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     orig_rag_mem = local_rag.MEMORY_FILE
     orig_rag_proj = local_rag.PROJECTS_DIR
     orig_rag_fc = local_rag.FILE_CACHE_DIR
+    orig_risk_dir = resilience_risk_observations.RISK_LEDGER_DIR
+    orig_risk_db = resilience_risk_observations.RISK_LEDGER_DB
+    orig_slo_dir = resilience_slo_ledger.SLO_LEDGER_DIR
+    orig_slo_db = resilience_slo_ledger.SLO_LEDGER_DB
+    orig_journal_dir = resilience_action_journal.JOURNAL_DIR
+    orig_journal_db = resilience_action_journal.JOURNAL_DB
+    orig_policy_dir = autonomous_action_policy.POLICY_DIR
 
     projects_mod: Any = None
     automation_mod: Any = None
+    skills_mod: Any = None
+    semantic_cache_mod: Any = None
     orig_proj_dir: Path | None = None
     orig_auto_dir: Path | None = None
+    orig_skills_dir: Path | None = None
+    orig_sc_dir: Path | None = None
+    orig_sc_db: Path | None = None
     try:
         projects_mod = importlib.import_module("deepseek_infra.infra.data.projects")
         automation_mod = importlib.import_module("deepseek_infra.infra.automation.registry")
@@ -395,12 +569,26 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
     except ModuleNotFoundError:
         projects_mod = None
         automation_mod = None
+    try:
+        skills_mod = importlib.import_module("deepseek_infra.infra.skills.registry")
+        importlib.import_module("deepseek_infra.infra.skills.versioning")
+        orig_skills_dir = getattr(skills_mod, "SKILLS_DIR")
+    except ModuleNotFoundError:
+        skills_mod = None
+    try:
+        semantic_cache_mod = importlib.import_module("deepseek_infra.infra.gateway.semantic_cache")
+        orig_sc_dir = getattr(semantic_cache_mod, "SEMANTIC_CACHE_DIR")
+        orig_sc_db = getattr(semantic_cache_mod, "SEMANTIC_CACHE_DB")
+    except ModuleNotFoundError:
+        semantic_cache_mod = None
 
     try:
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_authoritative"
         os.environ.pop("DEEPSEEK_LEGACY_PYTHON", None)
 
         authority_retention.AUTHORITY_RETENTION_DIR = legacy_root / ".backup-authority-retention"
+        backup_dr_ledger.BACKUP_DR_DIR = legacy_root / ".backup-dr"
+        backup_dr_ledger.EVIDENCE_DB = backup_dr_ledger.BACKUP_DR_DIR / "evidence.sqlite3"
         memory.MEMORY_DIR = legacy_root / ".memory"
         memory.MEMORY_FILE = memory.MEMORY_DIR / "memories.json"
         reminders.REMINDERS_DIR = legacy_root / ".reminders"
@@ -408,11 +596,33 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         if projects_mod is not None and automation_mod is not None:
             setattr(projects_mod, "PROJECTS_DIR", legacy_root / ".projects")
             setattr(automation_mod, "AUTOMATION_DIR", legacy_root / ".automation")
+        if skills_mod is not None:
+            setattr(skills_mod, "SKILLS_DIR", legacy_root / ".skills")
+        if semantic_cache_mod is not None:
+            setattr(semantic_cache_mod, "SEMANTIC_CACHE_DIR", legacy_root / ".semantic-cache")
+            setattr(
+                semantic_cache_mod,
+                "SEMANTIC_CACHE_DB",
+                legacy_root / ".semantic-cache" / "cache.sqlite3",
+            )
         local_rag.LOCAL_RAG_DIR = legacy_root / ".local-rag"
         local_rag.LOCAL_RAG_DB = local_rag.LOCAL_RAG_DIR / "rag.sqlite3"
         local_rag.MEMORY_FILE = memory.MEMORY_FILE
         local_rag.PROJECTS_DIR = legacy_root / ".projects"
         local_rag.FILE_CACHE_DIR = legacy_root / ".file-cache"
+        resilience_risk_observations.RISK_LEDGER_DIR = legacy_root / ".resilience-risk"
+        resilience_risk_observations.RISK_LEDGER_DB = (
+            resilience_risk_observations.RISK_LEDGER_DIR / "risk.sqlite3"
+        )
+        resilience_slo_ledger.SLO_LEDGER_DIR = legacy_root / ".resilience-slo"
+        resilience_slo_ledger.SLO_LEDGER_DB = (
+            resilience_slo_ledger.SLO_LEDGER_DIR / "slo.sqlite3"
+        )
+        resilience_action_journal.JOURNAL_DIR = legacy_root / ".resilience-journal"
+        resilience_action_journal.JOURNAL_DB = (
+            resilience_action_journal.JOURNAL_DIR / "journal.sqlite3"
+        )
+        autonomous_action_policy.POLICY_DIR = legacy_root / ".resilience-policy"
 
         seeded_policy = authority_retention.put_authority_retention_policy(
             {
@@ -444,19 +654,31 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         )
         backup_catalog.pin_backup(backups_dir, "bk-legacy-1", True)
 
-        memory.save_memories(
-            [
-                {
-                    "id": "mem-legacy-1",
-                    "memoryId": "mem-legacy-1",
-                    "content": "Legacy Python seeded preference",
-                    "category": "fact",
-                    "type": "fact",
-                    "scope": "global",
-                    "pinned": True,
-                }
-            ]
+        backup_dr_ledger.record_recovery_point(
+            target_id="managed-local",
+            policy_id="policy-default",
+            backup_id="bk-legacy-1",
+            committed_at="2026-11-09T00:00:00Z",
+            snapshot_kind="full",
+            ciphertext_bytes=1024,
+            logical_bytes=2048,
         )
+        _checkpoint_sqlite(backup_dr_ledger.EVIDENCE_DB)
+
+        seeded_memories = [
+            {
+                "id": "mem-legacy-1",
+                "memoryId": "mem-legacy-1",
+                "content": "Legacy Python seeded preference",
+                "category": "fact",
+                "type": "fact",
+                "scope": "global",
+                "pinned": True,
+            }
+        ]
+        memory.save_memories(seeded_memories)
+        local_rag.sync_memories(seeded_memories)
+        _checkpoint_sqlite(local_rag.LOCAL_RAG_DB)
 
         seeded_reminder = reminders.create_reminder(
             {
@@ -520,6 +742,65 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 encoding="utf-8",
             )
 
+        legacy_skill_payload = _build_skill_payload("skill-legacy-1", "Legacy Seeded Skill")
+        if skills_mod is not None:
+            seeded_skill = skills_mod.create_custom_skill(legacy_skill_payload)
+        else:
+            assert_python_writer_allowed("skills_store")
+            seeded_skill = {
+                **legacy_skill_payload,
+                "builtin": False,
+                "createdAt": "2026-11-09T00:00:00Z",
+                "updatedAt": "2026-11-09T00:00:00Z",
+            }
+            custom_skills_dir = legacy_root / ".skills" / "custom"
+            custom_skills_dir.mkdir(parents=True, exist_ok=True)
+            (custom_skills_dir / "skill-legacy-1.json").write_text(
+                json.dumps(seeded_skill, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+        _seed_semantic_cache_sqlite(
+            legacy_root / ".semantic-cache" / "cache.sqlite3",
+            semantic_cache_mod,
+        )
+
+        resilience_risk_observations.observe_risk_snapshot(
+            {
+                "riskDigest": "risk-digest-legacy-1",
+                "generatedAt": "2026-11-09T00:00:00Z",
+                "risks": [
+                    {
+                        "category": "dr_freshness",
+                        "severity": "warning",
+                        "targetId": "managed-local",
+                        "policyId": "policy-default",
+                        "message": "Legacy warning",
+                    }
+                ],
+                "coverage": {"complete": True},
+            }
+        )
+        _checkpoint_sqlite(resilience_risk_observations.RISK_LEDGER_DB)
+
+        resilience_slo_ledger.record_sample(
+            "risk_detection_latency_ms",
+            12.5,
+            sample_key="slo-legacy-1",
+        )
+        _checkpoint_sqlite(resilience_slo_ledger.SLO_LEDGER_DB)
+
+        seeded_action = resilience_action_journal.record_action_intent(
+            {
+                "actionId": "act-legacy-1",
+                "type": "SCRUB_TARGET",
+                "parameters": {"targetId": "managed-local"},
+                "requiresApproval": False,
+            },
+            created_by="legacy-seed",
+        )
+        _checkpoint_sqlite(resilience_action_journal.JOURNAL_DB)
+
         # Flip runtime mode to python_disabled and prove every Python writer fails closed.
         os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_disabled"
         _assert_python_denied(
@@ -529,6 +810,15 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
         _assert_python_denied(
             "backup_catalog_store",
             lambda: backup_catalog.pin_backup(backups_dir, "bk-legacy-2", True),
+        )
+        _assert_python_denied(
+            "backup_dr_ledger_store",
+            lambda: backup_dr_ledger.record_recovery_point(
+                target_id="managed-local",
+                policy_id="policy-default",
+                backup_id="bk-blocked",
+                committed_at="2026-11-09T00:00:00Z",
+            ),
         )
         _assert_python_denied(
             "memory_store",
@@ -558,20 +848,76 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
                 "automation_store",
                 lambda: assert_python_writer_allowed("automation_store"),
             )
+        if skills_mod is not None:
+            _assert_python_denied(
+                "skills_store",
+                lambda: skills_mod.write_custom_skill(
+                    _build_skill_payload("skill-blocked", "Blocked Skill")
+                ),
+            )
+        else:
+            _assert_python_denied(
+                "skills_store",
+                lambda: assert_python_writer_allowed("skills_store"),
+            )
+        if semantic_cache_mod is not None:
+            _assert_python_denied(
+                "semantic_cache_store",
+                lambda: semantic_cache_mod.connect_db(),
+            )
+        else:
+            _assert_python_denied(
+                "semantic_cache_store",
+                lambda: assert_python_writer_allowed("semantic_cache_store"),
+            )
+        _assert_python_denied(
+            "local_rag_store",
+            lambda: local_rag.sync_memories(seeded_memories),
+        )
+        _assert_python_denied(
+            "resilience_risk_store",
+            lambda: resilience_risk_observations.observe_risk_snapshot(
+                {"riskDigest": "blocked", "risks": []}
+            ),
+        )
+        _assert_python_denied(
+            "resilience_slo_store",
+            lambda: resilience_slo_ledger.record_sample(
+                "risk_detection_latency_ms",
+                1.0,
+                sample_key="slo-blocked",
+            ),
+        )
+        _assert_python_denied(
+            "resilience_journal_store",
+            lambda: resilience_action_journal.record_action_intent(
+                {
+                    "actionId": "act-blocked",
+                    "type": "SCRUB_TARGET",
+                    "parameters": {"targetId": "managed-local"},
+                }
+            ),
+        )
 
         return {
             "policy": seeded_policy,
             "backupIds": ["bk-legacy-1", "bk-legacy-2"],
             "pinnedBackupId": "bk-legacy-1",
+            "drBackupId": "bk-legacy-1",
             "memoryId": "mem-legacy-1",
+            "ragMemoryItemId": "memory:mem-legacy-1",
             "reminderId": str(seeded_reminder["id"]),
             "projectId": str(seeded_project["id"]),
             "projectName": str(seeded_project["name"]),
             "automationId": str(seeded_automation["automationId"]),
-            "mechanicalDenialsVerified": 6,
+            "skillId": str(seeded_skill["skillId"]),
+            "actionId": str(seeded_action["actionId"]),
+            "mechanicalDenialsVerified": len(SUPPORTED_DOMAINS),
         }
     finally:
         authority_retention.AUTHORITY_RETENTION_DIR = orig_auth_ret_dir
+        backup_dr_ledger.BACKUP_DR_DIR = orig_dr_dir
+        backup_dr_ledger.EVIDENCE_DB = orig_dr_db
         memory.MEMORY_DIR = orig_mem_dir
         memory.MEMORY_FILE = orig_mem_file
         reminders.REMINDERS_DIR = orig_rem_dir
@@ -580,11 +926,23 @@ def seed_legacy_stores(legacy_root: Path) -> dict[str, Any]:
             setattr(projects_mod, "PROJECTS_DIR", orig_proj_dir)
         if automation_mod is not None and orig_auto_dir is not None:
             setattr(automation_mod, "AUTOMATION_DIR", orig_auto_dir)
+        if skills_mod is not None and orig_skills_dir is not None:
+            setattr(skills_mod, "SKILLS_DIR", orig_skills_dir)
+        if semantic_cache_mod is not None and orig_sc_dir is not None and orig_sc_db is not None:
+            setattr(semantic_cache_mod, "SEMANTIC_CACHE_DIR", orig_sc_dir)
+            setattr(semantic_cache_mod, "SEMANTIC_CACHE_DB", orig_sc_db)
         local_rag.LOCAL_RAG_DIR = orig_rag_dir
         local_rag.LOCAL_RAG_DB = orig_rag_db
         local_rag.MEMORY_FILE = orig_rag_mem
         local_rag.PROJECTS_DIR = orig_rag_proj
         local_rag.FILE_CACHE_DIR = orig_rag_fc
+        resilience_risk_observations.RISK_LEDGER_DIR = orig_risk_dir
+        resilience_risk_observations.RISK_LEDGER_DB = orig_risk_db
+        resilience_slo_ledger.SLO_LEDGER_DIR = orig_slo_dir
+        resilience_slo_ledger.SLO_LEDGER_DB = orig_slo_db
+        resilience_action_journal.JOURNAL_DIR = orig_journal_dir
+        resilience_action_journal.JOURNAL_DB = orig_journal_db
+        autonomous_action_policy.POLICY_DIR = orig_policy_dir
         if orig_mode is None:
             os.environ.pop("DEEPSEEK_RUNTIME_MODE", None)
         else:
@@ -757,6 +1115,70 @@ def verify_rust_store_cutover(
             if auto_body.get("automation", {}).get("enabled") is not True:
                 raise CutoverVerificationError(f"legacy automation mismatch: {auto_body!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/disaster-recovery/status",
+                headers=auth_headers,
+            )
+            dr_body = _expect_status(s, 200, raw, context="python_authoritative dr status read")
+            dr_scope_match = dr_body.get("recoveryPoint", {}).get("backupId") == seeded["drBackupId"] or any(
+                isinstance(scope, dict) and scope.get("recoveryPoint", {}).get("backupId") == seeded["drBackupId"]
+                for scope in dr_body.get("scopes", [])
+            )
+            if dr_body.get("source") != "dr-evidence-ledger" or not dr_scope_match:
+                raise CutoverVerificationError(f"legacy dr ledger read mismatch: {dr_body!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/skills",
+                method="POST",
+                headers=auth_headers,
+                payload={"action": "list", "includeDisabled": True},
+            )
+            skills_body = _expect_status(s, 200, raw, context="python_authoritative skills list")
+            skill_ids = {item.get("skillId") for item in skills_body.get("skills", []) if isinstance(item, dict)}
+            if seeded["skillId"] not in skill_ids:
+                raise CutoverVerificationError(f"legacy skill missing in Rust read: {skills_body!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/semantic-cache/status",
+                headers=auth_headers,
+            )
+            sc_body = _expect_status(s, 200, raw, context="python_authoritative semantic cache read")
+            sc_info = sc_body.get("semanticCache", {})
+            if sc_info.get("items") != 1 or sc_info.get("hits") != 3:
+                raise CutoverVerificationError(f"legacy semantic cache mismatch: {sc_body!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/rag/verify-citation",
+                method="POST",
+                headers=auth_headers,
+                payload={
+                    "itemId": seeded["ragMemoryItemId"],
+                    "snippet": "Legacy Python seeded preference",
+                },
+            )
+            rag_cit = _expect_status(s, 200, raw, context="python_authoritative local rag citation read")
+            if rag_cit.get("citation", {}).get("grounded") is not True:
+                raise CutoverVerificationError(f"legacy local rag item not grounded: {rag_cit!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/snapshot",
+                headers=auth_headers,
+            )
+            res_snap = _expect_status(s, 200, raw, context="python_authoritative resilience snapshot read")
+            if not isinstance(res_snap.get("score"), int) or int(res_snap.get("plannedActions", 0)) < 1:
+                raise CutoverVerificationError(f"legacy resilience snapshot mismatch: {res_snap!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/journal",
+                headers=auth_headers,
+            )
+            journal_list = _expect_json_list(s, 200, raw, context="python_authoritative resilience journal read")
+            action_ids = {item.get("actionId") for item in journal_list if isinstance(item, dict)}
+            if seeded["actionId"] not in action_ids:
+                raise CutoverVerificationError(f"legacy action missing in resilience journal: {journal_list!r}")
+
+            rust_skill_payload = _build_skill_payload("skill-rust-1", "Native Rust Skill")
+
             _expect_write_refusal(
                 gw.base_url,
                 auth_headers,
@@ -820,8 +1242,62 @@ def verify_rust_store_cutover(
                 expected_code="NATIVE_AUTOMATION_WRITE_NOT_OWNED",
                 context="python_authoritative automation_store write refusal",
             )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/disaster-recovery/audit",
+                payload={"targetId": "managed-local"},
+                expected_code="NATIVE_BACKUP_DR_LEDGER_WRITE_NOT_OWNED",
+                context="python_authoritative backup_dr_ledger_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/skills",
+                payload={"action": "create", "skill": rust_skill_payload},
+                expected_code="NATIVE_SKILLS_WRITE_NOT_OWNED",
+                context="python_authoritative skills_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/semantic-cache",
+                payload={"action": "clear"},
+                expected_code="NATIVE_SEMANTIC_CACHE_WRITE_NOT_OWNED",
+                context="python_authoritative semantic_cache_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/rag/reindex",
+                payload={"action": "rebuild"},
+                expected_code="NATIVE_LOCAL_RAG_WRITE_NOT_OWNED",
+                context="python_authoritative local_rag_store write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/resilience/assess",
+                payload={},
+                expected_code="NATIVE_RESILIENCE_STORE_WRITE_NOT_OWNED",
+                context="python_authoritative resilience assess write refusal",
+            )
+            _expect_write_refusal(
+                gw.base_url,
+                auth_headers,
+                method="POST",
+                path="/api/workspace/resilience/plan",
+                payload={"probe": False, "materialize": True},
+                expected_code="NATIVE_RESILIENCE_STORE_WRITE_NOT_OWNED",
+                context="python_authoritative resilience plan write refusal",
+            )
 
-        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 6 stores.
+        # Phase 4: Boot under python_disabled — authoritative Rust public mutations across all 13 stores.
         with open_gateway("gateway-python-disabled-write", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -919,7 +1395,71 @@ def verify_rust_store_cutover(
             if auto_patched.get("automation", {}).get("enabled") is not False:
                 raise CutoverVerificationError(f"automation patch mismatch: {auto_patched!r}")
 
-        # Phase 5: Restart deepseek-gateway and verify all 6 Rust mutations persisted + delete paths.
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/disaster-recovery/audit",
+                method="POST",
+                headers=auth_headers,
+                payload={"targetId": "managed-local"},
+            )
+            dr_audit = _expect_status(s, 200, raw, context="python_disabled dr ledger audit")
+            dr_audit_id = str(dr_audit.get("auditId") or "")
+            if not dr_audit_id or dr_audit.get("targetId") != "managed-local":
+                raise CutoverVerificationError(f"dr audit response mismatch: {dr_audit!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/skills",
+                method="POST",
+                headers=auth_headers,
+                payload={"action": "create", "skill": rust_skill_payload},
+            )
+            skill_created = _expect_status(s, 200, raw, context="python_disabled skill create")
+            if skill_created.get("skill", {}).get("skillId") != "skill-rust-1":
+                raise CutoverVerificationError(f"skill create mismatch: {skill_created!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/semantic-cache",
+                method="POST",
+                headers=auth_headers,
+                payload={"action": "clear"},
+            )
+            sc_cleared = _expect_status(s, 200, raw, context="python_disabled semantic cache clear")
+            if sc_cleared.get("ok") is not True or sc_cleared.get("semanticCache", {}).get("items") != 0:
+                raise CutoverVerificationError(f"semantic cache clear mismatch: {sc_cleared!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/rag/reindex",
+                method="POST",
+                headers=auth_headers,
+                payload={"action": "rebuild"},
+            )
+            rag_reindexed = _expect_status(s, 200, raw, context="python_disabled local rag reindex")
+            if rag_reindexed.get("ok") is not True or int(rag_reindexed.get("memories", 0)) < 2:
+                raise CutoverVerificationError(f"local rag reindex mismatch: {rag_reindexed!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/assess",
+                method="POST",
+                headers=auth_headers,
+                payload={"probe": False},
+            )
+            res_assess = _expect_status(s, 200, raw, context="python_disabled resilience assess")
+            risk_digest = str(res_assess.get("riskSnapshot", {}).get("riskDigest") or "")
+            if not risk_digest or not res_assess.get("resilienceScore", {}).get("generatedAt"):
+                raise CutoverVerificationError(f"resilience assess mismatch: {res_assess!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/plan",
+                method="POST",
+                headers=auth_headers,
+                payload={"probe": False, "materialize": True},
+            )
+            res_plan = _expect_status(s, 200, raw, context="python_disabled resilience plan")
+            plan_id = str(res_plan.get("planId") or "")
+            plan_digest = str(res_plan.get("planDigest") or "")
+            if not plan_id or not plan_digest:
+                raise CutoverVerificationError(f"resilience plan mismatch: {res_plan!r}")
+
+        # Phase 5: Restart deepseek-gateway and verify all 13 Rust store mutations persisted + delete paths.
         with open_gateway("gateway-python-disabled-restart", "python_disabled") as gw:
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/workspace/authority/retention/policy",
@@ -953,6 +1493,19 @@ def verify_rust_store_cutover(
             mem_ids = {item.get("id") for item in mem_persisted.get("memories", []) if isinstance(item, dict)}
             if seeded["memoryId"] not in mem_ids or rust_mem_id not in mem_ids:
                 raise CutoverVerificationError(f"memory items did not persist: {mem_ids!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/rag/verify-citation",
+                method="POST",
+                headers=auth_headers,
+                payload={
+                    "itemId": f"memory:{rust_mem_id}",
+                    "snippet": "Native Rust memory after cutover",
+                },
+            )
+            rag_persisted = _expect_status(s, 200, raw, context="restart local rag citation read")
+            if rag_persisted.get("citation", {}).get("grounded") is not True:
+                raise CutoverVerificationError(f"reindexed Rust memory not grounded after restart: {rag_persisted!r}")
 
             s, _, raw = _http_request(
                 f"{gw.base_url}/api/memory/{rust_mem_id}",
@@ -1014,6 +1567,60 @@ def verify_rust_store_cutover(
             if auto_deleted.get("deleted") != 1:
                 raise CutoverVerificationError(f"automation delete mismatch: {auto_deleted!r}")
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/disaster-recovery/audit/{dr_audit_id}/resume",
+                method="POST",
+                headers=auth_headers,
+            )
+            dr_resumed = _expect_status(s, 200, raw, context="restart dr audit resume")
+            if dr_resumed.get("auditId") != dr_audit_id or dr_resumed.get("phase") != "completed":
+                raise CutoverVerificationError(f"dr audit did not persist across restart: {dr_resumed!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/skills",
+                method="POST",
+                headers=auth_headers,
+                payload={"action": "get", "skillId": "skill-rust-1"},
+            )
+            skill_persisted = _expect_status(s, 200, raw, context="restart skill get")
+            if skill_persisted.get("skill", {}).get("skillId") != "skill-rust-1":
+                raise CutoverVerificationError(f"skill did not persist across restart: {skill_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/skills",
+                method="POST",
+                headers=auth_headers,
+                payload={"action": "delete", "skillId": "skill-rust-1"},
+            )
+            skill_deleted = _expect_status(s, 200, raw, context="restart skill delete")
+            if skill_deleted.get("ok") is not True:
+                raise CutoverVerificationError(f"skill delete mismatch: {skill_deleted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/semantic-cache/status",
+                headers=auth_headers,
+            )
+            sc_persisted = _expect_status(s, 200, raw, context="restart semantic cache status")
+            if sc_persisted.get("semanticCache", {}).get("items") != 0:
+                raise CutoverVerificationError(f"semantic cache clear did not persist: {sc_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/snapshot",
+                headers=auth_headers,
+            )
+            res_persisted = _expect_status(s, 200, raw, context="restart resilience snapshot")
+            if int(res_persisted.get("plannedActions", 0)) < 1:
+                raise CutoverVerificationError(f"resilience snapshot mismatch on restart: {res_persisted!r}")
+
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/resilience/journal",
+                headers=auth_headers,
+            )
+            res_journal_persisted = _expect_json_list(s, 200, raw, context="restart resilience journal read")
+            persisted_action_ids = {item.get("actionId") for item in res_journal_persisted if isinstance(item, dict)}
+            if seeded["actionId"] not in persisted_action_ids:
+                raise CutoverVerificationError(f"resilience journal did not persist: {res_journal_persisted!r}")
+
         # Phase 6: Offline fenced S0 rollback + post-rollback restart verification.
         rollback_records: dict[str, Any] = {}
         for store_id, info in s0_records.items():
@@ -1045,6 +1652,13 @@ def verify_rust_store_cutover(
                     f"expected empty valid catalog after rollback, got {rolled_cat!r}"
                 )
 
+            s, _, raw = _http_request(
+                f"{gw.base_url}/api/workspace/disaster-recovery/audit/{dr_audit_id}/resume",
+                method="POST",
+                headers=auth_headers,
+            )
+            _expect_status(s, 404, raw, context="post-rollback dr audit missing check")
+
         domain_summary = {
             "authority_retention_store": {
                 "transfer": {
@@ -1065,6 +1679,16 @@ def verify_rust_store_cutover(
                 },
                 "authoritativeWrite": {"pinnedBackupId": "bk-legacy-2", "unpinnedBackupId": "bk-legacy-1"},
                 "rollback": rollback_records["backup_catalog_store"],
+            },
+            "backup_dr_ledger_store": {
+                "transfer": {
+                    "entries": s0_records["backup_dr_ledger_store"]["entries"],
+                    "exportDigest": s0_records["backup_dr_ledger_store"]["exportDigest"],
+                    "entryDigest": s0_records["backup_dr_ledger_store"]["entryDigest"],
+                    "duplicateImportRefused": True,
+                },
+                "authoritativeWrite": {"auditId": dr_audit_id, "targetId": "managed-local"},
+                "rollback": rollback_records["backup_dr_ledger_store"],
             },
             "memory_store": {
                 "transfer": transferred["coreStores"]["memory_store"],
@@ -1088,6 +1712,38 @@ def verify_rust_store_cutover(
                 "transfer": transferred["coreStores"]["automation_store"],
                 "seededId": seeded["automationId"],
                 "disabledThenDeleted": True,
+            },
+            "skills_store": {
+                "transfer": transferred["coreStores"]["skills_store"],
+                "seededId": seeded["skillId"],
+                "createdId": "skill-rust-1",
+                "deletedOnRestart": True,
+            },
+            "semantic_cache_store": {
+                "transfer": transferred["coreStores"]["semantic_cache_store"],
+                "seededItems": 1,
+                "clearedAndPersisted": True,
+            },
+            "local_rag_store": {
+                "transfer": transferred["coreStores"]["local_rag_store"],
+                "seededItemId": seeded["ragMemoryItemId"],
+                "reindexedMemories": int(rag_reindexed.get("memories", 0)),
+                "groundedRustMemoryId": f"memory:{rust_mem_id}",
+            },
+            "resilience_risk_store": {
+                "transfer": transferred["coreStores"]["resilience_risk_store"],
+                "assessedRiskDigest": risk_digest,
+            },
+            "resilience_slo_store": {
+                "transfer": transferred["coreStores"]["resilience_slo_store"],
+                "sampleKey": "slo-legacy-1",
+                "assessedAtRestart": True,
+            },
+            "resilience_journal_store": {
+                "transfer": transferred["coreStores"]["resilience_journal_store"],
+                "seededActionId": seeded["actionId"],
+                "materializedPlanId": plan_id,
+                "planDigest": plan_digest,
             },
         }
 
