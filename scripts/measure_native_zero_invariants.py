@@ -1271,11 +1271,15 @@ def measure_full_stack(
                                     f"{base_url}/api/traces/{trace_id}/export.json",
                                     headers=auth_headers,
                                 )
+                                trx_doc = json.loads(trx_body) if trx_status == 200 else {}
                                 trace_ok = (
                                     tr_status == 200
                                     and (json.loads(tr_body).get("trace") or {}).get("traceId") == trace_id
                                     and trx_status == 200
-                                    and json.loads(trx_body).get("schemaVersion") == "trace-export.v1"
+                                    and (
+                                        (trx_doc.get("_export") or {}).get("schemaVersion") == "trace-export.v1"
+                                        or trx_doc.get("schemaVersion") == "trace-export.v1"
+                                    )
                                 )
                             if (
                                 "42" in str(done_ev.get("content") or "")
@@ -1849,8 +1853,11 @@ def measure_full_stack(
                     or succeeded["ssrf_policy_refusal"] == 0
                     or succeeded["observability_and_subsystem_reads"] == 0
                 ):
+                    log_file.flush()
+                    log_file.seek(0)
+                    log_tail = log_file.read()[-2000:]
                     raise MeasurementError(
-                        f"full-stack workload missing expected hits: {succeeded}; diagnostics={probe_diagnostics}"
+                        f"full-stack workload missing expected hits: {succeeded}; diagnostics={probe_diagnostics}; log_tail={log_tail!r}"
                     )
                 if succeeded["refused_mutation"] == 0:
                     raise MeasurementError("no unauthenticated request was refused in full-stack workload")

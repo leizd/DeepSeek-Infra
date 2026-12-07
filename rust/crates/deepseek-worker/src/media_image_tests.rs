@@ -10,6 +10,14 @@ fn streamed_image_keeps_exact_bytes_and_rejects_changed_retained_content() {
         Ok(())
     })
     .unwrap();
+    let expected_dir = fs::canonicalize(std::env::temp_dir()).unwrap();
+    if let Image::Temporary { file, .. } = &image {
+        assert!(file.path().starts_with(&expected_dir));
+        reject_links(file.path()).unwrap();
+    } else {
+        panic!("expected temporary image");
+    }
+    image.verify().unwrap();
     let retained = image.retain(&path).unwrap();
     assert!(same(&image, &retained).unwrap());
     assert_eq!(retained.bytes_for_test(), bytes);
@@ -86,30 +94,4 @@ fn large_image_capture_does_not_use_the_old_library_byte_cutoff() {
         count += n as u64;
     }
     assert_eq!(count, 129 * 1024 * 1024);
-}
-
-#[test]
-fn build_places_temporary_image_under_canonical_temp_dir_for_open_verified() {
-    let image = Image::build(|output| {
-        output
-            .write_all(b"canonical-temp-check")
-            .map_err(|_| invalid())?;
-        Ok(())
-    })
-    .unwrap();
-    let expected_dir = fs::canonicalize(std::env::temp_dir()).unwrap();
-    match &image {
-        Image::Temporary { file, .. } => {
-            assert!(
-                file.path().starts_with(&expected_dir),
-                "expected temp image under {:?}, got {:?}",
-                expected_dir,
-                file.path()
-            );
-            reject_links(file.path()).unwrap();
-        }
-        _ => panic!("expected temporary image"),
-    }
-    image.verify().unwrap();
-    assert_eq!(image.bytes_for_test(), b"canonical-temp-check");
 }
