@@ -25,9 +25,11 @@ def _build_complete_fixture_root(tmp_path: Path, *, head: str = "a" * 40, releas
         tmp_path / "release" / "native_runtime_ownership_v1.json",
         {
             "domains": [
-                {"id": "policy_crud", "current_owner": "go"},
-                {"id": "memory_store", "current_owner": "rust"},
-                {"id": "frontend_spa", "current_owner": "typescript"},
+                {"id": "policy_crud", "plane": "control", "current_owner": "go", "target_owner": "go", "production": True},
+                {"id": "memory_store", "plane": "data", "current_owner": "rust", "target_owner": "rust", "production": True},
+                {"id": "frontend_spa", "plane": "client", "current_owner": "typescript", "target_owner": "typescript", "production": True},
+                {"id": "offline_eval_oracle", "plane": "reference", "current_owner": "python", "target_owner": "python", "production": False},
+                {"id": "migration_release_tooling", "plane": "reference", "current_owner": "python", "target_owner": "python", "production": False},
             ]
         },
     )
@@ -59,10 +61,17 @@ def _build_complete_fixture_root(tmp_path: Path, *, head: str = "a" * 40, releas
         ev_dir / "control-domain-cutover.json",
         {
             "schema": "native-control-domain-cutover-v1",
-            "ok": True,
             "status": "PASS",
             "sourceContext": {"testedRevision": head, "sourceTreeDirty": False},
-            "domains": {d: {"ok": True} for d in assembler.REQUIRED_GO_CONTROL_DOMAINS},
+            "domains": {"policy": {"ok": True}, "target": {"ok": True}},
+            "additionalControlDomains": {
+                "status": "PASS",
+                "domains": {
+                    d: {"ok": True}
+                    for d in assembler.REQUIRED_GO_CONTROL_DOMAINS
+                    if d not in ("policy", "target")
+                },
+            },
         },
     )
     rust_cutover = _write_json(
@@ -131,11 +140,55 @@ def _build_complete_fixture_root(tmp_path: Path, *, head: str = "a" * 40, releas
         ),
         "fuzz_path": _simple_gate("fuzz"),
         "performance_path": _simple_gate("performance"),
-        "windows_path": _simple_gate("windows", {"zeroPythonVerified": True}),
-        "macos_intel_path": _simple_gate("macos-intel", {"zeroPythonVerified": True}),
-        "macos_arm64_path": _simple_gate("macos-arm64", {"zeroPythonVerified": True}),
-        "android_emulator_path": _simple_gate("android-emulator", {"zeroPythonVerified": True}),
-        "android_device_path": _simple_gate("android-arm64-device", {"zeroPythonVerified": True}),
+        "windows_path": _simple_gate(
+            "windows",
+            {
+                "platform": "windows-amd64-webview2",
+                "originalFileRetainedAfterAppRestart": True,
+                "firstWindowCloseStoppedNativeTree": True,
+                "secondWindowCloseStoppedNativeTree": True,
+            },
+        ),
+        "macos_intel_path": _simple_gate(
+            "macos-intel",
+            {
+                "architecture": "amd64",
+                "productionPythonObserved": False,
+                "originalFileRetainedAfterAppRestart": True,
+                "firstGracefulShutdownStoppedOriginalNativeTree": True,
+                "secondGracefulShutdownStoppedOriginalNativeTree": True,
+            },
+        ),
+        "macos_arm64_path": _simple_gate(
+            "macos-arm64",
+            {
+                "architecture": "arm64",
+                "productionPythonObserved": False,
+                "originalFileRetainedAfterAppRestart": True,
+                "firstGracefulShutdownStoppedOriginalNativeTree": True,
+                "secondGracefulShutdownStoppedOriginalNativeTree": True,
+            },
+        ),
+        "android_emulator_path": _simple_gate(
+            "android-emulator",
+            {
+                "deviceExecutionVerified": True,
+                "arm64DeviceExecutionVerified": False,
+                "apkPythonEntries": [],
+                "custodyFixtureInProduct": False,
+                "emulatorABI": "x86_64",
+            },
+        ),
+        "android_device_path": _simple_gate(
+            "android-arm64-device",
+            {
+                "deviceExecutionVerified": True,
+                "arm64DeviceExecutionVerified": True,
+                "apkPythonEntries": [],
+                "custodyFixtureInProduct": False,
+                "deviceABI": "arm64-v8a",
+            },
+        ),
     }
 
 
@@ -301,6 +354,50 @@ def test_assemble_fails_closed_when_zero_invariants_observe_python_process(tmp_p
     codes = {b["code"] for b in doc["blockers"]}
     assert "ZERO_INVARIANT_FAILED_PYTHONPRODUCTIONHTTPREQUESTS" in codes
     assert "public_http_sse_mcp_a2a_parity" not in doc["gates"]
+
+
+def test_assemble_rejects_cross_platform_spoofing_and_missing_zero_revision(tmp_path: Path) -> None:
+    head = "9" * 40
+    paths = _build_complete_fixture_root(tmp_path, head=head)
+
+    zero_doc = json.loads(paths["zero_invariants_path"].read_text(encoding="utf-8"))
+    zero_doc.pop("testedRevision", None)
+    _write_json(paths["zero_invariants_path"], zero_doc)
+
+    own_doc = json.loads(paths["ownership_path"].read_text(encoding="utf-8"))
+    own_doc["domains"].append(
+        {"id": "misaligned_domain", "plane": "control", "current_owner": "rust", "target_owner": "go", "production": True}
+    )
+    _write_json(paths["ownership_path"], own_doc)
+
+    doc = assembler.assemble_native_5_0_evidence(
+        root=tmp_path,
+        exact_head=head,
+        ownership_path=paths["ownership_path"],
+        zero_invariants_path=paths["zero_invariants_path"],
+        control_cutover_path=paths["control_cutover_path"],
+        rust_cutover_path=paths["rust_cutover_path"],
+        provider_recovery_path=paths["provider_recovery_path"],
+        package_bundle_path=paths["package_bundle_path"],
+        ci_manifest_path=paths["ci_manifest_path"],
+        evidence_assembly_path=paths["evidence_assembly_path"],
+        wire_parity_path=paths["wire_parity_path"],
+        security_path=paths["security_path"],
+        coverage_path=paths["coverage_path"],
+        fuzz_path=paths["fuzz_path"],
+        performance_path=paths["performance_path"],
+        windows_path=paths["windows_path"],
+        macos_intel_path=paths["macos_arm64_path"],
+        macos_arm64_path=paths["macos_arm64_path"],
+        android_emulator_path=paths["android_emulator_path"],
+        android_device_path=paths["android_emulator_path"],
+    )
+    assert doc["status"] == "NOT_READY"
+    codes = {b["code"] for b in doc["blockers"]}
+    assert "REVISION_MISMATCH_ZERO_INVARIANTS" in codes
+    assert "OWNERSHIP_CUTOVER_INCOMPLETE" in codes
+    assert "PLATFORM_FAILED_MACOS_INTEL" in codes
+    assert "PLATFORM_FAILED_ANDROID_ARM64_DEVICE" in codes
 
 
 def test_assemble_on_current_repo_without_artifacts_reports_not_ready() -> None:

@@ -53,10 +53,10 @@ REQUIRED_PARITY_COUNTERS: tuple[str, ...] = (
     "ssrf_policy_refusal",
 )
 REQUIRED_PROVIDER_STEPS: tuple[str, ...] = (
-    "s3_provider",
-    "authorized_storage_provider",
-    "go_worker_integration",
-    "federation_two_fleet_provider",
+    "rust_s3_provider",
+    "rust_authorized_storage_provider",
+    "rust_federation_two_fleet_provider",
+    "go_promoted_control_real_providers",
 )
 REQUIRED_PLATFORMS: tuple[str, ...] = (
     "linux_bundle",
@@ -188,6 +188,63 @@ def _report_passed(doc: dict[str, Any]) -> bool:
     return status in {"PASS", "PASSED", "SUCCESS"}
 
 
+def _validate_platform_report(plat_name: str, doc: dict[str, Any]) -> str | None:
+    """Validate platform-specific zero-Python and restart/device invariants."""
+    if not _report_passed(doc):
+        return f"Platform report {plat_name} status did not pass."
+    if doc.get("zeroPythonVerified") is False or doc.get("productionPythonObserved") is True:
+        return f"Platform report {plat_name} reported Python runtime presence."
+
+    if plat_name == "windows_webview2":
+        if doc.get("platform") != "windows-amd64-webview2":
+            return f"Windows WebView2 report platform={doc.get('platform')!r}, expected 'windows-amd64-webview2'."
+        for field in (
+            "originalFileRetainedAfterAppRestart",
+            "firstWindowCloseStoppedNativeTree",
+            "secondWindowCloseStoppedNativeTree",
+        ):
+            if doc.get(field) is not True:
+                return f"Windows WebView2 report missing {field}=True."
+        return None
+
+    if plat_name in ("macos_intel", "macos_arm64"):
+        expected_arch = "amd64" if plat_name == "macos_intel" else "arm64"
+        if doc.get("architecture") != expected_arch:
+            return f"{plat_name} report architecture={doc.get('architecture')!r}, expected {expected_arch!r}."
+        if doc.get("productionPythonObserved") is not False:
+            return f"{plat_name} report must explicitly record productionPythonObserved=False."
+        for field in (
+            "originalFileRetainedAfterAppRestart",
+            "firstGracefulShutdownStoppedOriginalNativeTree",
+            "secondGracefulShutdownStoppedOriginalNativeTree",
+        ):
+            if doc.get(field) is not True:
+                return f"{plat_name} report missing {field}=True."
+        return None
+
+    if plat_name == "android_emulator":
+        if doc.get("deviceExecutionVerified") is not True:
+            return "android_emulator report missing deviceExecutionVerified=True."
+        if doc.get("apkPythonEntries") != []:
+            return f"android_emulator report apkPythonEntries must be empty, got {doc.get('apkPythonEntries')!r}."
+        if doc.get("custodyFixtureInProduct") is not False:
+            return "android_emulator report must record custodyFixtureInProduct=False."
+        return None
+
+    if plat_name == "android_arm64_device":
+        if doc.get("deviceExecutionVerified") is not True:
+            return "android_arm64_device report missing deviceExecutionVerified=True."
+        if doc.get("arm64DeviceExecutionVerified") is not True:
+            return "android_arm64_device report missing arm64DeviceExecutionVerified=True."
+        if doc.get("apkPythonEntries") != []:
+            return f"android_arm64_device report apkPythonEntries must be empty, got {doc.get('apkPythonEntries')!r}."
+        if doc.get("custodyFixtureInProduct") is not False:
+            return "android_arm64_device report must record custodyFixtureInProduct=False."
+        return None
+
+    return None
+
+
 def assemble_native_5_0_evidence(
     *,
     root: Path,
@@ -232,22 +289,29 @@ def assemble_native_5_0_evidence(
             }
         )
 
-    # 1. Formal ownership table completeness check.
+    # 1. Formal ownership table completeness check (non-production reference domains may stay python).
     resolved_ownership = ownership_path or (resolved_root / "release" / "native_runtime_ownership_v1.json")
     if resolved_ownership.is_file():
         own_doc = json.loads(resolved_ownership.read_text(encoding="utf-8"))
-        python_domains = sorted(
-            str(item.get("id"))
-            for item in own_doc.get("domains", [])
-            if isinstance(item, dict) and item.get("current_owner") == "python"
-        )
-        if python_domains:
+        unmigrated_domains: list[str] = []
+        for item in own_doc.get("domains", []):
+            if not isinstance(item, dict):
+                continue
+            is_reference = item.get("production") is False and item.get("target_owner") == "python"
+            if is_reference:
+                continue
+            current_owner = item.get("current_owner")
+            target_owner = item.get("target_owner")
+            if current_owner == "python" or (isinstance(target_owner, str) and current_owner != target_owner):
+                unmigrated_domains.append(str(item.get("id")))
+        unmigrated_domains.sort()
+        if unmigrated_domains:
             blockers.append(
                 {
                     "code": "OWNERSHIP_CUTOVER_INCOMPLETE",
                     "detail": (
-                        f"{len(python_domains)} domains in native_runtime_ownership_v1.json still list "
-                        f"current_owner='python' (first 10: {', '.join(python_domains[:10])})."
+                        f"{len(unmigrated_domains)} production domains in native_runtime_ownership_v1.json are not "
+                        f"cut over to their native target owner (first 10: {', '.join(unmigrated_domains[:10])})."
                     ),
                 }
             )
@@ -266,7 +330,7 @@ def assemble_native_5_0_evidence(
         exact_head=exact_head,
         label="zero_invariants",
         blockers=blockers,
-        require_revision=False,
+        require_revision=True,
     )
     if zero_doc is not None and zero_ref is not None:
         if zero_doc.get("topologyMode") != "full_stack" or zero_doc.get("authorityMode") != "python_disabled":
@@ -346,11 +410,19 @@ def assemble_native_5_0_evidence(
         blockers=blockers,
     )
     if ctrl_doc is not None and ctrl_ref is not None:
-        ctrl_domains = ctrl_doc.get("domains")
-        missing_go = [
-            d for d in REQUIRED_GO_CONTROL_DOMAINS if not isinstance(ctrl_domains, dict) or d not in ctrl_domains
-        ]
-        if not _report_passed(ctrl_doc) or missing_go:
+        observed_go_domains: dict[str, Any] = {}
+        primary_domains = ctrl_doc.get("domains")
+        if isinstance(primary_domains, dict):
+            observed_go_domains.update(primary_domains)
+        additional = ctrl_doc.get("additionalControlDomains")
+        additional_ok = True
+        if additional is not None:
+            if isinstance(additional, dict) and _report_passed(additional) and isinstance(additional.get("domains"), dict):
+                observed_go_domains.update(additional["domains"])
+            else:
+                additional_ok = False
+        missing_go = [d for d in REQUIRED_GO_CONTROL_DOMAINS if d not in observed_go_domains]
+        if not _report_passed(ctrl_doc) or not additional_ok or missing_go:
             blockers.append(
                 {
                     "code": "GO_CONTROL_AUTHORITY_INCOMPLETE",
@@ -471,13 +543,14 @@ def assemble_native_5_0_evidence(
             blockers=blockers,
         )
         if plat_doc is not None and plat_ref is not None:
-            if _report_passed(plat_doc) and plat_doc.get("zeroPythonVerified", True) is True:
+            plat_error = _validate_platform_report(plat_name, plat_doc)
+            if plat_error is None:
                 platforms[plat_name] = _gate_entry(exact_head, plat_ref)
             else:
                 blockers.append(
                     {
                         "code": f"PLATFORM_FAILED_{plat_name.upper()}",
-                        "detail": f"Platform report {plat_name} did not pass zero-Python verification.",
+                        "detail": plat_error,
                     }
                 )
 

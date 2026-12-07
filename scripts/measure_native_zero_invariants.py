@@ -88,6 +88,56 @@ def _free_port() -> int:
         return int(probe.getsockname()[1])
 
 
+def _load_source_context() -> dict[str, Any]:
+    """Load or capture exact revision provenance using stdlib only (safe on bare CI runners)."""
+    context_path = os.environ.get("DEEPSEEK_EVIDENCE_SOURCE_CONTEXT", "").strip()
+    if context_path:
+        candidate = pathlib.Path(context_path)
+        if candidate.is_file():
+            try:
+                loaded = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    return loaded
+            except (OSError, json.JSONDecodeError):
+                pass
+    version_file = ROOT / "VERSION"
+    version = version_file.read_text(encoding="utf-8").strip() if version_file.is_file() else ""
+    if (ROOT / ".git").exists():
+        rev_proc = subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        status_proc = subprocess.run(
+            ["git", "-C", str(ROOT), "status", "--porcelain"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        revision = rev_proc.stdout.strip() if rev_proc.returncode == 0 else os.environ.get("GITHUB_SHA", "")
+        dirty = bool(status_proc.stdout.strip()) if status_proc.returncode == 0 else True
+        return {
+            "schemaVersion": 2,
+            "version": version,
+            "testedRevision": revision,
+            "sourceCommit": revision,
+            "sourceTreeDirty": dirty,
+            "generator": "scripts/measure_native_zero_invariants.py",
+        }
+    revision = os.environ.get("GITHUB_SHA", "")
+    return {
+        "schemaVersion": 2,
+        "version": version,
+        "testedRevision": revision,
+        "sourceCommit": revision,
+        "sourceTreeDirty": False,
+        "generator": "scripts/measure_native_zero_invariants.py",
+    }
+
+
 def _native_binary(build_dir: pathlib.Path) -> pathlib.Path:
     """Build deepseekd once and reuse it; a stale binary would measure old code."""
     separator = ".exe" if os.name == "nt" else ""
@@ -349,9 +399,13 @@ def measure(*, operations: int, build_dir: pathlib.Path | None = None) -> dict[s
             "evidence": evidence,
         }
 
+    source_context = _load_source_context()
     return {
         "schema": SCHEMA,
         "startedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "sourceContext": source_context,
+        "testedRevision": str(source_context.get("testedRevision") or ""),
+        "sourceTreeDirty": bool(source_context.get("sourceTreeDirty", False)),
         "banner": banner,
         "measurements": {
             "pythonProductionHttpRequests": zero(
@@ -1625,11 +1679,15 @@ def measure_full_stack(
             "evidence": evidence,
         }
 
+    source_context = _load_source_context()
     return {
         "schema": SCHEMA,
         "topologyMode": "full_stack",
         "authorityMode": "python_disabled",
         "startedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "sourceContext": source_context,
+        "testedRevision": str(source_context.get("testedRevision") or ""),
+        "sourceTreeDirty": bool(source_context.get("sourceTreeDirty", False)),
         "banner": {
             "mode": control_status_payload.get("mode", "authoritative"),
             "mutationAuthority": bool(control_status_payload.get("mutationAuthority", False)),

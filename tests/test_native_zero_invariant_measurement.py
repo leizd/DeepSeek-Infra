@@ -351,6 +351,12 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 200, json.dumps({"ok": True})
         raise AssertionError(f"unexpected http call {method} {url}")
 
+    source_ctx = tmp_path / "source-context.json"
+    source_ctx.write_text(
+        json.dumps({"schemaVersion": 2, "testedRevision": "a" * 40, "sourceTreeDirty": False}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DEEPSEEK_EVIDENCE_SOURCE_CONTEXT", str(source_ctx))
     monkeypatch.setattr(harness.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(harness, "_http_full_stack", fake_http)
     monkeypatch.setattr(harness, "_python_processes", lambda **_: [])
@@ -377,6 +383,9 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     doc = json.loads(out_path.read_text(encoding="utf-8"))
     assert doc["topologyMode"] == "full_stack"
     assert doc["authorityMode"] == "python_disabled"
+    assert doc["testedRevision"] == "a" * 40
+    assert doc["sourceTreeDirty"] is False
+    assert doc["sourceContext"]["testedRevision"] == "a" * 40
     assert doc["banner"] == {"mode": "authoritative", "mutationAuthority": True, "productionMutation": True, "owner": "go"}
     assert doc["controlStore"]["fencingToken"] == 7
     assert doc["controlStore"]["signedOriginPublicationPresent"] is True
@@ -562,3 +571,20 @@ def test_posix_process_probe_fails_closed_when_proc_missing(
 
     with pytest.raises(harness.MeasurementError, match="/proc"):
         harness._python_processes(exclude_pid=100, exclude_parent=99)
+
+
+def test_load_source_context_prefers_evidence_env_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import json
+
+    ctx_path = tmp_path / "source-context.json"
+    ctx_path.write_text(
+        json.dumps({"schemaVersion": 2, "testedRevision": "1" * 40, "sourceTreeDirty": False}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DEEPSEEK_EVIDENCE_SOURCE_CONTEXT", str(ctx_path))
+    loaded = harness._load_source_context()
+    assert loaded["testedRevision"] == "1" * 40
+    assert loaded["sourceTreeDirty"] is False
