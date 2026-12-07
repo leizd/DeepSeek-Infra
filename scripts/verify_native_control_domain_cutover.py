@@ -1537,8 +1537,9 @@ def verify_control_domains_lifecycle(
         _assert_status(s, 401, b, context="public /api/control/status without bearer")
         s, _, b = _http_request(f"{stack.gateway_url}/api/config", host="127.0.0.1", token=public_token)
         _assert_status(s, 200, b, context="public /api/config")
-        if _parse_json(b, context="public /api/config").get("ok") is not True:
-            raise CutoverVerificationError(f"public /api/config missing ok=true: {b!r}")
+        cfg_body = _parse_json(b, context="public /api/config")
+        if not isinstance(cfg_body.get("models"), list) or not str(cfg_body.get("version") or "").strip():
+            raise CutoverVerificationError(f"public /api/config missing version/models: {b!r}")
         s, _, b = _http_request(f"{stack.gateway_url}/api/control/status", host="127.0.0.1", token=public_token)
         _assert_status(s, 200, b, context="public /api/control/status")
         ctrl_status = _parse_json(b, context="public /api/control/status")

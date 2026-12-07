@@ -3041,7 +3041,8 @@ def verify_rust_store_cutover(
                 headers=auth_headers,
             )
             tr_exp_read = _expect_status(s, 200, raw, context="python_authoritative trace export read")
-            if tr_exp_read.get("schemaVersion") != "trace-export.v1":
+            exp_schema = (tr_exp_read.get("_export") or {}).get("schemaVersion") or tr_exp_read.get("schemaVersion")
+            if exp_schema != "trace-export.v1":
                 raise CutoverVerificationError(f"legacy trace export mismatch: {tr_exp_read!r}")
 
             s, _, raw = _http_request(

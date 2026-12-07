@@ -273,7 +273,7 @@ def test_main_orchestrates_all_eight_phases_and_writes_report(tmp_path: Path) ->
             return 401, {}, json.dumps({"error": "Auth required"})
         if path_part == "/api/config":
             current_version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
-            return 200, {}, json.dumps({"ok": True, "version": current_version})
+            return 200, {}, json.dumps({"version": current_version, "models": ["deepseek-v4-pro", "deepseek-v4-flash"]})
         if path_part == "/api/control/status":
             return 200, {}, json.dumps({"ok": True, "mode": "authoritative", "mutationAuthority": "go", "productionMutation": True})
         if path_part == "/api/a2a":

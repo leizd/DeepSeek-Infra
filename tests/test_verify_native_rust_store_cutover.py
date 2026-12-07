@@ -841,7 +841,7 @@ def test_main_orchestrates_all_six_phases_and_writes_report(
 
         if path.startswith("/api/traces/") and path.endswith("/export.json") and method == "GET":
             tid = path.split("/")[3]
-            return 200, {}, json.dumps({"schemaVersion": "trace-export.v1", "trace": state["traces"][tid]})
+            return 200, {}, json.dumps({**state["traces"][tid], "_export": {"schemaVersion": "trace-export.v1"}})
 
         if path.startswith("/api/traces/") and method == "GET":
             tid = path.split("/")[3]
