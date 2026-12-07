@@ -131,6 +131,18 @@ def main(argv: list[str] | None = None) -> int:
         "authorized_storage_provider",
     ]
     command3 = [
+        "go",
+        "test",
+        "-tags=integration",
+        "-race",
+        "-run",
+        "^(TestRustWorkerPromotedControlWritesAndRecoversRealProviders|TestRustWorkerControllerTakeoverAndSignerRotationRealProviders)$",
+        "-count=1",
+        "-v",
+        "-timeout=15m",
+        "./internal/worker",
+    ]
+    command4 = [
         *cargo,
         "test",
         "--locked",
@@ -140,18 +152,6 @@ def main(argv: list[str] | None = None) -> int:
         "s3-e2e",
         "--test",
         "federation_two_fleet_provider",
-    ]
-    command4 = [
-        "go",
-        "test",
-        "-tags=integration",
-        "-race",
-        "-run",
-        "^TestRustWorker(PromotedControlWritesAndRecovers|ControllerTakeoverAndSignerRotation)RealProviders$",
-        "-count=1",
-        "-v",
-        "-timeout=15m",
-        "./internal/worker",
     ]
 
     with tempfile.TemporaryDirectory(prefix="deepseek-native-s3-") as directory:
@@ -224,7 +224,7 @@ def main(argv: list[str] | None = None) -> int:
 
             run_guarded([*command1, "--no-run"], cwd=ROOT / "rust", env=build_env, check=True, timeout=1200)
             run_guarded([*command2, "--no-run"], cwd=ROOT / "rust", env=build_env, check=True, timeout=1200)
-            run_guarded([*command3, "--no-run"], cwd=ROOT / "rust", env=build_env, check=True, timeout=1200)
+            run_guarded([*command4, "--no-run"], cwd=ROOT / "rust", env=build_env, check=True, timeout=1200)
             harness = RealStorageEnvironment.acquire(ROOT, Path(directory))
         except BaseException:
             binary_directory.cleanup()
@@ -266,25 +266,32 @@ def main(argv: list[str] | None = None) -> int:
                 environment[variable] = "http://127.0.0.1:1"
             environment["NO_PROXY"] = environment["no_proxy"] = ""
 
-            go_env = {**environment, "CGO_ENABLED": "1", "GOTOOLCHAIN": "local"}
-            specs: list[tuple[str, list[str], Path, dict[str, str], int]] = [
-                ("rust_s3_provider", [*command1, "--", "--nocapture"], ROOT / "rust", environment, 300),
-                ("rust_authorized_storage_provider", [*command2, "--", "--nocapture"], ROOT / "rust", environment, 300),
-                ("rust_federation_two_fleet_provider", [*command3, "--", "--nocapture"], ROOT / "rust", environment, 480),
-                ("go_promoted_control_real_providers", command4, ROOT / "go", go_env, 1500),
+            rust_specs: list[tuple[str, list[str], int]] = [
+                ("rust_s3_provider", [*command1, "--", "--nocapture"], 300),
+                ("rust_authorized_storage_provider", [*command2, "--", "--nocapture"], 300),
+                ("rust_federation_two_fleet_provider", [*command4, "--", "--nocapture"], 480),
             ]
 
-            for name, cmd, cwd, env_map, timeout_s in specs:
+            for name, cmd, timeout_s in rust_specs:
                 started = time.monotonic()
-                if cwd == ROOT / "rust":
-                    proc = run_guarded(cmd, cwd=cwd, env=env_map, check=False, timeout=timeout_s)
-                else:
-                    proc = subprocess.run(cmd, cwd=cwd, env=env_map, check=False, timeout=timeout_s)
+                proc = run_guarded(cmd, cwd=ROOT / "rust", env=environment, check=False, timeout=timeout_s)
                 duration = round(time.monotonic() - started, 3)
                 steps_log.append({"name": name, "exitCode": int(proc.returncode), "durationSeconds": duration})
                 if proc.returncode != 0:
                     exit_code = int(proc.returncode)
                     break
+
+            if exit_code == 0:
+                environment["CGO_ENABLED"] = "1"
+                environment["GOTOOLCHAIN"] = "local"
+                started = time.monotonic()
+                proc = subprocess.run(command3, cwd=ROOT / "go", env=environment, check=False, timeout=1500)
+                duration = round(time.monotonic() - started, 3)
+                steps_log.append(
+                    {"name": "go_promoted_control_real_providers", "exitCode": int(proc.returncode), "durationSeconds": duration}
+                )
+                if proc.returncode != 0:
+                    exit_code = int(proc.returncode)
 
             if options.out is not None:
                 out_path = options.out if options.out.is_absolute() else ROOT / options.out

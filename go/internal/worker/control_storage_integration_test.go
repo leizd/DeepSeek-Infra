@@ -548,7 +548,9 @@ func TestRustWorkerControllerTakeoverAndSignerRotationRealProviders(t *testing.T
 	stop = startWorker(fence2, material2, rotatedSecret, expires2, public, bundleFile, passwordFile)
 
 	if oldCAClient, dialErr := DialTLS(cfg1); dialErr == nil {
-		_, queryErr := oldCAClient.QueryStorageEffect(ctx, req1.Fence, req1.OperationId, "")
+		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+		_, queryErr := oldCAClient.QueryStorageEffect(probeCtx, req1.Fence, req1.OperationId, "")
+		probeCancel()
 		_ = oldCAClient.Close()
 		if queryErr == nil {
 			t.Fatal("stale TLS CA succeeded after credential rotation")
@@ -556,7 +558,9 @@ func TestRustWorkerControllerTakeoverAndSignerRotationRealProviders(t *testing.T
 	}
 	cfgWrongBearer := TLSDialConfig{Target: target, TrustRootFile: material2.caFile, ServerName: "deepseek-worker.test", BearerToken: tlsTestSecret, ExpiresAt: expires2}
 	if wrongBearerClient, dialErr := DialTLS(cfgWrongBearer); dialErr == nil {
-		_, queryErr := wrongBearerClient.QueryStorageEffect(ctx, req1.Fence, req1.OperationId, "")
+		probeCtx, probeCancel := context.WithTimeout(ctx, 5*time.Second)
+		_, queryErr := wrongBearerClient.QueryStorageEffect(probeCtx, req1.Fence, req1.OperationId, "")
+		probeCancel()
 		_ = wrongBearerClient.Close()
 		if queryErr == nil {
 			t.Fatal("stale bearer token succeeded after credential rotation")

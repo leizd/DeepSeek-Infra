@@ -19,7 +19,7 @@ use std::io::Write as _;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use deepseek_federation::{
@@ -349,10 +349,8 @@ async fn create_gateway_backup_and_fetch_receipt(
     policy_id: &str,
     target_record: &Value,
     creds_a: &S3Creds,
-    recovery_recipient: &str,
     note_text: &str,
-) -> (Value, TargetS3Store) {
-    let _ = recovery_recipient;
+) -> (Value, Arc<TargetS3Store>) {
     std::fs::write(root_a.join(".auth-token"), GW_TOKEN).unwrap();
     std::fs::create_dir_all(root_a.join(".projects/proj-fed")).unwrap();
     std::fs::write(
@@ -365,7 +363,6 @@ async fn create_gateway_backup_and_fetch_receipt(
     std::fs::write(root_a.join(".memory/memories.json"), r#"{"items":[]}"#).unwrap();
 
     write_target_record(root_a, target_record);
-    let target_id = target_record["targetId"].as_str().unwrap();
 
     let backup_id = {
         let _env = EnvGuard::set(&[
@@ -400,14 +397,13 @@ async fn create_gateway_backup_and_fetch_receipt(
         Some(creds_a.to_resolved()),
     )
     .unwrap();
-    let _ = target_id;
     let receipt_bytes = store_a
         .get_bytes(&format!("receipts/{backup_id}.json"), 0, None)
         .await
         .unwrap()
         .expect("source receipt must exist in MinIO");
     let receipt: Value = serde_json::from_slice(&receipt_bytes).unwrap();
-    (receipt, (*store_a).clone())
+    (receipt, store_a)
 }
 
 async fn verify_remote_minio_objects(
@@ -539,7 +535,6 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
         "pol_a",
         &target_a1,
         &creds_a,
-        &recovery_recipient,
         "two-fleet four-minio phase 1 payload\n",
     )
     .await;
@@ -803,7 +798,7 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
             .put(format!(
                 "{base_b}/federation/v1/peer/transfers/{transfer_id}/components/{first_dig}?grantId={grant_id}&writeId=w-0"
             ))
-            .body(first_bytes.clone())
+            .body(first_bytes)
             .send()
             .await
             .unwrap()
@@ -1077,7 +1072,6 @@ async fn two_fleet_four_minio_sigkill_rotation_and_signed_proofs() {
         "pol_b2",
         &target_a2,
         &creds_a,
-        &recovery_recipient,
         "two-fleet four-minio rotated phase 2 payload\n",
     )
     .await;
