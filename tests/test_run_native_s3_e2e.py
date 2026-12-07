@@ -1,0 +1,145 @@
+"""Offline unit tests for `scripts/run_native_s3_e2e.py`."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from scripts import run_native_s3_e2e as s3_e2e
+
+
+def test_build_report_passes_only_when_all_steps_pass() -> None:
+    passed = s3_e2e.build_report(
+        worker_sha256="a" * 64,
+        worker_bytes=1024,
+        federation_node_sha256="b" * 64,
+        federation_node_bytes=2048,
+        cargo_version="cargo 1.85.0",
+        go_version="go version go1.27.1 linux/amd64",
+        steps=[
+            {"name": "rust_s3_provider", "exitCode": 0, "durationSeconds": 1.2},
+            {"name": "rust_federation_two_fleet_provider", "exitCode": 0, "durationSeconds": 3.4},
+        ],
+    )
+    assert passed["schema"] == s3_e2e.REPORT_SCHEMA
+    assert passed["ok"] is True
+    assert passed["status"] == "PASS"
+    assert passed["binaries"]["deepseek-federation-node"]["sha256"] == "b" * 64
+
+    failed = s3_e2e.build_report(
+        worker_sha256="a" * 64,
+        worker_bytes=1024,
+        federation_node_sha256="b" * 64,
+        federation_node_bytes=2048,
+        cargo_version="cargo 1.85.0",
+        go_version="go version go1.27.1 linux/amd64",
+        steps=[
+            {"name": "rust_s3_provider", "exitCode": 0, "durationSeconds": 1.2},
+            {"name": "rust_federation_two_fleet_provider", "exitCode": 1, "durationSeconds": 0.5},
+        ],
+    )
+    assert failed["ok"] is False
+    assert failed["status"] == "FAIL"
+
+
+def test_main_provisions_five_buckets_writes_report_and_fails_closed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target_dir = tmp_path / "rust-target"
+    debug_dir = target_dir / "debug"
+    debug_dir.mkdir(parents=True)
+    suffix = ".exe" if s3_e2e.os.name == "nt" else ""
+    for stem in ("deepseek-worker", "deepseek-control-signer-init", "deepseek-federation-node"):
+        (debug_dir / f"{stem}{suffix}").write_bytes(stem.encode("utf-8"))
+
+    created_buckets: list[tuple[str, str, str, bool]] = []
+
+    def fake_create_bucket(
+        endpoint: str,
+        bucket: str,
+        *,
+        access_key: str,
+        secret_key: str,
+        versioned: bool = False,
+    ) -> None:
+        _ = secret_key
+        created_buckets.append((endpoint, bucket, access_key, versioned))
+
+    harness_closed = False
+
+    class _FakeHarness:
+        values = {
+            "DEEPSEEK_TEST_S3_ENDPOINT_A": "http://127.0.0.1:9101",
+            "DEEPSEEK_TEST_S3_ENDPOINT_B": "http://127.0.0.1:9102",
+            "DEEPSEEK_TEST_S3_ENDPOINT_C": "http://127.0.0.1:9103",
+            "DEEPSEEK_TEST_S3_ENDPOINT_D": "http://127.0.0.1:9104",
+            "DEEPSEEK_TEST_S3_ENDPOINT_E": "http://127.0.0.1:9105",
+            "AWS_ACCESS_KEY_ID": "fleet-a-ak",
+            "AWS_SECRET_ACCESS_KEY": "fleet-a-sk",
+            "FEDERATION_MINIO_ROOT_USER": "fleet-b-ak",
+            "FEDERATION_MINIO_ROOT_PASSWORD": "fleet-b-sk",
+        }
+
+        def close(self) -> None:
+            nonlocal harness_closed
+            harness_closed = True
+
+    executed_envs: list[dict[str, str]] = []
+
+    def fake_run_guarded(cmd: list[str], *, cwd: Path, env: dict[str, str], check: bool, timeout: int) -> Any:
+        _ = cwd, check, timeout
+        if "--nocapture" in cmd:
+            executed_envs.append(dict(env))
+        return SimpleNamespace(returncode=0, stdout="")
+
+    real_subproc_run = s3_e2e.subprocess.run
+
+    def fake_subproc_run(cmd: list[str], **kwargs: Any) -> Any:
+        if cmd[:1] == ["git"]:
+            return real_subproc_run(cmd, **kwargs)
+        if cmd[:2] == ["cargo", "metadata"]:
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"target_directory": str(target_dir)}))
+        if cmd[:2] == ["cargo", "--version"]:
+            return SimpleNamespace(returncode=0, stdout="cargo 1.85.0\n")
+        if cmd[:2] == ["go", "version"]:
+            return SimpleNamespace(returncode=0, stdout="go version go1.27.1 linux/amd64\n")
+        if cmd[:2] == ["go", "test"]:
+            executed_envs.append(dict(kwargs["env"]))
+            return SimpleNamespace(returncode=2, stdout="")
+        raise AssertionError(f"unexpected subprocess command: {cmd}")
+
+    monkeypatch.setattr(s3_e2e, "cache_environment", lambda root, toolchain="current": {"PATH": "x"})
+    monkeypatch.setattr(s3_e2e, "run_guarded", fake_run_guarded)
+    monkeypatch.setattr(s3_e2e.subprocess, "run", fake_subproc_run)
+    monkeypatch.setattr(s3_e2e.RealStorageEnvironment, "acquire", classmethod(lambda cls, root, d: _FakeHarness()))
+    monkeypatch.setattr(s3_e2e, "_create_bucket", fake_create_bucket)
+
+    out_path = tmp_path / "evidence.json"
+    code = s3_e2e.main(["--out", str(out_path)])
+
+    assert code == 2
+    assert harness_closed is True
+    assert len(executed_envs) == 4
+    fed_env = executed_envs[2]
+    assert fed_env["DEEPSEEK_NATIVE_FED_FLEET_A_ENDPOINTS"] == "http://127.0.0.1:9101,http://127.0.0.1:9102"
+    assert fed_env["DEEPSEEK_NATIVE_FED_FLEET_B_ENDPOINTS"] == "http://127.0.0.1:9104,http://127.0.0.1:9105"
+    assert fed_env["DEEPSEEK_NATIVE_FED_BUCKET"].startswith("native-fed-")
+    assert len(created_buckets) == 7
+    assert any(ep == "http://127.0.0.1:9104" and ak == "fleet-b-ak" for ep, _, ak, _ in created_buckets)
+
+    report = json.loads(out_path.read_text(encoding="utf-8"))
+    assert report["schema"] == s3_e2e.REPORT_SCHEMA
+    assert report["ok"] is False
+    assert report["status"] == "FAIL"
+    assert [s["name"] for s in report["steps"]] == [
+        "rust_s3_provider",
+        "rust_authorized_storage_provider",
+        "rust_federation_two_fleet_provider",
+        "go_promoted_control_real_providers",
+    ]
+    assert [s["exitCode"] for s in report["steps"]] == [0, 0, 0, 2]

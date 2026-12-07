@@ -1398,10 +1398,17 @@ jobs:
         run: cargo clippy --locked --manifest-path rust/Cargo.toml -p deepseek-storage --all-targets --all-features -- -D warnings
       - name: Native S3 boundary tests
         run: cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-storage --features s3 --lib --test s3_transport
-      - name: Real three-MinIO Rust bytes and Go control recovery tests
+      - name: Real MinIO Rust bytes, two-fleet federation SIGKILL/rotation, and Go control recovery tests
         env:
           GOPROXY: "off"
-        run: python scripts/run_native_s3_e2e.py
+        run: python scripts/run_native_s3_e2e.py --out artifacts/native-s3-e2e/native-provider-recovery.json
+      - name: Upload native MinIO provider & recovery evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-s3-provider-recovery-evidence
+          path: artifacts/native-s3-e2e/native-provider-recovery.json
+          if-no-files-found: ignore
 
   native-protocol:
     needs: release-version

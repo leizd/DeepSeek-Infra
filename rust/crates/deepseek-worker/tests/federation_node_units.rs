@@ -1,7 +1,10 @@
 use std::sync::Mutex;
 
 use deepseek_federation::attestation::derive_transfer_id;
-use deepseek_federation::{OnlineFleetSigner, create_fleet_signer_material, load_online_signer};
+use deepseek_federation::{
+    OnlineFleetSigner, create_fleet_root_and_signer_material, create_fleet_signer_material,
+    load_online_signer,
+};
 use deepseek_policy::app_error::AppError;
 use deepseek_policy::backup_retention::chrono::{Duration as ChronoDuration, Utc};
 use deepseek_policy::backup_unlock::ephemeral_identity;
@@ -1622,4 +1625,111 @@ fn node_state_and_load_config_errors() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn online_signer_rotation_and_revocation_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let now = Utc::now();
+    let now_ts = now.timestamp();
+    let nb = (now - ChronoDuration::seconds(30))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let exp = (now + ChronoDuration::hours(2))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+
+    let (root_a, _bundle_a) =
+        create_fleet_root_and_signer_material("fleet-a", TEST_SIGNER_PASS, 1, &nb, &exp).unwrap();
+    let (root_b, bundle_b1) =
+        create_fleet_root_and_signer_material("fleet-b", TEST_SIGNER_PASS, 1, &nb, &exp).unwrap();
+    let bundle_b2 = root_b
+        .issue_online_signer_bundle(TEST_SIGNER_PASS, 2, &nb, &exp)
+        .unwrap();
+
+    let reg = PeerTrustRegistry::open(&tmp.path().join("trust.sqlite3"), root_a.identity().clone())
+        .unwrap();
+    reg.pin_peer_identity(
+        root_b.identity(),
+        &meta_sample("cn-b"),
+        "unit-actor",
+        "pin-peer",
+        true,
+        now_ts,
+    )
+    .unwrap();
+
+    let key_b1 = bundle_b1["certificate"]["signerKeyId"].as_str().unwrap();
+    let key_b2 = bundle_b2["certificate"]["signerKeyId"].as_str().unwrap();
+
+    reg.accept_online_signer("fleet-b", &bundle_b1["certificate"], "unit-actor", now_ts)
+        .unwrap();
+    reg.accept_online_signer("fleet-b", &bundle_b2["certificate"], "unit-actor", now_ts)
+        .unwrap();
+
+    // Missing signer revocation fails closed
+    assert_eq!(
+        reg.revoke_online_signer(
+            "fleet-b",
+            "fed-signer-000000000000000000000000",
+            "unit-actor",
+            "missing",
+            now_ts,
+        )
+        .unwrap_err()
+        .code,
+        "FEDERATION_SIGNER_NOT_ACCEPTED"
+    );
+
+    let revoked = reg
+        .revoke_online_signer(
+            "fleet-b",
+            key_b1,
+            "unit-actor",
+            "credential-rotation",
+            now_ts,
+        )
+        .unwrap();
+    assert_eq!(revoked["active"], false);
+    assert_eq!(revoked["revocationReason"], "credential-rotation");
+    // Idempotent second revoke returns the existing record cleanly
+    let revoked_again = reg
+        .revoke_online_signer("fleet-b", key_b1, "unit-actor", "second", now_ts)
+        .unwrap();
+    assert_eq!(revoked_again, revoked);
+
+    // Revoked seq 1 refuses require_active_signer and re-acceptance
+    assert_eq!(
+        reg.require_active_signer("fleet-b", key_b1, now_ts, SESSION_PURPOSE_REMOTE_CUSTODY)
+            .unwrap_err()
+            .code,
+        "FEDERATION_SIGNER_REVOKED"
+    );
+    assert_eq!(
+        reg.accept_online_signer("fleet-b", &bundle_b1["certificate"], "unit-actor", now_ts)
+            .unwrap_err()
+            .code,
+        "FEDERATION_SIGNER_REVOKED"
+    );
+    // Sequence replay with another key at seq 1 fails closed
+    assert_eq!(
+        reg.accept_online_signer(
+            "fleet-b",
+            &root_b
+                .issue_online_signer_bundle(TEST_SIGNER_PASS, 1, &nb, &exp)
+                .unwrap()["certificate"],
+            "unit-actor",
+            now_ts,
+        )
+        .unwrap_err()
+        .code,
+        "FEDERATION_SIGNER_SEQUENCE_REPLAY"
+    );
+
+    // Rotated seq 2 stays active
+    let active = reg
+        .require_active_signer("fleet-b", key_b2, now_ts, SESSION_PURPOSE_REMOTE_CUSTODY)
+        .unwrap();
+    assert_eq!(active["active"], true);
+    assert_eq!(active["certificateSequence"], 2);
 }

@@ -27,7 +27,8 @@ pub use attestation::{
     verify_replica_attestation_for_proof, verify_replica_remote_documents,
 };
 pub use custody::{
-    FederationIdentityError, OnlineFleetSigner, create_fleet_signer_material, load_online_signer,
+    FederationIdentityError, FleetRootAuthority, OnlineFleetSigner,
+    create_fleet_root_and_signer_material, create_fleet_signer_material, load_online_signer,
     sign_federation_document, unlock_private_key_envelope,
 };
 pub use identity::{

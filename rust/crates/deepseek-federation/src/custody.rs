@@ -466,31 +466,159 @@ fn static_code(code: &str) -> FederationIdentityError {
     }
 }
 
-/// Create an offline Fleet root identity JSON and a matching password-sealed
-/// `fleet-federation-online-signer-private-v1` bundle without returning any raw
-/// private keys in the root identity document.
-pub fn create_fleet_signer_material(
+pub struct FleetRootAuthority {
+    identity: Value,
+    root_key: SigningKey,
+}
+
+impl fmt::Debug for FleetRootAuthority {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("FleetRootAuthority")
+            .field("fleet_id", &self.identity["fleetId"])
+            .field("root_key_id", &self.identity["rootKeyId"])
+            .finish()
+    }
+}
+
+impl FleetRootAuthority {
+    pub fn identity(&self) -> &Value {
+        &self.identity
+    }
+
+    pub fn issue_online_signer_bundle(
+        &self,
+        signer_passphrase: &[u8],
+        sequence: u64,
+        not_before: &str,
+        expires_at: &str,
+    ) -> Result<Value, FederationIdentityError> {
+        if sequence < 1 {
+            return Err(error("FEDERATION_SIGNER_CERTIFICATE_SEQUENCE_INVALID"));
+        }
+        let fleet_id = self
+            .identity
+            .get("fleetId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| error("FEDERATION_FLEET_ID_INVALID"))?;
+        let password = Zeroizing::new(passphrase_bytes(signer_passphrase)?);
+        let mut signer_seed = Zeroizing::new([0u8; 32]);
+        let mut salt = [0u8; 16];
+        let mut nonce = [0u8; 12];
+        getrandom::getrandom(signer_seed.as_mut())
+            .and_then(|_| getrandom::getrandom(&mut salt))
+            .and_then(|_| getrandom::getrandom(&mut nonce))
+            .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENCRYPTION_UNAVAILABLE"))?;
+
+        let signer_key = SigningKey::from_bytes(&signer_seed);
+        let signer_pub = signer_key.verifying_key().to_bytes();
+        let signer_key_id = format!("fed-signer-{}", &sha256_hex(&signer_pub)[..24]);
+        let mut purposes: Vec<&str> = ONLINE_SIGNER_PURPOSES.to_vec();
+        purposes.sort_unstable();
+        let cert_payload = json!({
+            "schema": "federation-online-signer-certificate-v1",
+            "fleetId": fleet_id,
+            "rootKeyId": self.identity["rootKeyId"],
+            "rootFingerprint": self.identity["rootFingerprint"],
+            "signerKeyId": signer_key_id,
+            "signerPublicKey": encode_b64url(&signer_pub),
+            "signatureAlgorithm": SIGNATURE_ALGORITHM,
+            "purposes": purposes,
+            "sequence": sequence,
+            "issuedAt": not_before,
+            "notBefore": not_before,
+            "expiresAt": expires_at,
+        });
+        let mut cert_msg = CERTIFICATE_DOMAIN.to_vec();
+        cert_msg.extend(
+            canonical_bytes(&cert_payload)
+                .map_err(|_| error("FEDERATION_CANONICAL_PAYLOAD_INVALID"))?,
+        );
+        let root_sig = encode_b64url(&self.root_key.sign(&cert_msg).to_bytes());
+        let mut cert = cert_payload
+            .as_object()
+            .cloned()
+            .ok_or_else(|| error("FEDERATION_SIGNER_CERTIFICATE_INVALID"))?;
+        cert.insert("rootSignature".to_string(), Value::String(root_sig));
+        let cert_val = Value::Object(cert);
+
+        let binding_digest = typed_sha256(
+            &canonical_bytes(&cert_val)
+                .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENCRYPTION_UNAVAILABLE"))?,
+        );
+        let env_meta = json!({
+            "schema": PRIVATE_KEY_ENVELOPE_SCHEMA,
+            "bindingDigest": binding_digest,
+            "kdf": {
+                "algorithm": "Argon2id",
+                "iterations": ARGON2_ITERATIONS,
+                "lanes": ARGON2_LANES,
+                "length": DERIVED_KEY_BYTES,
+                "memoryKiB": ARGON2_MEMORY_KIB,
+                "salt": encode_b64url(&salt),
+            },
+            "aead": {
+                "algorithm": "AES-256-GCM",
+                "nonce": encode_b64url(&nonce),
+            },
+        });
+        let derived = Zeroizing::new(derive_key(&password, &salt)?);
+        let cipher = Aes256Gcm::new_from_slice(derived.as_ref())
+            .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENCRYPTION_UNAVAILABLE"))?;
+        let der = signer_key
+            .to_pkcs8_der()
+            .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENCRYPTION_UNAVAILABLE"))?;
+        let mut aad = PRIVATE_KEY_ENVELOPE_DOMAIN.to_vec();
+        aad.extend(
+            canonical_bytes(&env_meta)
+                .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENVELOPE_INVALID"))?,
+        );
+        let ciphertext = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce),
+                Payload {
+                    msg: der.as_bytes(),
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENCRYPTION_UNAVAILABLE"))?;
+        let mut envelope = env_meta
+            .as_object()
+            .cloned()
+            .ok_or_else(|| error("FEDERATION_PRIVATE_KEY_ENVELOPE_INVALID"))?;
+        envelope.insert(
+            "ciphertext".to_string(),
+            Value::String(encode_b64url(&ciphertext)),
+        );
+
+        Ok(json!({
+            "schema": ONLINE_SIGNER_PRIVATE_BUNDLE_SCHEMA,
+            "certificate": cert_val,
+            "privateKeyEnvelope": Value::Object(envelope),
+            "createdAt": not_before,
+        }))
+    }
+}
+
+/// Create an offline Fleet root authority in Rust custody along with an initial
+/// password-sealed `fleet-federation-online-signer-private-v1` bundle so the same
+/// root authority can later issue rotated (`sequence + 1`) online signer bundles.
+pub fn create_fleet_root_and_signer_material(
     fleet_id: &str,
     signer_passphrase: &[u8],
     sequence: u64,
     not_before: &str,
     expires_at: &str,
-) -> Result<(Value, Value), FederationIdentityError> {
+) -> Result<(FleetRootAuthority, Value), FederationIdentityError> {
     if !validate_fleet_id(fleet_id) {
         return Err(error("FEDERATION_FLEET_ID_INVALID"));
     }
     if sequence < 1 {
         return Err(error("FEDERATION_SIGNER_CERTIFICATE_SEQUENCE_INVALID"));
     }
-    let password = Zeroizing::new(passphrase_bytes(signer_passphrase)?);
+    let _ = Zeroizing::new(passphrase_bytes(signer_passphrase)?);
     let mut root_seed = Zeroizing::new([0u8; 32]);
-    let mut signer_seed = Zeroizing::new([0u8; 32]);
-    let mut salt = [0u8; 16];
-    let mut nonce = [0u8; 12];
     getrandom::getrandom(root_seed.as_mut())
-        .and_then(|_| getrandom::getrandom(signer_seed.as_mut()))
-        .and_then(|_| getrandom::getrandom(&mut salt))
-        .and_then(|_| getrandom::getrandom(&mut nonce))
         .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENCRYPTION_UNAVAILABLE"))?;
 
     let root_key = SigningKey::from_bytes(&root_seed);
@@ -506,92 +634,125 @@ pub fn create_fleet_signer_material(
         "signatureAlgorithm": SIGNATURE_ALGORITHM,
         "createdAt": not_before,
     });
+    let authority = FleetRootAuthority {
+        identity: root_identity,
+        root_key,
+    };
+    let bundle = authority.issue_online_signer_bundle(
+        signer_passphrase,
+        sequence,
+        not_before,
+        expires_at,
+    )?;
+    Ok((authority, bundle))
+}
 
-    let signer_key = SigningKey::from_bytes(&signer_seed);
-    let signer_pub = signer_key.verifying_key().to_bytes();
-    let signer_key_id = format!("fed-signer-{}", &sha256_hex(&signer_pub)[..24]);
-    let mut purposes: Vec<&str> = ONLINE_SIGNER_PURPOSES.to_vec();
-    purposes.sort_unstable();
-    let cert_payload = json!({
-        "schema": "federation-online-signer-certificate-v1",
-        "fleetId": fleet_id,
-        "rootKeyId": root_identity["rootKeyId"],
-        "rootFingerprint": root_identity["rootFingerprint"],
-        "signerKeyId": signer_key_id,
-        "signerPublicKey": encode_b64url(&signer_pub),
-        "signatureAlgorithm": SIGNATURE_ALGORITHM,
-        "purposes": purposes,
-        "sequence": sequence,
-        "issuedAt": not_before,
-        "notBefore": not_before,
-        "expiresAt": expires_at,
-    });
-    let mut cert_msg = CERTIFICATE_DOMAIN.to_vec();
-    cert_msg.extend(
-        canonical_bytes(&cert_payload)
-            .map_err(|_| error("FEDERATION_CANONICAL_PAYLOAD_INVALID"))?,
-    );
-    let root_sig = encode_b64url(&root_key.sign(&cert_msg).to_bytes());
-    let mut cert = cert_payload
-        .as_object()
-        .cloned()
-        .ok_or_else(|| error("FEDERATION_SIGNER_CERTIFICATE_INVALID"))?;
-    cert.insert("rootSignature".to_string(), Value::String(root_sig));
-    let cert_val = Value::Object(cert);
+/// Create an offline Fleet root identity JSON and a matching password-sealed
+/// `fleet-federation-online-signer-private-v1` bundle without returning any raw
+/// private keys in the root identity document.
+pub fn create_fleet_signer_material(
+    fleet_id: &str,
+    signer_passphrase: &[u8],
+    sequence: u64,
+    not_before: &str,
+    expires_at: &str,
+) -> Result<(Value, Value), FederationIdentityError> {
+    let (authority, bundle) = create_fleet_root_and_signer_material(
+        fleet_id,
+        signer_passphrase,
+        sequence,
+        not_before,
+        expires_at,
+    )?;
+    Ok((authority.identity().clone(), bundle))
+}
 
-    let binding_digest = typed_sha256(
-        &canonical_bytes(&cert_val)
-            .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENVELOPE_INVALID"))?,
-    );
-    let env_meta = json!({
-        "schema": PRIVATE_KEY_ENVELOPE_SCHEMA,
-        "bindingDigest": binding_digest,
-        "kdf": {
-            "algorithm": "Argon2id",
-            "iterations": ARGON2_ITERATIONS,
-            "lanes": ARGON2_LANES,
-            "length": DERIVED_KEY_BYTES,
-            "memoryKiB": ARGON2_MEMORY_KIB,
-            "salt": encode_b64url(&salt),
-        },
-        "aead": {
-            "algorithm": "AES-256-GCM",
-            "nonce": encode_b64url(&nonce),
-        },
-    });
-    let derived = Zeroizing::new(derive_key(&password, &salt)?);
-    let cipher = Aes256Gcm::new_from_slice(derived.as_ref())
-        .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENCRYPTION_UNAVAILABLE"))?;
-    let der = signer_key
-        .to_pkcs8_der()
-        .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENCRYPTION_UNAVAILABLE"))?;
-    let mut aad = PRIVATE_KEY_ENVELOPE_DOMAIN.to_vec();
-    aad.extend(
-        canonical_bytes(&env_meta).map_err(|_| error("FEDERATION_PRIVATE_KEY_ENVELOPE_INVALID"))?,
-    );
-    let ciphertext = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: der.as_bytes(),
-                aad: &aad,
-            },
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::{PURPOSE_REPLICA_ATTESTATION, verify_federation_document};
+
+    #[test]
+    fn root_authority_rotates_online_signer_bundles_under_same_root() {
+        let pass = b"rotate-signer-passphrase-480";
+        let nb = "2026-12-07T00:00:00Z";
+        let exp = "2026-12-07T04:00:00Z";
+        let now = "2026-12-07T01:00:00Z";
+
+        assert_eq!(
+            create_fleet_root_and_signer_material("fleet-rot", pass, 0, nb, exp)
+                .unwrap_err()
+                .code(),
+            "FEDERATION_SIGNER_CERTIFICATE_SEQUENCE_INVALID"
+        );
+
+        let (root, bundle1) =
+            create_fleet_root_and_signer_material("fleet-rot", pass, 1, nb, exp).unwrap();
+        assert_eq!(
+            root.issue_online_signer_bundle(pass, 0, nb, exp)
+                .unwrap_err()
+                .code(),
+            "FEDERATION_SIGNER_CERTIFICATE_SEQUENCE_INVALID"
+        );
+        let bundle2 = root.issue_online_signer_bundle(pass, 2, nb, exp).unwrap();
+
+        let cert1 = &bundle1["certificate"];
+        let cert2 = &bundle2["certificate"];
+        assert_eq!(cert1["rootKeyId"], root.identity()["rootKeyId"]);
+        assert_eq!(cert2["rootKeyId"], root.identity()["rootKeyId"]);
+        assert_eq!(cert1["rootFingerprint"], root.identity()["rootFingerprint"]);
+        assert_eq!(cert2["rootFingerprint"], root.identity()["rootFingerprint"]);
+        assert_eq!(cert1["sequence"], 1);
+        assert_eq!(cert2["sequence"], 2);
+        assert_ne!(cert1["signerKeyId"], cert2["signerKeyId"]);
+
+        assert!(
+            validate_online_signer_certificate(
+                cert1,
+                root.identity(),
+                now,
+                Some(PURPOSE_REPLICA_ATTESTATION),
+            )
+            .is_empty()
+        );
+        assert!(
+            validate_online_signer_certificate(
+                cert2,
+                root.identity(),
+                now,
+                Some(PURPOSE_REPLICA_ATTESTATION),
+            )
+            .is_empty()
+        );
+
+        let signer1 = load_online_signer(&bundle1, pass, root.identity(), now).unwrap();
+        let signer2 = load_online_signer(&bundle2, pass, root.identity(), now).unwrap();
+        let doc = json!({
+            "schema": "federated-replica-attestation-v1",
+            "fleetId": "fleet-rot",
+            "transferId": "tr-rot-1",
+        });
+        let signed1 =
+            sign_federation_document(&signer1, &doc, Some(PURPOSE_REPLICA_ATTESTATION)).unwrap();
+        let signed2 =
+            sign_federation_document(&signer2, &doc, Some(PURPOSE_REPLICA_ATTESTATION)).unwrap();
+        verify_federation_document(
+            &signed1,
+            &signer1.certificate(),
+            root.identity(),
+            "federated-replica-attestation-v1",
+            now,
+            PURPOSE_REPLICA_ATTESTATION,
         )
-        .map_err(|_| error("FEDERATION_PRIVATE_KEY_ENCRYPTION_UNAVAILABLE"))?;
-    let mut envelope = env_meta
-        .as_object()
-        .cloned()
-        .ok_or_else(|| error("FEDERATION_PRIVATE_KEY_ENVELOPE_INVALID"))?;
-    envelope.insert(
-        "ciphertext".to_string(),
-        Value::String(encode_b64url(&ciphertext)),
-    );
-
-    let bundle = json!({
-        "schema": ONLINE_SIGNER_PRIVATE_BUNDLE_SCHEMA,
-        "certificate": cert_val,
-        "privateKeyEnvelope": Value::Object(envelope),
-        "createdAt": not_before,
-    });
-    Ok((root_identity, bundle))
+        .unwrap();
+        verify_federation_document(
+            &signed2,
+            &signer2.certificate(),
+            root.identity(),
+            "federated-replica-attestation-v1",
+            now,
+            PURPOSE_REPLICA_ATTESTATION,
+        )
+        .unwrap();
+    }
 }

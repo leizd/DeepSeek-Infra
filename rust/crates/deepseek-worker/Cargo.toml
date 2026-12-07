@@ -62,6 +62,10 @@ required-features = ["s3"]
 name = "authorized_storage_provider"
 required-features = ["s3-e2e"]
 
+[[test]]
+name = "federation_two_fleet_provider"
+required-features = ["s3-e2e"]
+
 [dev-dependencies]
 tempfile = "3.27.0"
 serde = { workspace = true, features = ["derive"] }

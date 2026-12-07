@@ -687,6 +687,71 @@ impl PeerTrustRegistry {
         Ok(record)
     }
 
+    pub fn revoke_online_signer(
+        &self,
+        peer_fleet_id: &str,
+        signer_key_id: &str,
+        actor: &str,
+        reason: &str,
+        now_ts: i64,
+    ) -> Result<Value, FederationNodeError> {
+        let peer = validate_fleet(
+            Some(&Value::String(peer_fleet_id.to_string())),
+            "FEDERATION_PEER_FLEET_ID_INVALID",
+        )?;
+        let skey = validate_signer_key_id(
+            Some(&Value::String(signer_key_id.to_string())),
+            "FEDERATION_SIGNER_KEY_ID_INVALID",
+        )?;
+        let norm_actor = validate_audit_text(
+            Some(&Value::String(actor.to_string())),
+            "FEDERATION_TRUST_ACTOR_INVALID",
+        )?;
+        let norm_reason = validate_audit_text(
+            Some(&Value::String(reason.to_string())),
+            "FEDERATION_TRUST_REASON_INVALID",
+        )?;
+        let now_iso = format_utc_ts(now_ts, "FEDERATION_TRUST_TIMESTAMP_INVALID")?;
+
+        let mut conn = self.connect()?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| {
+                FederationNodeError::with_message("FEDERATION_TRUST_DB_ERROR", e.to_string())
+            })?;
+        let existing = read_signer_record(&tx, &peer, &skey)?
+            .ok_or_else(|| FederationNodeError::new("FEDERATION_SIGNER_NOT_ACCEPTED"))?;
+        if existing.get("revokedAt").is_some_and(|v| !v.is_null()) {
+            return Ok(existing);
+        }
+
+        tx.execute(
+            "UPDATE federation_online_signers
+             SET revoked_at = ?1, revoked_by = ?2, revocation_reason = ?3, revision = revision + 1
+             WHERE peer_fleet_id = ?4 AND signer_key_id = ?5",
+            params![now_iso, norm_actor, norm_reason, peer, skey],
+        )
+        .map_err(|e| {
+            FederationNodeError::with_message("FEDERATION_TRUST_DB_ERROR", e.to_string())
+        })?;
+        tx.execute(
+            "INSERT INTO federation_online_signer_events (
+                peer_fleet_id, signer_key_id, event_type, actor, reason, occurred_at
+             ) VALUES (?1, ?2, 'SIGNER_REVOKED', ?3, ?4, ?5)",
+            params![peer, skey, norm_actor, norm_reason, now_iso],
+        )
+        .map_err(|e| {
+            FederationNodeError::with_message("FEDERATION_TRUST_DB_ERROR", e.to_string())
+        })?;
+
+        let record = read_signer_record(&tx, &peer, &skey)?
+            .ok_or_else(|| FederationNodeError::new("FEDERATION_SIGNER_NOT_ACCEPTED"))?;
+        tx.commit().map_err(|e| {
+            FederationNodeError::with_message("FEDERATION_TRUST_DB_ERROR", e.to_string())
+        })?;
+        Ok(record)
+    }
+
     pub fn require_active_peer(&self, peer_fleet_id: &str) -> Result<Value, FederationNodeError> {
         let peer = validate_fleet(
             Some(&Value::String(peer_fleet_id.to_string())),
