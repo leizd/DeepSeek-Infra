@@ -50,6 +50,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -486,7 +487,12 @@ def _full_stack_env(
 def _mock_upstream_llm_server() -> Iterator[tuple[str, dict[str, int]]]:
     """Run an in-process loopback SSE/JSON upstream driving native chat, title, and compression."""
     lock = threading.Lock()
-    stats = {"requests": 0, "tool_rounds_verified": 0, "non_stream_requests": 0}
+    stats = {
+        "requests": 0,
+        "tool_rounds_verified": 0,
+        "browser_safety_rounds_verified": 0,
+        "non_stream_requests": 0,
+    }
 
     class _MockUpstreamHandler(http.server.BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -544,10 +550,22 @@ def _mock_upstream_llm_server() -> Iterator[tuple[str, dict[str, int]]]:
                 self._send_bytes(200, "application/json; charset=utf-8", non_stream_body)
                 return
 
+            is_browser_probe = any(
+                isinstance(msg, dict)
+                and msg.get("role") == "user"
+                and "browser_ssrf_probe" in str(msg.get("content") or "")
+                for msg in messages
+            )
             tool_messages = [
                 msg for msg in messages if isinstance(msg, dict) and msg.get("role") == "tool"
             ]
             if not tool_messages:
+                tool_name = "browser_open_url" if is_browser_probe else "python_eval"
+                tool_args = (
+                    '{"url":"http://127.0.0.1:8000/private"}'
+                    if is_browser_probe
+                    else '{"expression":"6 * 7"}'
+                )
                 round1_chunk: dict[str, Any] = {
                     "id": "mock-chat-1",
                     "model": "deepseek-v4-pro",
@@ -559,11 +577,11 @@ def _mock_upstream_llm_server() -> Iterator[tuple[str, dict[str, int]]]:
                                 "tool_calls": [
                                     {
                                         "index": 0,
-                                        "id": "call_mock_eval_1",
+                                        "id": "call_mock_browser_1" if is_browser_probe else "call_mock_eval_1",
                                         "type": "function",
                                         "function": {
-                                            "name": "python_eval",
-                                            "arguments": '{"expression":"6 * 7"}',
+                                            "name": tool_name,
+                                            "arguments": tool_args,
                                         },
                                     }
                                 ],
@@ -582,13 +600,27 @@ def _mock_upstream_llm_server() -> Iterator[tuple[str, dict[str, int]]]:
                 return
 
             combined_tool_output = "\n".join(str(msg.get("content") or "") for msg in tool_messages)
-            if "42" not in combined_tool_output:
-                self._send_bytes(
-                    400,
-                    "application/json",
-                    b'{"error":"expected native python_eval result 42"}',
-                )
-                return
+            if is_browser_probe:
+                if "Tool did not run" in combined_tool_output or not any(
+                    marker in combined_tool_output
+                    for marker in ("unsafe_url", "forbidden", "browser_control_disabled", "not allowed")
+                ):
+                    self._send_bytes(
+                        400,
+                        "application/json",
+                        b'{"error":"expected native browser_open_url safety refusal"}',
+                    )
+                    return
+                final_text = "Browser SSRF refused."
+            else:
+                if "42" not in combined_tool_output:
+                    self._send_bytes(
+                        400,
+                        "application/json",
+                        b'{"error":"expected native python_eval result 42"}',
+                    )
+                    return
+                final_text = "Native Rust tool answer: 42."
 
             round2_chunk: dict[str, Any] = {
                 "id": "mock-chat-2",
@@ -598,7 +630,7 @@ def _mock_upstream_llm_server() -> Iterator[tuple[str, dict[str, int]]]:
                         "index": 0,
                         "delta": {
                             "role": "assistant",
-                            "content": "Native Rust tool answer: 42.",
+                            "content": final_text,
                         },
                         "finish_reason": "stop",
                     }
@@ -611,7 +643,10 @@ def _mock_upstream_llm_server() -> Iterator[tuple[str, dict[str, int]]]:
             ).encode("utf-8")
             with lock:
                 stats["requests"] += 1
-                stats["tool_rounds_verified"] += 1
+                if is_browser_probe:
+                    stats["browser_safety_rounds_verified"] += 1
+                else:
+                    stats["tool_rounds_verified"] += 1
             self._send_bytes(200, "text/event-stream; charset=utf-8", sse_body)
 
         def _send_bytes(self, status: int, content_type: str, body: bytes) -> None:
@@ -649,9 +684,14 @@ def _http_full_stack(
     headers: dict[str, str] | None = None,
     payload: Any | None = None,
 ) -> tuple[int, str]:
-    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    if payload is None:
+        data = None
+    elif isinstance(payload, (bytes, bytearray)):
+        data = bytes(payload)
+    else:
+        data = json.dumps(payload).encode("utf-8")
     req_headers = dict(headers or {})
-    if payload is not None:
+    if payload is not None and not isinstance(payload, (bytes, bytearray)):
         req_headers.setdefault("Content-Type", "application/json")
     request = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
@@ -807,6 +847,9 @@ def measure_full_stack(
         "project_and_export_writes": 0,
         "automation_lifecycle": 0,
         "backup_dr_drill": 0,
+        "media_lifecycle": 0,
+        "file_upload_and_reader": 0,
+        "browser_safety_refusal": 0,
         "ssrf_policy_refusal": 0,
         "observability_and_subsystem_reads": 0,
         "refused_mutation": 0,
@@ -1530,6 +1573,145 @@ def measure_full_stack(
                     ):
                         succeeded["backup_dr_drill"] += 1
 
+                    # Retained Media CRUD across Rust gateway <-> Go deepseekd <-> Rust worker + 404 after delete.
+                    media_create_status, media_create_body = _http_full_stack(
+                        f"{base_url}/api/media",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "type": "webpage",
+                            "mimeType": "text/html",
+                            "title": f"zero-media-{index}",
+                            "url": "https://example.invalid/not-fetched",
+                            "html": "<h1>Zero Python Media</h1>",
+                            "text": f"Zero Python Media {index}",
+                        },
+                    )
+                    if media_create_status == 200:
+                        media_created = json.loads(media_create_body)
+                        media_id = str((media_created.get("media") or {}).get("mediaId") or "")
+                        if media_id:
+                            mget_status, mget_body = _http_full_stack(
+                                f"{base_url}/api/media/{media_id}",
+                                headers=auth_headers,
+                            )
+                            mseg_status, _ = _http_full_stack(
+                                f"{base_url}/api/media/{media_id}/segments",
+                                headers=auth_headers,
+                            )
+                            mpatch_status, mpatch_body = _http_full_stack(
+                                f"{base_url}/api/media/{media_id}",
+                                method="PATCH",
+                                headers=auth_headers,
+                                payload={"title": f"zero-media-patched-{index}"},
+                            )
+                            mdel_status, mdel_body = _http_full_stack(
+                                f"{base_url}/api/media/{media_id}",
+                                method="DELETE",
+                                headers=auth_headers,
+                            )
+                            mgone_status, _ = _http_full_stack(
+                                f"{base_url}/api/media/{media_id}",
+                                headers=auth_headers,
+                            )
+                            if (
+                                mget_status == 200
+                                and (json.loads(mget_body).get("media") or {}).get("title") == f"zero-media-{index}"
+                                and mseg_status == 200
+                                and mpatch_status == 200
+                                and (json.loads(mpatch_body).get("media") or {}).get("title")
+                                == f"zero-media-patched-{index}"
+                                and mdel_status == 200
+                                and json.loads(mdel_body).get("deleted") == 1
+                                and mgone_status == 404
+                            ):
+                                succeeded["media_lifecycle"] += 1
+
+                    # Retained File upload/reader/source roundtrip + invalid-id refusal.
+                    boundary = f"zero-file-boundary-{index}"
+                    file_text = f"Zero Python file probe {index}\n原生文件阅读验证\n"
+                    multipart_body = (
+                        f"--{boundary}\r\n"
+                        f'Content-Disposition: form-data; name="files"; filename="zero-probe-{index}.txt"\r\n'
+                        "Content-Type: text/plain; charset=utf-8\r\n\r\n"
+                        f"{file_text}\r\n"
+                        f"--{boundary}\r\n"
+                        'Content-Disposition: form-data; name="ocrEnabled"\r\n\r\n'
+                        "false\r\n"
+                        f"--{boundary}--\r\n"
+                    ).encode("utf-8")
+                    fup_headers = {
+                        **auth_headers,
+                        "Content-Type": f"multipart/form-data; boundary={boundary}",
+                    }
+                    fup_status, fup_body = _http_full_stack(
+                        f"{base_url}/api/file-text",
+                        method="POST",
+                        headers=fup_headers,
+                        payload=multipart_body,
+                    )
+                    if fup_status == 200:
+                        fup_files = json.loads(fup_body).get("files") or []
+                        file_id = str(fup_files[0].get("fileId") or "") if fup_files and isinstance(fup_files[0], dict) else ""
+                        if file_id:
+                            fread_status, fread_body = _http_full_stack(
+                                f"{base_url}/api/file-reader",
+                                method="POST",
+                                headers=auth_headers,
+                                payload={"fileId": file_id},
+                            )
+                            fsrc_query = urllib.parse.urlencode({"fileId": file_id})
+                            fsrc_status, fsrc_body = _http_full_stack(
+                                f"{base_url}/api/file-source?{fsrc_query}",
+                                headers=auth_headers,
+                            )
+                            fbad_status, _ = _http_full_stack(
+                                f"{base_url}/api/file-reader",
+                                method="POST",
+                                headers=auth_headers,
+                                payload={"fileId": "../invalid-file-id"},
+                            )
+                            if (
+                                fread_status == 200
+                                and "原生文件阅读验证" in json.dumps(json.loads(fread_body), ensure_ascii=False)
+                                and fsrc_status == 200
+                                and fsrc_body == file_text
+                                and fbad_status in (400, 404)
+                            ):
+                                succeeded["file_upload_and_reader"] += 1
+
+                    # Retained Browser tool family safety refusal via native chat_tool_loop -> browser_safety.
+                    bchat_status, bchat_body = _http_full_stack(
+                        f"{base_url}/api/chat",
+                        method="POST",
+                        headers=auth_headers,
+                        payload={
+                            "model": "deepseek-v4-pro",
+                            "apiKey": "mock-native-key",
+                            "stream": True,
+                            "cascade": False,
+                            "thinkingEnabled": False,
+                            "searchEnabled": False,
+                            "messages": [{"role": "user", "content": f"browser_ssrf_probe {index}"}],
+                        },
+                    )
+                    if bchat_status == 200:
+                        b_events = [
+                            json.loads(line.strip())
+                            for line in bchat_body.splitlines()
+                            if line.strip()
+                        ]
+                        b_errors = [ev for ev in b_events if isinstance(ev, dict) and ev.get("type") == "error"]
+                        b_dones = [ev for ev in b_events if isinstance(ev, dict) and ev.get("type") == "done"]
+                        if not b_errors and b_dones:
+                            b_done = b_dones[-1]
+                            b_diag = b_done.get("diagnostics") or {}
+                            if (
+                                "Browser SSRF refused" in str(b_done.get("content") or "")
+                                and "browser_open_url" in (b_diag.get("toolsUsed") or [])
+                            ):
+                                succeeded["browser_safety_refusal"] += 1
+
                     sub_ok = True
                     for sub_path in (
                         "/api/traces",
@@ -1615,6 +1797,9 @@ def measure_full_stack(
                     or succeeded["project_and_export_writes"] == 0
                     or succeeded["automation_lifecycle"] == 0
                     or succeeded["backup_dr_drill"] == 0
+                    or succeeded["media_lifecycle"] == 0
+                    or succeeded["file_upload_and_reader"] == 0
+                    or succeeded["browser_safety_refusal"] == 0
                     or succeeded["ssrf_policy_refusal"] == 0
                     or succeeded["observability_and_subsystem_reads"] == 0
                 ):
@@ -1651,6 +1836,9 @@ def measure_full_stack(
         + succeeded["project_and_export_writes"]
         + succeeded["automation_lifecycle"]
         + succeeded["backup_dr_drill"]
+        + succeeded["media_lifecycle"]
+        + succeeded["file_upload_and_reader"]
+        + succeeded["browser_safety_refusal"]
         + succeeded["ssrf_policy_refusal"]
         + succeeded["observability_and_subsystem_reads"]
         + succeeded["refused_mutation"]

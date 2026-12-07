@@ -50,6 +50,9 @@ REQUIRED_PARITY_COUNTERS: tuple[str, ...] = (
     "gateway_skills",
     "automation_lifecycle",
     "backup_dr_drill",
+    "media_lifecycle",
+    "file_upload_and_reader",
+    "browser_safety_refusal",
     "ssrf_policy_refusal",
 )
 REQUIRED_PROVIDER_STEPS: tuple[str, ...] = (

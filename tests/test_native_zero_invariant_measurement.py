@@ -164,6 +164,10 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
         return _FakeProc()
 
     repo_version = (Path(__file__).resolve().parents[1] / "VERSION").read_text(encoding="utf-8").strip()
+    media_store: dict[str, dict[str, object]] = {}
+    file_store: dict[str, str] = {}
+    media_seq = [0]
+    file_seq = [0]
 
     def fake_http(url: str, *, method: str = "GET", headers: dict[str, str] | None = None, payload: object | None = None) -> tuple[int, str]:
         if url.endswith("/") and method == "GET":
@@ -237,6 +241,23 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             assert isinstance(payload, dict)
             assert payload.get("stream") is True
             assert payload.get("apiKey") == "mock-native-key"
+            msgs = payload.get("messages") or []
+            user_text = str(msgs[0].get("content") or "") if msgs and isinstance(msgs[0], dict) else ""
+            if "browser_ssrf_probe" in user_text:
+                return 200, "\n".join(
+                    [
+                        json.dumps({"type": "content", "text": "Browser SSRF refused."}),
+                        json.dumps(
+                            {
+                                "type": "done",
+                                "id": "mock-browser-2",
+                                "model": "deepseek-v4-pro",
+                                "content": "Browser SSRF refused.",
+                                "diagnostics": {"toolCalls": 1, "toolsUsed": ["browser_open_url"]},
+                            }
+                        ),
+                    ]
+                ) + "\n"
             return 200, "\n".join(
                 [
                     json.dumps({"type": "system_note", "text": "正在调用本地工具：python_eval\n\n"}),
@@ -315,6 +336,49 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
             return 200, json.dumps({"ok": True, "backupId": "backup_full01", "phase": "preparing"})
         if url.endswith("/api/workspace/backups/backup_full01") and method == "DELETE":
             return 200, json.dumps({"ok": True, "deleted": True})
+        if url.endswith("/api/media") and method == "POST":
+            assert isinstance(payload, dict)
+            media_seq[0] += 1
+            mid = f"media_zero{media_seq[0]:012x}"
+            record = {"mediaId": mid, "title": str(payload.get("title") or ""), "type": payload.get("type")}
+            media_store[mid] = record
+            return 200, json.dumps({"ok": True, "media": record})
+        if "/api/media/" in url:
+            tail = url.split("/api/media/", 1)[1]
+            if tail.endswith("/segments") and method == "GET":
+                mid = tail.removesuffix("/segments")
+                if mid not in media_store:
+                    return 404, json.dumps({"error": "not found"})
+                return 200, json.dumps({"ok": True, "segments": []})
+            mid = tail
+            if method == "GET":
+                if mid not in media_store:
+                    return 404, json.dumps({"error": "not found"})
+                return 200, json.dumps({"ok": True, "media": media_store[mid]})
+            if method == "PATCH":
+                assert isinstance(payload, dict)
+                media_store[mid]["title"] = str(payload.get("title") or "")
+                return 200, json.dumps({"ok": True, "media": media_store[mid]})
+            if method == "DELETE":
+                existed = 1 if media_store.pop(mid, None) is not None else 0
+                return 200, json.dumps({"ok": True, "deleted": existed})
+        if url.endswith("/api/file-text") and method == "POST":
+            assert isinstance(payload, (bytes, bytearray))
+            raw_text = bytes(payload).decode("utf-8")
+            content_part = raw_text.split("\r\n\r\n", 1)[1].split("\r\n--", 1)[0]
+            file_seq[0] += 1
+            fid = f"file-zero-{file_seq[0]}"
+            file_store[fid] = content_part
+            return 200, json.dumps({"ok": True, "files": [{"fileId": fid, "text": content_part}]})
+        if url.endswith("/api/file-reader") and method == "POST":
+            assert isinstance(payload, dict)
+            fid = str(payload.get("fileId") or "")
+            if fid not in file_store:
+                return 400, json.dumps({"code": "invalid_payload", "error": "invalid fileId"})
+            return 200, json.dumps({"ok": True, "fileId": fid, "text": file_store[fid]})
+        if "/api/file-source?" in url and method == "GET":
+            fid = url.split("fileId=", 1)[1]
+            return 200, file_store[fid]
         if url.endswith(
             (
                 "/api/traces",
@@ -413,6 +477,9 @@ def test_full_stack_mode_drives_native_stack_and_reads_control_store(tmp_path: P
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["project_and_export_writes"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["automation_lifecycle"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["backup_dr_drill"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["media_lifecycle"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["file_upload_and_reader"] == 2
+    assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["browser_safety_refusal"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["ssrf_policy_refusal"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["observability_and_subsystem_reads"] == 2
     assert doc["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"]["python_denials_verified"] == 6
@@ -523,8 +590,39 @@ def test_mock_upstream_llm_server_drives_two_round_tool_sse() -> None:
             assert "application/json" in resp3.headers.get("Content-Type", "")
             non_stream_doc = json.loads(resp3.read().decode("utf-8"))
         assert non_stream_doc["choices"][0]["message"]["content"] == "Native Rust Summary"
-        assert stats["requests"] == 3
+
+        b_round1_req = urllib.request.Request(
+            upstream_url,
+            data=json.dumps({"messages": [{"role": "user", "content": "browser_ssrf_probe 0"}]}).encode("utf-8"),
+            headers=auth_headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(b_round1_req, timeout=5) as bresp1:
+            assert bresp1.status == 200
+            bsse1 = bresp1.read().decode("utf-8")
+        assert '"browser_open_url"' in bsse1
+
+        b_round2_req = urllib.request.Request(
+            upstream_url,
+            data=json.dumps(
+                {
+                    "messages": [
+                        {"role": "user", "content": "browser_ssrf_probe 0"},
+                        {"role": "tool", "content": '{"verdict":"deny","reasons":["unsafe_url:private"]}'} ,
+                    ]
+                }
+            ).encode("utf-8"),
+            headers=auth_headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(b_round2_req, timeout=5) as bresp2:
+            assert bresp2.status == 200
+            bsse2 = bresp2.read().decode("utf-8")
+        assert "Browser SSRF refused." in bsse2
+
+        assert stats["requests"] == 5
         assert stats["tool_rounds_verified"] == 1
+        assert stats["browser_safety_rounds_verified"] == 1
         assert stats["non_stream_requests"] == 1
 
 
