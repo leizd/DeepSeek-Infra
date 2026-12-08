@@ -1,0 +1,318 @@
+{
+  "schema": "native-control-domain-cutover-v1",
+  "status": "PASS",
+  "completedAt": "2026-12-08T05:23:03Z",
+  "sourceContext": {
+    "schemaVersion": 2,
+    "version": "5.0.0",
+    "testedRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+    "sourceTreeDirty": false,
+    "capturedAt": "2026-12-08T05:23:03Z",
+    "generator": "scripts/verify_native_control_domain_cutover.py",
+    "repository": "leizd/DeepSeek-Infra",
+    "workflowRunId": "47986869534",
+    "workflowAttempt": 1,
+    "eventName": "workflow_dispatch",
+    "ref": "refs/heads/codex/native-successor-outcome-20261128"
+  },
+  "domains": {
+    "policy": {
+      "domain": "policy",
+      "transferId": "cutover-policy-1",
+      "signerKeyId": "ctrl-signer-49efa93b5f45f0f4",
+      "imported": {
+        "domain": "policy",
+        "transferId": "cutover-policy-1",
+        "manifestDigest": "8304a553da620b770082a4288733b9abdc237b0330c5f6cdc2219ccce3fb7da6",
+        "sourceDigest": "895f76e81b15a698bb53c93ec6cfda0f6cba6a91f74ce92c4392e954a67be57f",
+        "imported": 1
+      },
+      "promotion": {
+        "artifactDigest": "362eed80fa79bb4b8fef50941bb0b62d94a5d476b30be5d95dc47001332c30ba",
+        "revision": 3,
+        "epoch": 3,
+        "fencingToken": 3
+      },
+      "rollback": {
+        "state": "shadow",
+        "owner": "python",
+        "previousOwner": "go",
+        "revision": 4,
+        "epoch": 4
+      },
+      "writerFences": [
+        1,
+        3,
+        4,
+        5
+      ],
+      "status": "PASS"
+    },
+    "target": {
+      "domain": "target",
+      "transferId": "cutover-target-1",
+      "signerKeyId": "ctrl-signer-f78158b0f106d528",
+      "imported": {
+        "domain": "target",
+        "transferId": "cutover-target-1",
+        "manifestDigest": "3598430b0ff530ab26104ac1a64506812a5873432c9147dda7eb31233e068812",
+        "sourceDigest": "1bf9c770651f8c4e8faf282b50118b1faf21f2e8213d73383c77e84624aa9062",
+        "imported": 1
+      },
+      "promotion": {
+        "artifactDigest": "2a154f78fd883c5c69e0adcd7ff298c2188eae2eed14f5bb31bed3b46e3f295c",
+        "revision": 3,
+        "epoch": 3,
+        "fencingToken": 3
+      },
+      "createdTargetId": "target_40c64d11d92e",
+      "rollback": {
+        "state": "shadow",
+        "owner": "python",
+        "previousOwner": "go",
+        "revision": 4,
+        "epoch": 4
+      },
+      "writerFences": [
+        1,
+        3,
+        4,
+        5
+      ],
+      "status": "PASS"
+    }
+  },
+  "additionalControlDomains": {
+    "status": "PASS",
+    "signerKeyId": "ctrl-signer-cf54d2ce23d1bf5a",
+    "mutationSignerKeyId": "ctrl-signer-988e38657a8f7c86",
+    "publicSurface": {
+      "unauthenticatedRefused": true,
+      "configOk": true,
+      "controlStatusMode": "authoritative",
+      "controlStatusAuthority": "go",
+      "a2aOk": true
+    },
+    "writerFences": [
+      1,
+      2,
+      3
+    ],
+    "domains": {
+      "scheduler_run": {
+        "transferId": "cutover-batch-scheduler_run-1",
+        "artifactDigest": "bff9f313fb18c72258ae7d29cfe74c93a544f81a368597456a3053746ba438f0",
+        "promotedRevision": 3,
+        "promotedEpoch": 3,
+        "promotedFencingToken": 3,
+        "fencedDomainRefused": true,
+        "unfencedDispatchRefused": true,
+        "rollback": {
+          "state": "shadow",
+          "owner": "python",
+          "previousOwner": "go",
+          "revision": 4,
+          "epoch": 4
+        }
+      },
+      "action": {
+        "transferId": "cutover-batch-action-1",
+        "artifactDigest": "e5d646efb6e48ddb7b48707e0006892359aa899849319ce46adeb1d842c85eaf",
+        "promotedRevision": 3,
+        "promotedEpoch": 3,
+        "promotedFencingToken": 3,
+        "fencedDomainRefused": true,
+        "unfencedDispatchRefused": true,
+        "rollback": {
+          "state": "shadow",
+          "owner": "python",
+          "previousOwner": "go",
+          "revision": 4,
+          "epoch": 4
+        }
+      },
+      "risk": {
+        "transferId": "cutover-batch-risk-1",
+        "artifactDigest": "9d79516595e191600bf5e25c3d2efa086f6db515e46c2f187e3630f2b48a9757",
+        "promotedRevision": 3,
+        "promotedEpoch": 3,
+        "promotedFencingToken": 3,
+        "mutation": {
+          "operationId": "f6182656d95ffdac21f8a2a2ddbb52293d44c41fd402253d08863883a7d0fed9",
+          "recordId": "rec-risk-1",
+          "prePromotionRefused": true,
+          "replayIdempotent": true,
+          "conflictRefused": true,
+          "staleEpochRefused": true,
+          "tamperedSignatureRefused": true
+        },
+        "persistedAfterRestart": true,
+        "postRollbackApplyRefused": true,
+        "rollback": {
+          "state": "shadow",
+          "owner": "python",
+          "previousOwner": "go",
+          "revision": 4,
+          "epoch": 4
+        }
+      },
+      "wave": {
+        "transferId": "cutover-batch-wave-1",
+        "artifactDigest": "572f1da9fc04234c1df7b773fd4e019b8df4c3b969e8ce1da989417485bf9d3c",
+        "promotedRevision": 3,
+        "promotedEpoch": 3,
+        "promotedFencingToken": 3,
+        "fencedDomainRefused": true,
+        "unfencedDispatchRefused": true,
+        "rollback": {
+          "state": "shadow",
+          "owner": "python",
+          "previousOwner": "go",
+          "revision": 4,
+          "epoch": 4
+        }
+      },
+      "peer": {
+        "transferId": "cutover-batch-peer-1",
+        "artifactDigest": "1a8b8667de871dd7daf1b626effa9bb068a6e156d7a70c420816edbb406b816c",
+        "promotedRevision": 3,
+        "promotedEpoch": 3,
+        "promotedFencingToken": 3,
+        "mutation": {
+          "operationId": "d1ae1b91b6043596fefc9c9e6ca02f91257ed4242e4de0539ed1c9b8c6260ae7",
+          "recordId": "rec-peer-1",
+          "prePromotionRefused": true,
+          "replayIdempotent": true,
+          "conflictRefused": true,
+          "staleEpochRefused": true,
+          "tamperedSignatureRefused": true
+        },
+        "persistedAfterRestart": true,
+        "postRollbackApplyRefused": true,
+        "rollback": {
+          "state": "shadow",
+          "owner": "python",
+          "previousOwner": "go",
+          "revision": 4,
+          "epoch": 4
+        }
+      },
+      "grant": {
+        "transferId": "cutover-batch-grant-1",
+        "artifactDigest": "3392fce4bee23e49b700e379004e032261f12cf776761690351ab5b6cfb21628",
+        "promotedRevision": 3,
+        "promotedEpoch": 3,
+        "promotedFencingToken": 3,
+        "mutation": {
+          "operationId": "2a689cf79902be4a1a831c00f552d59404612a56763f723c920c228fea57d906",
+          "recordId": "rec-grant-1",
+          "prePromotionRefused": true,
+          "replayIdempotent": true,
+          "conflictRefused": true,
+          "staleEpochRefused": true,
+          "tamperedSignatureRefused": true
+        },
+        "persistedAfterRestart": true,
+        "postRollbackApplyRefused": true,
+        "rollback": {
+          "state": "shadow",
+          "owner": "python",
+          "previousOwner": "go",
+          "revision": 4,
+          "epoch": 4
+        }
+      },
+      "session": {
+        "transferId": "cutover-batch-session-1",
+        "artifactDigest": "a9dac6e4b2c2238c4c4a34819d1a0b2218a0b2c7d96c0f875f411ea63e7bc4c3",
+        "promotedRevision": 3,
+        "promotedEpoch": 3,
+        "promotedFencingToken": 3,
+        "mutation": {
+          "operationId": "4ad887df1bb0c0f8be599e5704f987a70b3b334d047432998e1937a83ba774b5",
+          "recordId": "rec-session-1",
+          "prePromotionRefused": true,
+          "replayIdempotent": true,
+          "conflictRefused": true,
+          "staleEpochRefused": true,
+          "tamperedSignatureRefused": true
+        },
+        "persistedAfterRestart": true,
+        "postRollbackApplyRefused": true,
+        "rollback": {
+          "state": "shadow",
+          "owner": "python",
+          "previousOwner": "go",
+          "revision": 4,
+          "epoch": 4
+        }
+      },
+      "transfer": {
+        "transferId": "cutover-batch-transfer-1",
+        "artifactDigest": "91d68d619d1e4ac16ab9b2871fcc34d2ef47884826e1f09a37ba7d8cdb3cd0d8",
+        "promotedRevision": 3,
+        "promotedEpoch": 3,
+        "promotedFencingToken": 3,
+        "fencedDomainRefused": true,
+        "unfencedDispatchRefused": true,
+        "rollback": {
+          "state": "shadow",
+          "owner": "python",
+          "previousOwner": "go",
+          "revision": 4,
+          "epoch": 4
+        }
+      },
+      "forecast": {
+        "transferId": "cutover-batch-forecast-1",
+        "artifactDigest": "b3f8df435b7a654ac5d4e4ca50fa4b9075e6090b7f167dbd64a2a2d721cc86a3",
+        "promotedRevision": 3,
+        "promotedEpoch": 3,
+        "promotedFencingToken": 3,
+        "mutation": {
+          "operationId": "d3d5d73e5313b1caa9b328368106437e2a9646e9b541ed7f3ffd4ae04f8c0615",
+          "recordId": "rec-forecast-1",
+          "prePromotionRefused": true,
+          "replayIdempotent": true,
+          "conflictRefused": true,
+          "staleEpochRefused": true,
+          "tamperedSignatureRefused": true
+        },
+        "persistedAfterRestart": true,
+        "postRollbackApplyRefused": true,
+        "rollback": {
+          "state": "shadow",
+          "owner": "python",
+          "previousOwner": "go",
+          "revision": 4,
+          "epoch": 4
+        }
+      },
+      "agent_run": {
+        "transferId": "cutover-batch-agent_run-1",
+        "artifactDigest": "5c6e7ff4378eee856bddf6814a040c154af880bd8bd0ad462c7d53b944326d6a",
+        "promotedRevision": 3,
+        "promotedEpoch": 3,
+        "promotedFencingToken": 3,
+        "mutation": {
+          "operationId": "074c6c461cabd1b1ebb3cf39a3f6ccdaab4c90d29296a79908e38a849270532e",
+          "recordId": "rec-agent_run-1",
+          "prePromotionRefused": true,
+          "replayIdempotent": true,
+          "conflictRefused": true,
+          "staleEpochRefused": true,
+          "tamperedSignatureRefused": true
+        },
+        "persistedAfterRestart": true,
+        "postRollbackApplyRefused": true,
+        "rollback": {
+          "state": "shadow",
+          "owner": "python",
+          "previousOwner": "go",
+          "revision": 4,
+          "epoch": 4
+        }
+      }
+    }
+  }
+}

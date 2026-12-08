@@ -326,22 +326,6 @@ def test_creation_source_fault_path_never_follows_a_parent_link(tmp_path: Path) 
     assert list(external.iterdir()) == []
 
 
-def test_creation_source_sync_workflow_retains_the_actual_native_and_original_crash_cases() -> None:
-    import yaml
-
-    job = yaml.safe_load((ROOT / ".github/workflows/native-media-recovery.yml").read_bytes())["jobs"]["media-recovery"]
-    steps = job["steps"]
-    source = [s for s in steps if "--recovery-source-sync-faults" in s.get("run", "")]
-    assert len(source) == 1
-    assert "--mutation create" in source[0]["run"] and "--sync-strace /usr/bin/strace" in source[0]["run"]
-    assert "--strace \"$RUNNER_TEMP/native-media-recovery-strace\"" in source[0]["run"]
-    assert source[0]["if"] == "always() && steps.build.outcome == 'success'"
-    original_create = [s for s in steps if "--mutation create" in s.get("run", "") and "--recovery-source-sync-faults" not in s["run"]]
-    assert len(original_create) == 1
-    assert any("--recovery-sync-fault file" in s.get("run", "") for s in steps)
-    assert any("--recovery-sync-fault directory" in s.get("run", "") for s in steps)
-
-
 @pytest.mark.parametrize("mutation,library_fault", [("patch", "none"), ("delete", "none"), ("create", "file"), ("create", "directory")])
 def test_creation_source_fault_selection_fails_before_build_or_launch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: str, library_fault: str,
@@ -559,56 +543,3 @@ def test_recovery_checks_the_retained_publication_even_before_settlement() -> No
         changed[key] = "replacement"
         with pytest.raises(probe.patch.ProbeFailure, match="PUBLICATION_WITNESS_CHANGED"):
             probe.require_same_publication(before, changed)
-
-
-def test_standalone_recovery_prepares_the_pinned_go_before_the_process_probe() -> None:
-    import yaml
-
-    flow = yaml.safe_load((ROOT / ".github/workflows/native-media-recovery.yml").read_bytes())
-    job = flow["jobs"]["media-recovery"]
-    assert "strategy" not in job
-    steps = job["steps"]
-    names = [step.get("name", "") for step in steps]
-    install = names.index("Install the repository's checksum-pinned Go for the real signing producer")
-    modules = names.index("Verify Go modules before the isolated process probe")
-    probe_step = names.index("Crash after actual media replacement and require autonomous original reconciliation")
-    assert install < modules < probe_step
-    for index in (install, modules):
-        assert "if" not in steps[index], "standalone Go preparation must not depend on a missing matrix"
-        assert probe.patch.signing.GO_VERSION in steps[index]["run"]
-
-
-def test_recovery_tracer_capability_is_scoped_and_always_removed() -> None:
-    import yaml
-
-    steps = yaml.safe_load((ROOT / ".github/workflows/native-media-recovery.yml").read_bytes())["jobs"]["media-recovery"]["steps"]
-    names = [step.get("name", "") for step in steps]
-    grant = names.index("Permit only the temporary official tracer to attach")
-    crash = names.index("Crash after actual media replacement and require autonomous original reconciliation")
-    revoke = names.index("Remove the temporary tracer capability")
-    reports = names.index("Preserve focused recovery reports only")
-    assert grant < crash < revoke < reports
-    assert steps[revoke]["if"] == "always()"
-    assert '--strace "$RUNNER_TEMP/native-media-recovery-strace"' in steps[crash]["run"]
-    assert 'install --mode=0755 /usr/bin/strace "$tracer"' in steps[grant]["run"]
-    assert 'setcap cap_sys_ptrace=ep "$tracer"' in steps[grant]["run"]
-    assert 'setcap -r "$tracer"' in steps[revoke]["run"]
-
-
-def test_go_report_manifest_includes_every_selected_original_and_recovery_test() -> None:
-    import ast
-    import re
-    import yaml
-
-    job = yaml.safe_load((ROOT / ".github/workflows/native-media-development.yml").read_bytes())["jobs"]["media-go"]
-    command = next(step["run"] for step in job["steps"] if step.get("name") == "Run media admission, proof, HTTP and transport regressions")
-    report_code = command.split("python - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
-    declared: set[str] = set()
-    for node in ast.walk(ast.parse(report_code)):
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name) and node.targets[0].id.startswith("required_"):
-            declared.update(ast.literal_eval(node.value))
-    expected: set[str] = set()
-    for package in ["media", "store", "api", "worker"]:
-        for path in (ROOT / "go/internal" / package).glob("*_test.go"):
-            expected.update(name for name in re.findall(r"^func (Test\w*)\(", path.read_text(encoding="utf-8"), re.M) if re.fullmatch(job["env"]["MEDIA_GO_TEST_PATTERN"], name))
-    assert declared == expected

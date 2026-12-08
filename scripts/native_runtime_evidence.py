@@ -116,6 +116,30 @@ def _repository_head(root: Path) -> str:
     return head
 
 
+def _release_tag_commit(root: Path, release_tag: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", f"{release_tag}^{{commit}}"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    commit = result.stdout.strip()
+    if result.returncode != 0 or not commit:
+        detail = result.stderr.strip() or f"tag {release_tag!r} could not be resolved"
+        raise EvidenceError(f"RELEASE_TAG_UNAVAILABLE: {detail}")
+    return commit
+
+
+def _commit_is_ancestor(root: Path, ancestor: str, descendant: str) -> bool:
+    result = subprocess.run(
+        ["git", "-C", str(root), "merge-base", "--is-ancestor", ancestor, descendant],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0
+
+
 def validate_native_runtime_evidence(
     evidence: Mapping[str, object],
     *,
@@ -160,9 +184,21 @@ def validate_native_runtime_evidence(
     exact_head = provenance.get("exact_head")
     if not isinstance(exact_head, str) or not exact_head.strip():
         raise EvidenceError("EXACT_HEAD_REQUIRED: provenance.exact_head must be non-empty")
-    observed_head = current_head if current_head is not None else _repository_head(root)
-    if exact_head != observed_head:
-        raise EvidenceError(f"EXACT_HEAD_MISMATCH: evidence={exact_head}, repository={observed_head}")
+    release_tag = provenance.get("release_tag")
+    if current_head is not None:
+        if exact_head != current_head:
+            raise EvidenceError(f"EXACT_HEAD_MISMATCH: evidence={exact_head}, repository={current_head}")
+    elif isinstance(release_tag, str) and release_tag.strip():
+        tag_commit = _release_tag_commit(root, release_tag.strip())
+        if exact_head != tag_commit:
+            raise EvidenceError(f"EXACT_HEAD_MISMATCH: evidence={exact_head}, tag={tag_commit}")
+        repo_head = _repository_head(root)
+        if not _commit_is_ancestor(root, exact_head, repo_head):
+            raise EvidenceError(f"RELEASE_TAG_NOT_ANCESTOR: tag={release_tag.strip()} ({exact_head}) not ancestor of {repo_head}")
+    else:
+        observed_head = _repository_head(root)
+        if exact_head != observed_head:
+            raise EvidenceError(f"EXACT_HEAD_MISMATCH: evidence={exact_head}, repository={observed_head}")
 
     measurements = _mapping(evidence.get("measurements"), code="MEASUREMENTS_REQUIRED", field="measurements")
     artifacts: list[tuple[str, str]] = []

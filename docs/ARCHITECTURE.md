@@ -5,11 +5,18 @@
 <!-- docs-language-switcher:end -->
 
 
-适用版本：v4.8.0。
+适用版本：v5.0.0。
 
-DeepSeek Infra 是一个本地优先的 **Agentic AI Infra 平台**：桌面端可通过内嵌 WebView 的本地应用窗口运行，手机端可通过 APK WebView 运行；本机 FastAPI 后端把 LLM 网关（含 OpenAI 兼容 `/v1`）、多 Agent DAG 运行时、本地向量 RAG、工具调用运行时、链路可观测性（`/metrics`、`/healthz`）和端云模型路由组装成一个可私有化、多端运行、可观测、可扩展的 Agentic AI 系统，并以标准协议互操作：默认 Python **MCP Tool Hub**（`POST /mcp`）提供完整兼容工具面；可选的 TypeScript **无状态 MCP 执行平面**为代码检索和测试任务提供双实例恢复能力；本地 Agent 经 **A2A** 风格的 Agent Card 与任务生命周期（`/.well-known/agent-card.json`、`/a2a`）与外部 Agent 互通。
+DeepSeek Infra 是一个本地优先的 **Agentic AI Infra 平台**：5.0.0 GA 起全部生产与客户端运行域（82/82，`current_production_authority: "rust_go"`）由原生 **Rust 数据/安全/边缘面**（`deepseek-gateway` / `deepseek-worker`）与 **Go 控制面**（`cmd/deepseekd`，`CGO_ENABLED=0`）承载，配合 React + TypeScript + Vite 前端（`static/ui/`），实现生产运行与正式发行包**零 Python 解释器、零 Python 服务、零 Python 回退**。Python 代码（`deepseek_infra/`）仅用于离线兼容验证、评测与迁移工具。
 
-## 4.8.0 签名联邦与跨 Fleet 灾难恢复（候选实现完成）
+## 5.0.0 原生 Rust/Go 运行时权威架构（GA）
+
+- **公开入口与数据面（Rust，15 Crates）**：`deepseek-gateway` 承载公开 HTTP/SSE（`:8000`）、MCP JSON-RPC、RAG、媒体与 40 个持久数据域（`DEEPSEEK_RUNTIME_MODE=python_disabled` 串行化写入）；`deepseek-worker`（`:50052` gRPC）承载受控存储、零拷贝传输、FastCDC v3 / Age 加密、签名验证与联邦 Ed25519 私钥托管（私钥永不离开 Rust）。
+- **控制面（Go，`CGO_ENABLED=0`）**：`cmd/deepseekd` 独占控制面 SQLite（`go-control/`）并承载 21 个控制域（`:8090` 权威控制、`:8092` A2A 控制 RPC），所有状态变更贯穿 `actionId + executionEpoch` 围栏，未知远端结果保持 `EFFECT_UNKNOWN`。
+- **单表单写与机械拒写**：每张持久表在任一时刻只允许单一权威写入者；跨进程边界全部使用版本化 Protobuf/gRPC（`proto/*/v1`），禁止 cgo 或跨语言共享 SQLite 写入。
+- **跨平台无 Python 发行包**：覆盖 Linux 容器/发行包、Windows WebView2、macOS Intel (`amd64`) & Apple Silicon (`arm64`)、Android 模拟器（API 24–34）及 Android `arm64-v8a` 真机；详见 `release/native_runtime_5_0_evidence_v1.json`（`DELIVERED`）与 [ADR-0049](adr/ADR-0049-native-runtime-ownership-inversion.md)。
+
+## 4.8.0 签名联邦与跨 Fleet 灾难恢复（已纳入 5.0.0 原生实现）
 
 4.8.0 在两个完全独立的 Fleet 之间建立 operator-pinned cryptographic trust、
 Receiver-controlled ciphertext custody 与可验证的 offsite recovery，不引入 shared
@@ -254,12 +261,12 @@ flowchart TB
     Python -->|"显式受控出站"| External
 ```
 
-### 一句话职责边界
+### 历史参考：v4.x 混合旁车职责边界（离线兼容模式）
 
-- **Python 是默认且权威运行时。** 默认部署为纯 Python；普通 `docker compose up -d` 只启动 Python FastAPI / ASGI 服务。
-- **Rust 委托是可选、确定性且带 fallback 保护的。** 每个 Rust 委托都默认禁用，可通过 `DEEPSEEK_RUST_*` 标志单独启用。
-- **持久化与工具执行仍由 Python 拥有：** Rust sidecar 不读文件、不写索引、不持有凭据、不执行工具、不拥有传输/会话，也不发起上游 HTTP 调用。
-- 当 sidecar 故障、超时、返回畸形响应或出现契约分歧时，系统会回退到等价的 Python 路径。
+> 以下章节记录 5.0.0 所有权反转前的 v3.x–v4.x Python + 可选 Rust Sidecar 离线兼容参考边界；**5.0.0 GA 生产运行时已切换为 Rust/Go 权威架构（零 Python 回退）**。
+
+- **历史 v4.x 离线兼容模式（非 5.0 生产默认）**：仅在离线兼容回归或评测中运行 Python 参考实现；在 5.0 生产部署中，Rust/Go 是唯一权威运行时。
+- **v4.x 旁车委托（离线参考）**：在历史混合旁车基准测试中，可选 Rust sidecar 委托通过 `DEEPSEEK_RUST_*` 开关单独评测；正式生产路径直接运行原生 Rust 网关与 Go 控制面。
 
 ### Rust Sidecar 做什么（以及不做什么）
 

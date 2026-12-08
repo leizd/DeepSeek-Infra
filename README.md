@@ -10,9 +10,7 @@
 ![Coverage Gate](https://img.shields.io/badge/coverage%20gate-95%25-brightgreen)
 ![许可证](https://img.shields.io/badge/license-MIT-black)
 
-> **5.0.0 — Rust/Go 原生运行时所有权反转（候选发布）**。全部 82 个生产与客户端运行域已由 Rust 数据面、Go 控制面（`CGO_ENABLED=0`）与 React/Vite 前端承载，生产运行时与原生发行包零 Python 解释器/服务/回退；Python 仅保留用于离线评测、参考 oracle 与迁移工具。详见 [发布说明](docs/releases/5.0.0.md)、[ADR-0049](docs/adr/ADR-0049-native-runtime-ownership-inversion.md) 与 [Evidence 索引](docs/EVIDENCE_INDEX.md)。
-
-正式 release-ready 仍等待同一最终候选提交 SHA 的全量云端 CI、跨平台无 Python 发行包验收（含 Android ARM64 真机）与 Evidence Assembly 全部达标。
+> **5.0.0 GA — Rust/Go 原生运行时所有权反转正式发布**（Tag `v5.0.0` @ `ebd3b5be`）。全部 82 个生产与客户端运行域已由 Rust 数据面、Go 控制面（`CGO_ENABLED=0`）与 React/Vite 前端承载，生产运行时与原生发行包零 Python 解释器/服务/回退；Python 仅保留用于离线评测、兼容参考 oracle 与迁移工具。65/65 云端 CI、6/6 全平台（含 Android `arm64-v8a` 真机）与 `release/native_runtime_5_0_evidence_v1.json` 均已达到 `DELIVERED`。详见 [发布说明](docs/releases/5.0.0.md)、[ADR-0049](docs/adr/ADR-0049-native-runtime-ownership-inversion.md) 与 [Evidence 索引](docs/EVIDENCE_INDEX.md)。
 
 历史连续性基线：[4.3.6](docs/releases/4.3.6.md)、[4.3.7](docs/releases/4.3.7.md)、[4.4.0](docs/releases/4.4.0.md)、[4.4.1](docs/releases/4.4.1.md)、[4.4.2](docs/releases/4.4.2.md)、[4.4.3](docs/releases/4.4.3.md)、[4.4.4](docs/releases/4.4.4.md)、[4.4.5](docs/releases/4.4.5.md)、[4.4.6](docs/releases/4.4.6.md)、[4.4.7](docs/releases/4.4.7.md)、[4.4.8](docs/releases/4.4.8.md)、[4.4.9](docs/releases/4.4.9.md)、[4.4.10](docs/releases/4.4.10.md)、[4.4.11](docs/releases/4.4.11.md)、[4.4.12](docs/releases/4.4.12.md)、[4.4.13](docs/releases/4.4.13.md)、[4.5.0](docs/releases/4.5.0.md)、[4.5.1](docs/releases/4.5.1.md), [4.5.2](docs/releases/4.5.2.md)、[4.5.3](docs/releases/4.5.3.md)、[4.5.4](docs/releases/4.5.4.md)、[4.5.5](docs/releases/4.5.5.md)、[4.5.6](docs/releases/4.5.6.md)、[4.5.7](docs/releases/4.5.7.md)、[4.5.8](docs/releases/4.5.8.md)、[4.5.9](docs/releases/4.5.9.md)、[4.6.0](docs/releases/4.6.0.md)、[4.6.2](docs/releases/4.6.2.md)、[4.6.3](docs/releases/4.6.3.md)、[4.6.4](docs/releases/4.6.4.md)、[4.6.5](docs/releases/4.6.5.md)、[4.6.6](docs/releases/4.6.6.md)、[4.6.7](docs/releases/4.6.7.md)、[4.6.8](docs/releases/4.6.8.md)、[4.6.9](docs/releases/4.6.9.md)、[4.7.0](docs/releases/4.7.0.md)、[4.7.1](docs/releases/4.7.1.md)、[4.7.2](docs/releases/4.7.2.md)、[4.7.3](docs/releases/4.7.3.md)、[4.7.4](docs/releases/4.7.4.md)、[4.7.5](docs/releases/4.7.5.md)、[4.7.6](docs/releases/4.7.6.md)。
 
@@ -40,7 +38,7 @@ curl http://127.0.0.1:8000/healthz
 
 **DeepSeek Infra 是一个本地优先的 Agentic AI 基础设施平台：集成 Agent 运行时、MCP 原生工具中心、A2A 风格 Agent 网格、LLM 网关、本地 RAG 和端到端可观测性。**
 
-DeepSeek Infra 是一个**本地优先的 Agentic AI Infra 平台**：一套本机 FastAPI 后端把 LLM 网关、多 Agent DAG 运行时、本地向量 RAG、工具调用运行时、链路可观测性和端云模型路由组装成一个可私有化、多端运行、可观测、可扩展的 Agentic AI 系统，并以标准协议对外互操作——本地工具面经 **MCP**（Model Context Protocol）暴露给任意 MCP 客户端，本地 Agent 经 **A2A** 风格的 Agent Card + 任务生命周期与外部 Agent 互通。桌面端双击打开内嵌 WebView 的本地应用窗口，Android 端打包成 APK，任何 OpenAI 兼容客户端也能把 `base_url` 指向本机 `/v1`。除了你主动发往 DeepSeek / Tavily 的请求，数据都留在本机。
+DeepSeek Infra 是一个**本地优先的 Agentic AI Infra 平台**：由原生 **Rust 数据/边缘面**（`deepseek-gateway` / `deepseek-worker`）与 **Go 控制面**（`cmd/deepseekd`，`CGO_ENABLED=0`）承载 LLM 网关、多 Agent DAG 运行时、本地向量 RAG、工具调用运行时、链路可观测性与端云模型路由，并以标准协议对外互操作——本地工具面经 **MCP**（Model Context Protocol）暴露给任意 MCP 客户端，本地 Agent 经 **A2A** 风格的 Agent Card + 任务生命周期与外部 Agent 互通。桌面端（Windows WebView2 / macOS Intel & Apple Silicon）与 Android 端（含 `arm64-v8a` 真机）均以无 Python 原生包运行，任何 OpenAI 兼容客户端也能把 `base_url` 指向本机 `/v1`。除了你主动发往 DeepSeek / Tavily 的请求，数据都留在本机。
 
 > 想看逐版本变更记录，请见 [CHANGELOG.md](CHANGELOG.md)。本文档描述**当前版本**的架构与用法。
 
@@ -64,7 +62,7 @@ DeepSeek Infra 是一个**本地优先的 Agentic AI Infra 平台**：一套本�
 
 > 可编辑的架构图与职责边界说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 >
-> Python 是默认且权威运行时；Rust（15 个 Crates，含 Worker 执行面与流式存储/传输）与 Go（`cmd/deepseekd` 影子控制面）遵循版本化 Protobuf v1 契约与单表单写原则协同执行。
+> **5.0.0 GA 生产权威架构**：Rust（15 个 Crates，承载公开 HTTP/SSE 网关、Worker 执行面、流式存储/传输与联邦私钥托管）与 Go（`cmd/deepseekd`，`CGO_ENABLED=0` 权威控制面）遵循版本化 Protobuf v1 契约与单表单写原则协同承载全部生产流量；Python（`deepseek_infra/`）仅保留用于离线兼容验证、评测与迁移工具（零生产调用、零生产回退）。
 
 ## 核心基础设施模块
 

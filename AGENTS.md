@@ -5,21 +5,18 @@ Executable config (CI, `pyproject.toml`, requirements) is the source of truth; t
 
 ## Layout
 
-- `app.py` and `launch.py` are thin shims. Real entry points:
-  - HTTP server: `deepseek_infra/app.py:main` → `deepseek_infra/web/server.py:create_server`
-  - `launch.py` flags: `--gui` (Tk launcher), `--mobile` (mobile launcher), `--server` (headless), `--app` (desktop WebView, default)
-- All backend code is the single package `deepseek_infra/`. Supporting layers are `core/` (`config`, `errors`, `utils`), `web/` (`server.py:create_app` plus `routes/`), `launcher/`, and `desktop_app.py` / `android_entry.py` / `federation_app.py`. The **17** capability subpackages live under `deepseek_infra/infra/`: `gateway`, `agent_runtime`, `rag`, `tool_runtime`, `observability`, `mcp`, `evaluation`, `data`, `workspace`, `automation`, `browser`, `media`, `memory`, `skills`, `diagnostics`, `native_runtime`, `rust_core`.
-- **Python is the default and only production-authoritative runtime.** Three non-authoritative surfaces exist; do not assume any of them is wired in or owns production state:
+- **5.0.0 GA Production Authority: Rust + Go (`current_production_authority: "rust_go"`).** All 82 production and client runtime domains in `release/native_runtime_ownership_v1.json` are formally owned by Rust (60), Go (21, `CGO_ENABLED=0`), and TypeScript/React (1). Production runtimes and release artifacts contain **zero** Python interpreter, Python service, Python fallback, or calls to legacy Python:
   - `rust/` — cargo workspace (edition 2024, rust 1.85, **15 crates**):
-    - *Production helpers* (built and active in production): `backup-crypto` (streaming age cryptography) and `deepseek-backup` (FastCDC v3 scan).
+    - *Public edge & data stores*: `deepseek-gateway` (Axum HTTP/SSE public edge on `:8000`, MCP/A2A/RAG/media/workspace routes, 40 durable data stores under `DEEPSEEK_RUNTIME_MODE=python_disabled`, reverse-proxies control operations to Go).
     - *Worker execution plane*: `deepseek-worker` (loopback gRPC service on `:50052`, enforces `actionId + executionEpoch` admission fencing).
-    - *Storage & transfer plane*: `deepseek-storage` (direct S3/MinIO streaming, Receipt/Commit v4), `deepseek-transfer` (zero-copy pipelines, repair/rebalance).
+    - *Storage, backup & transfer plane*: `backup-crypto` (streaming age cryptography), `deepseek-backup` (FastCDC v3 scan), `deepseek-storage` (direct S3/MinIO streaming, Receipt/Commit v4), `deepseek-transfer` (zero-copy pipelines, repair/rebalance).
     - *Federation & proof plane*: `deepseek-federation` (Ed25519 identity, private keys stay in Rust custody), `deepseek-proof` (cryptographic proof verification).
-    - *Edge, protocol & sidecar delegates*: `deepseek-gateway` (Axum HTTP/SSE gateway, reverse-proxies `/api/*` to Go), `deepseek-mcp` (JSON-RPC), `deepseek-stateless-mcp` (Redis Lua stateless MCP task plane), `deepseek-policy` (path/SSRF/capability checks & native store rules), `deepseek-rag` (BM25 + vector ranking & compact binary `f64le`), `deepseek-browser` (WebSocket CDP browser engine), `deepseek-protocol` (Protobuf codegen), `deepseek-core`.
-  - `go/` — module `github.com/leizd/DeepSeek-Infra/go` (Go 1.27, `CGO_ENABLED=0`). `cmd/deepseekd` is the control-plane runtime and runs in read-only **shadow** mode on `:8090` by default (until explicitly promoted via `DEEPSEEKD_CONTROL_AUTHORITY` + `DEEPSEEKD_INTERNAL_BEARER` and a live `control-authority-v1` checkpoint); `go/internal/shadow` reconciles `pythonDecisionDigest == goDecisionDigest`.
-  - `stateless-mcp/` — standalone TypeScript + Redis MCP task plane on its own Compose stack; it does not replace the Python `POST /mcp` hub.
-- `/` serves the React + TypeScript + Vite build from `frontend/` exclusively. Generated assets are emitted into the gitignored `static/ui/`; build with `npm run build --prefix frontend` and never hand-edit that output. Startup and packaging require `static/ui/index.html`.
-- `android/` is an Android Studio project wrapping the Python backend into an APK; `scripts/build_exe.py` builds a single-file PyInstaller exe.
+    - *Protocol, policy & auxiliary crates*: `deepseek-mcp` (JSON-RPC), `deepseek-stateless-mcp` (Redis Lua stateless MCP task plane), `deepseek-policy` (path/SSRF/capability checks & native store rules), `deepseek-rag` (BM25 + vector ranking & compact binary `f64le`), `deepseek-browser` (WebSocket CDP browser engine), `deepseek-protocol` (Protobuf codegen), `deepseek-core`.
+  - `go/` — module `github.com/leizd/DeepSeek-Infra/go` (Go 1.27, `CGO_ENABLED=0`). `cmd/deepseek-launch` supervises the native process tree (`deepseekd`, `deepseek-worker`, `deepseek-gateway`) on server, Windows/macOS desktop, and Android; `cmd/deepseekd` is the authoritative control-plane runtime on `:8090` (plus `:8092` A2A control RPC) owning `go-control/` SQLite (21 control domains); `go/internal/shadow` remains for offline parity verification.
+  - `frontend/` — React + TypeScript + Vite build served exclusively at `/`. Generated assets are emitted into the gitignored `static/ui/`; build with `npm run build --prefix frontend` and never hand-edit that output. Startup and packaging require `static/ui/index.html`.
+  - `android/` — Android Studio project packaging the four native Go/Rust binaries (`libdeepseek_{launch,control,worker,gateway}.so`) for `arm64-v8a` and `x86_64` with zero Python and ML Kit platform OCR.
+  - `stateless-mcp/` — standalone TypeScript + Redis MCP task plane on its own Compose stack.
+- **Offline Compatibility Oracle & Tooling Only (`deepseek_infra/`):** `app.py`, `launch.py`, and `deepseek_infra/` (`core/`, `web/`, `launcher/`, `infra/*`) are **non-production offline reference/eval/migration surfaces** (2 reference domains: `offline_eval_oracle`, `migration_release_tooling`). Never wire `deepseek_infra/` back into production startup, containers, desktop/Android packages, or runtime fallback paths. See `docs/plans/5.0-python-debloating-plan.md` for staged pruning.
 
 ## Key Specifications & Machine Contracts
 
@@ -28,7 +25,7 @@ Before proposing or modifying cross-language architecture, read the correspondin
 | Domain | Authoritative Spec / Contract | Purpose |
 | :--- | :--- | :--- |
 | **Native Ownership Matrix** | `release/native_runtime_ownership_v1.json` | Machine-enforced ownership, domains, and staged cutover schedule |
-| **5.0 Native Readiness Gate** | `release/native_runtime_5_0_evidence_v1.json` | Fail-closed readiness assessment (currently `NOT_READY`) |
+| **5.0 Native Readiness Gate** | `release/native_runtime_5_0_evidence_v1.json` | Fail-closed GA release assessment (`DELIVERED` for `v5.0.0` @ `ebd3b5be`) |
 | **Ownership Inversion Spec** | `docs/specs/5.0-native-rust-go-runtime.md` · `docs/adr/ADR-0049-native-runtime-ownership-inversion.md` | Target native Rust data plane & Go control plane design |
 | **Signed Federation & DR** | `docs/adr/ADR-0048-signed-federation-cross-fleet-dr.md` · `docs/runbooks/SIGNED_FEDERATION_DR.md` | Mutual Ed25519 trust, receiver-controlled ingress, offsite custody |
 | **Cross-Process Contracts** | `proto/{common,control,action,storage,federation,evidence,agent,browser}/v1` | Versioned Protobuf/gRPC message definitions |
@@ -40,9 +37,9 @@ Before proposing or modifying cross-language architecture, read the correspondin
 These rules are machine-enforced and fail-closed:
 
 1. **One Table, One Authoritative Writer (`one_table_one_authoritative_writer`)**:
-   - In the default Python-authoritative mode, Python alone writes `.dot-dirs` (`.local-rag/`, `.memory/`, `.projects/`, `.agent-runs/`, `.backups/`, `.traces/`, etc.); for domains in `RUST_DATA_DOMAINS`, write ownership flips to Rust only under `DEEPSEEK_RUNTIME_MODE=python_disabled` (serialized via `.workspace-mutation.lock`, never dual-written).
+   - In 5.0.0 production (`DEEPSEEK_RUNTIME_MODE=python_disabled`), Rust alone writes the 40 durable data stores in `.dot-dirs` (serialized via `.workspace-mutation.lock`, never dual-written) plus data-plane effect journals and transfer checkpoints.
    - Go alone writes `go-control/` (SQLite control database).
-   - Rust alone writes data plane effect journals and transfer checkpoints.
+   - Python writers are mechanically denied in production (`PythonWriterMechanicallyDeniedError`) and may only execute in isolated offline compatibility tests.
    - **Never share SQLite writes** between Python, Go, and Rust.
 2. **Mechanical Writer Denial**:
    - `deepseek_infra/infra/native_runtime/authority.py` defines `GO_CONTROL_DOMAINS` (denied in Python when `GO_AUTHORITATIVE` or `PYTHON_DISABLED`) and `RUST_DATA_DOMAINS` (denied in Python when `PYTHON_DISABLED`). Unauthorized Python writes raise `PythonWriterMechanicallyDeniedError`; conversely, Rust native store routes refuse writes with `409 NATIVE_*_WRITE_NOT_OWNED` unless `DEEPSEEK_RUNTIME_MODE=python_disabled`.

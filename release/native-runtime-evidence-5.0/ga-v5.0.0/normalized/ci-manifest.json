@@ -1,0 +1,36 @@
+{
+  "schema": "native-cloud-ci-manifest-v1",
+  "status": "PASS",
+  "testedRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceTreeDirty": false,
+  "workflows": {
+    "ci.yml": {
+      "runId": 47986869534,
+      "headSha": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "conclusion": "success",
+      "jobCount": 51
+    },
+    "native-android-cloud.yml": {
+      "runId": 47986863098,
+      "headSha": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "conclusion": "success",
+      "jobCount": 6
+    },
+    "native-windows-cloud.yml": {
+      "runId": 47986879099,
+      "headSha": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "conclusion": "success",
+      "jobCount": 6
+    },
+    "rust-cloud.yml": {
+      "runId": 47986874512,
+      "headSha": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "conclusion": "success",
+      "jobCount": 2
+    }
+  },
+  "totalJobs": 65,
+  "skippedJobs": [],
+  "failedJobs": [],
+  "errors": []
+}

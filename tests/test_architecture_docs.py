@@ -89,20 +89,15 @@ def test_architecture_md_contains_mermaid_diagram() -> None:
     assert "flowchart TB" in doc
 
 
-def test_architecture_md_states_rust_is_disabled_by_default() -> None:
+def test_architecture_md_states_native_5_0_authority() -> None:
     doc = _read(ROOT / "docs" / "ARCHITECTURE.md")
-    assert "默认禁用" in doc
+    assert f"适用版本：v{VERSION}" in doc
+    assert '"rust_go"' in doc
+    assert "CGO_ENABLED=0" in doc
+    assert "零 Python 解释器" in doc
 
 
-def test_architecture_md_states_python_ownership() -> None:
-    doc = _read(ROOT / "docs" / "ARCHITECTURE.md")
-    assert "持久化与工具执行仍由 Python 拥有" in doc
-
-
-def test_architecture_md_and_svg_are_consistent_on_ownership() -> None:
-    svg_text = _read(ROOT / "docs" / "assets" / "architecture.svg").lower()
+def test_architecture_md_preserves_historical_sidecar_reference() -> None:
     doc = _read(ROOT / "docs" / "ARCHITECTURE.md").lower()
-    assert "python default runtime" in svg_text
-    assert "optional rust sidecar" in svg_text
-    assert "python 默认运行时" in doc
     assert "可选 rust sidecar" in doc
+    assert "deepseek_rust_" in doc

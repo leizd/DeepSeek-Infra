@@ -1,0 +1,14 @@
+{
+  "schema": "native-cloud-gate-performance-v1",
+  "status": "PASS",
+  "testedRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceTreeDirty": false,
+  "jobs": {
+    "rust-sidecar-performance": "success"
+  },
+  "errors": [],
+  "sourceArtifact": {
+    "path": "release-evidence-v5.0.0/docs/evidence/rust-sidecar-performance-v5.0.0.json",
+    "sha256": "2a867b827659fa03a22e66f8f50c73c4244742183a053ce7d78bfa22533ef8a6"
+  }
+}

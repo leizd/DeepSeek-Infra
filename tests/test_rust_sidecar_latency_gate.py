@@ -270,7 +270,7 @@ def test_ci_invokes_the_benchmark_with_the_gate_actually_enabled() -> None:
     command = step["run"]
 
     assert "run_rust_sidecar_benchmarks.py" in command
-    assert "--iterations 12" in command, command
+    assert "--iterations 25" in command, command
     assert "--require-latency-gate" in command, command
     # A '#' inside the block would silently truncate everything after it.
     assert "#" not in command, f"a shell comment truncates the command: {command!r}"

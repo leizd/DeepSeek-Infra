@@ -1,0 +1,33 @@
+{
+  "status": "PASS",
+  "platform": "posix",
+  "version": "5.0.0",
+  "testedRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceCommit": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceTreeDirty": false,
+  "requiredBinaryCount": 6,
+  "archiveName": "deepseek-infra-native-5.0.0.zip",
+  "archiveBinEntries": [
+    "bin/deepseek-desktop",
+    "bin/deepseek-federation-node",
+    "bin/deepseek-gateway",
+    "bin/deepseek-launch",
+    "bin/deepseek-worker",
+    "bin/deepseekd"
+  ],
+  "expectedBuiltinSkillCount": 18,
+  "expectedEvalCaseCount": 4,
+  "zeroPythonBundleVerified": true,
+  "zeroPythonArchiveVerified": true,
+  "boot": {
+    "booted": true,
+    "port": 36783,
+    "htmlBytes": 1420,
+    "authEnforced": true,
+    "builtinSkillCount": 18,
+    "evalCaseCount": 4,
+    "tokenFile": "data/.auth-token",
+    "controlDbFile": "data/go-control/control.sqlite3",
+    "strayBinDataAbsent": true
+  }
+}

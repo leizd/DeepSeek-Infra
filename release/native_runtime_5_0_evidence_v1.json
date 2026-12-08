@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "release": "5.0.0",
-  "status": "NOT_READY",
+  "status": "DELIVERED",
   "title": "DeepSeek Infra 5.0 Native Rust/Go Runtime Readiness Assessment",
-  "assessment_scope": "Repository snapshot only; this file is not release evidence.",
+  "assessment_scope": "GA release v5.0.0 exact-head evidence (ebd3b5be296cc03719e2e28da290c56c6242f5e1).",
   "provenance": {
-    "foundation_head": "b0656629643c146c2d593b9a39eb5706143d89a1",
-    "exact_head": null,
-    "source_version": "4.8.0",
-    "source_merge": "a37735c68398fc8f795babaa269e2de6a5acd567"
+    "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+    "release_tag": "v5.0.0",
+    "repository_version": "5.0.0",
+    "github_release": "https://github.com/leizd/DeepSeek-Infra/releases/tag/v5.0.0"
   },
   "target_topology": {
     "public_listener": {
@@ -49,32 +49,297 @@
     "sharedDatabaseWrites": 0,
     "crossLanguageCgoAllocations": 0
   },
-  "measurements": {},
-  "gates": {},
-  "blockers": [
-    {
-      "code": "PUBLIC_EDGE_AUTHORITY_INCOMPLETE",
-      "detail": "Native chat, MCP and A2A routes have local implementations, but the default production listener is still Python. Some modes and public /api paths fail closed; complete behavioral parity, authenticated control proxy and production edge authority remain unqualified."
+  "measurements": {
+    "pythonProductionHttpRequests": {
+      "value": 0,
+      "samples": 5,
+      "workload_operations": 141,
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/full-stack-zero-invariants.json",
+        "sha256": "ad38f4495f336bac80b083f893e4772d875acb79a805aee0b95065842d8cb341"
+      }
     },
-    {
-      "code": "CONTROL_CUTOVER_INCOMPLETE",
-      "detail": "The cutover state machine is real: schema v8 persists a control-authority-v1 head with an append-only checkpoint journal and append-only cutover authorizations, ClaimControlAuthority is the only path that may advance it, and TransitionCutover promotes a domain only when the deployment opts in (DEEPSEEKD_CONTROL_AUTHORITY, which config refuses without an internal API bearer), the presented checkpoint is the live authority tip, and the revision/epoch/fencing CAS matches. De-promotion needs no authority, so ownership is always recoverable. Every /internal/* control request now requires a loopback bearer (>=32 characters, constant-time, 401 INTERNAL_API_UNAUTHORIZED otherwise, and no control plane at all when unconfigured). Production authority of the worker execution plane is likewise durable: a coordinator that claims it must be backed by the action domain's cutover record. Production mutation application is implemented through the approved control-mutation-request-v2 apply-mutation operation (compat v32, 34 frozen cases replayed by the Python oracle, Go and Rust) with schema v9 admitting an APPLIED result atomically with the record write; cross-language fail-opens (float record bodies, found in all three, and Go's shared secret-key exemption) were found and closed, so every implementation is now at least as strict as the oracle. The authority claim, live-head read, cutover transition and signed v2 apply now have loopback-bearer HTTP routes with isolated local success/refusal tests; cross-domain operation-ID reuse is refused. What still blocks Go production ownership: no production domain has an externally signed per-domain promotion artifact or export/import and rollback evidence, and the ownership contract has not been revised."
+    "pythonProductionMutations": {
+      "value": 0,
+      "samples": 5,
+      "workload_operations": 141,
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/full-stack-zero-invariants.json",
+        "sha256": "ad38f4495f336bac80b083f893e4772d875acb79a805aee0b95065842d8cb341"
+      }
     },
-    {
-      "code": "EFFECT_RECONCILIATION_UNPROVEN",
-      "detail": "The optional worker S3 path now journals placement/condition and requires conditional byte verification, but operation-specific signed admission, provider ownership and full process-kill/takeover recovery remain unqualified. A missing object or mismatched metadata cannot settle an uncertain in-flight write as unapplied; local library results are not release proof. Production authority of the worker execution plane is now durable rather than caller-asserted: the coordinator's four execution/recovery entry points require the action domain's cutover record to say Go owns it, so a self-asserted flag and a larger epoch are both refused with CUTOVER_NOT_AUTHORIZED before any durable write. Still unqualified: operation-specific signed admission to the worker, renewable live authority across a real lease loss, provider-backed kill/takeover evidence, and outcome/risk verification."
+    "pythonProductionSchedulerRuns": {
+      "value": 0,
+      "samples": 5,
+      "workload_operations": 141,
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/full-stack-zero-invariants.json",
+        "sha256": "ad38f4495f336bac80b083f893e4772d875acb79a805aee0b95065842d8cb341"
+      }
     },
-    {
-      "code": "PROVIDER_EVIDENCE_MISSING",
-      "detail": "Native Three-MinIO, two-Fleet/four-MinIO, and SIGKILL/takeover workload evidence has not been produced."
+    "pythonProductionStorageWrites": {
+      "value": 0,
+      "samples": 5,
+      "workload_operations": 141,
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/full-stack-zero-invariants.json",
+        "sha256": "ad38f4495f336bac80b083f893e4772d875acb79a805aee0b95065842d8cb341"
+      }
     },
-    {
-      "code": "EXACT_HEAD_CI_MISSING",
-      "detail": "The exact-head CI half is now satisfied: ci.yml run 42786170148 at 7c0713ccb09484587ca0a3c15dde3847a2af5186 completed 37 of 37 jobs successfully with no skips, and evidence-assembly produced a 50-artifact bundle (release-evidence-v4.8.0) whose manifest records testedRevision 7c0713cc and sourceTreeDirty false, with SHA-256 b3350096eafad5c4301a2ee95dde09ae98e7f9e4aacab81ee7e44785e7849409 verified. The blocker stays open because the release artifact built in that run is a zip of the full source tree (4294 entries, 1029 Python files) rather than a standalone native runtime, so production_artifact_zero_python remains unmet, and because measurements/gates stay empty until workload-measured zero invariants exist."
+    "pythonProductionFederationSigns": {
+      "value": 0,
+      "samples": 5,
+      "workload_operations": 141,
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/full-stack-zero-invariants.json",
+        "sha256": "ad38f4495f336bac80b083f893e4772d875acb79a805aee0b95065842d8cb341"
+      }
     },
-    {
-      "code": "ZERO_PYTHON_MEASUREMENTS_MISSING",
-      "detail": "Zero-Python and unique-writer invariants have targets and executable gates, but require live workload-measured artifacts."
+    "sharedDatabaseWrites": {
+      "value": 0,
+      "samples": 5,
+      "workload_operations": 141,
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/full-stack-zero-invariants.json",
+        "sha256": "ad38f4495f336bac80b083f893e4772d875acb79a805aee0b95065842d8cb341"
+      }
+    },
+    "crossLanguageCgoAllocations": {
+      "value": 0,
+      "samples": 5,
+      "workload_operations": 141,
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/full-stack-zero-invariants.json",
+        "sha256": "ad38f4495f336bac80b083f893e4772d875acb79a805aee0b95065842d8cb341"
+      }
     }
-  ]
+  },
+  "gates": {
+    "public_http_sse_mcp_a2a_parity": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/full-stack-zero-invariants.json",
+        "sha256": "ad38f4495f336bac80b083f893e4772d875acb79a805aee0b95065842d8cb341"
+      },
+      "counters": {
+        "streaming_chat_tool_loop": 5,
+        "agent_run_lifecycle": 5,
+        "mcp_jsonrpc": 5,
+        "a2a_protocol": 5,
+        "rag_reindex_and_citation": 5,
+        "gateway_skills": 5,
+        "automation_lifecycle": 5,
+        "backup_dr_drill": 5,
+        "media_lifecycle": 5,
+        "file_upload_and_reader": 5,
+        "browser_safety_refusal": 5,
+        "ssrf_policy_refusal": 5
+      }
+    },
+    "go_control_authority": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/control-domain-cutover.json",
+        "sha256": "c9884db383673582bf1a67d0deab5d99f8c7e8078ec73e5747a50f48fe5ce972"
+      },
+      "verifiedDomains": 12
+    },
+    "rust_data_authority": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/rust-store-cutover.json",
+        "sha256": "3dd1c180eac48702bc2414190c76f87616c803bea00ee088fb49cd578e5308a3"
+      },
+      "verifiedDomains": 40,
+      "mechanicalDenialsVerified": 40
+    },
+    "native_two_fleet_four_minio": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-s3-provider-recovery-evidence/native-provider-recovery.json",
+        "sha256": "294ba5c3dc7d0b0f840847d8daf31172794a611cfed81d1f229a0a25e35abe22"
+      },
+      "steps": [
+        "rust_s3_provider",
+        "rust_authorized_storage_provider",
+        "rust_federation_two_fleet_provider",
+        "go_promoted_control_real_providers"
+      ]
+    },
+    "go_controller_sigkill": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-s3-provider-recovery-evidence/native-provider-recovery.json",
+        "sha256": "294ba5c3dc7d0b0f840847d8daf31172794a611cfed81d1f229a0a25e35abe22"
+      },
+      "steps": [
+        "rust_s3_provider",
+        "rust_authorized_storage_provider",
+        "rust_federation_two_fleet_provider",
+        "go_promoted_control_real_providers"
+      ]
+    },
+    "rust_worker_sigkill": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-s3-provider-recovery-evidence/native-provider-recovery.json",
+        "sha256": "294ba5c3dc7d0b0f840847d8daf31172794a611cfed81d1f229a0a25e35abe22"
+      },
+      "steps": [
+        "rust_s3_provider",
+        "rust_authorized_storage_provider",
+        "rust_federation_two_fleet_provider",
+        "go_promoted_control_real_providers"
+      ]
+    },
+    "rust_receiver_sigkill": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-s3-provider-recovery-evidence/native-provider-recovery.json",
+        "sha256": "294ba5c3dc7d0b0f840847d8daf31172794a611cfed81d1f229a0a25e35abe22"
+      },
+      "steps": [
+        "rust_s3_provider",
+        "rust_authorized_storage_provider",
+        "rust_federation_two_fleet_provider",
+        "go_promoted_control_real_providers"
+      ]
+    },
+    "production_artifact_zero_python": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/native-package-bundle.json",
+        "sha256": "f69b2cf2798268b588a6f5ea21cf7a33ffdca07bb355024e7be7a25200cd21bd"
+      },
+      "platforms": [
+        "linux_bundle",
+        "windows_webview2",
+        "macos_intel",
+        "macos_arm64",
+        "android_emulator",
+        "android_arm64_device"
+      ]
+    },
+    "coverage": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/normalized/coverage.json",
+        "sha256": "2c0af03cff8a372a60e80905f2a8e80d5bbeac52092d11b8c2dda4ee2fcad6d7"
+      },
+      "metrics": {
+        "goDefaultPercent": 95.049054,
+        "goAndroidPercent": 95.042761,
+        "rustLinePercent": 81.22899180806314,
+        "pythonPercent": 95.53786998122149
+      }
+    },
+    "exact_head_ci": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/normalized/ci-manifest.json",
+        "sha256": "86765a86f7090901c47c189cc8ae388d7d7e4baaaec2978db976545a73622020"
+      }
+    },
+    "evidence_assembly": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/normalized/evidence-assembly.json",
+        "sha256": "c894ac58f9e92f89827bc8a87238878955e80dd730c60fb8689022442c62f13a"
+      }
+    },
+    "frozen_wire_parity": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/normalized/wire-parity.json",
+        "sha256": "41b39cd0beeaee9335af83240aa60eede1f93da832ea3d03464273a72df25cb5"
+      }
+    },
+    "security": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/normalized/security.json",
+        "sha256": "68e95145475c3780b267da17b0ce15d26039df1e64db26ca9073ce659212b709"
+      }
+    },
+    "fuzz": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/normalized/fuzz.json",
+        "sha256": "6d8b283f9f3595dd157491473f0024d7e33c22feed39eaf0d46835ed4f38dc63"
+      }
+    },
+    "performance": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/normalized/performance.json",
+        "sha256": "1f50569d63cb8df37d5609c4c718b34547406e315f412ec01fec85a6af0316ec"
+      }
+    }
+  },
+  "platforms": {
+    "linux_bundle": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-default-image/native-package-bundle.json",
+        "sha256": "f69b2cf2798268b588a6f5ea21cf7a33ffdca07bb355024e7be7a25200cd21bd"
+      }
+    },
+    "windows_webview2": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-windows-platform/result.json",
+        "sha256": "689ff482676d7afb5cbe96f1aabb315245dc4b7eedd4d12596f13951f242f74f"
+      }
+    },
+    "macos_intel": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-macos-product-amd64/result.json",
+        "sha256": "4b72c225854d904535ba4ae4c80e7482274875d5ba84f1fd3ec9d5b74df46aef"
+      }
+    },
+    "macos_arm64": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-macos-product-arm64/result.json",
+        "sha256": "58c93829f8d295fb27596998d78c412423fd5f59c5137734d32f42925c137166"
+      }
+    },
+    "android_emulator": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-android-device-api34/result.json",
+        "sha256": "f1ef6ba1323b907ad3ab9724361e4c58a38b20b3af4eeb3e7a5451d0889a831a"
+      }
+    },
+    "android_arm64_device": {
+      "status": "PASS",
+      "exact_head": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+      "artifact": {
+        "path": "release/native-runtime-evidence-5.0/ga-v5.0.0/downloads/native-android-arm64-device/result.json",
+        "sha256": "5c4347fbde269e71a0488b7b83fe34d88caae107fa02168f1da63e15c7f29ec1"
+      }
+    }
+  },
+  "blockers": []
 }

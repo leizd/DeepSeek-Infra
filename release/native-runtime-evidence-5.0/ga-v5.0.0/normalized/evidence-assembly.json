@@ -1,0 +1,15 @@
+{
+  "schema": "native-cloud-gate-evidence_assembly-v1",
+  "status": "PASS",
+  "testedRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceTreeDirty": false,
+  "jobs": {
+    "evidence-assembly": "success",
+    "release-package": "success"
+  },
+  "errors": [],
+  "sourceArtifact": {
+    "path": "release-evidence-v5.0.0/docs/evidence/evidence-manifest-v5.0.0.json",
+    "sha256": "97e2bbf3c8ecde50101535b0fe1948acb582c9af0c9f90c6089a13c1f6c9bc90"
+  }
+}

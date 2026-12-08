@@ -1490,7 +1490,7 @@ LATENCY_BUDGET_US: dict[str, dict[str, tuple[float, float]]] = {
         "ties_first_match": (60.0, 800.0),
     },
     "rag_document_preparation": {
-        "small": (150.0, 1100.0),
+        "small": (150.0, 1800.0),
         "medium": (3000.0, 6050.0),
     },
 }

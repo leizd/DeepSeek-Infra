@@ -1,0 +1,204 @@
+{
+  "status": "PASS",
+  "sourceCommit": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceTree": "e2cc6242ef3628c96a585a7eccd598459f1f395a",
+  "runId": "47986879099",
+  "event": "workflow_dispatch",
+  "platform": "windows-amd64-webview2",
+  "scope": "actual app window, original native bootstrap, test-host WebView2 file workload and whole-app close/restart only",
+  "offlineStoreSeeding": false,
+  "privateKeyInspection": false,
+  "productionProviderQualified": false,
+  "allDesktopFeaturesQualified": false,
+  "fullMigrationQualified": false,
+  "readiness": "NOT_READY",
+  "binarySha256": {
+    "deepseek-desktop": "744e2c76ed84311cdd898f64986b6d0df9070d8813e8d68b7f715354c93c99be",
+    "deepseek-gateway": "7645fc3a22c22a0d1018c0a0f5f824a47aafd01d22fc06763f58391b152441e8",
+    "deepseek-launch": "8800c5cf74ecbc1aea354c2d99c071357f8b58789fe4ec3d3b476c572760ac5b",
+    "deepseek-worker": "4b5af2efb897956dbaca8a2ada4d44eda741b174cdbed055c824da5074e41b8d",
+    "deepseekd": "2685780fa579d61c1d3afdf9baab36d2a1a55da40d003c438fad7a19e543f867"
+  },
+  "runnerImage": {
+    "ImageOS": "win25-vs2026",
+    "ImageVersion": "20261129.326.1",
+    "RUNNER_ARCH": "X64"
+  },
+  "canonicalSource": {
+    "sourceFilesVerified": 4504,
+    "nativeInputsVerified": 1376,
+    "sourceIndexSha256": "d4675c113dbf1d5ff18e9fb22acacd154ef65bd4e130cde4611c20ffa2347a34"
+  },
+  "initialProcesses": [
+    {
+      "pid": 8236,
+      "parent": 7144,
+      "executable": "deepseek-launch"
+    },
+    {
+      "pid": 4336,
+      "parent": 8236,
+      "executable": "conhost"
+    },
+    {
+      "pid": 5572,
+      "parent": 8236,
+      "executable": "deepseek-worker"
+    },
+    {
+      "pid": 7528,
+      "parent": 8236,
+      "executable": "deepseekd"
+    },
+    {
+      "pid": 7244,
+      "parent": 8236,
+      "executable": "deepseek-gateway"
+    },
+    {
+      "pid": 3036,
+      "parent": 8236,
+      "executable": "deepseek-desktop"
+    },
+    {
+      "pid": 8360,
+      "parent": 3036,
+      "executable": "msedgewebview2"
+    },
+    {
+      "pid": 7900,
+      "parent": 8360,
+      "executable": "msedgewebview2"
+    },
+    {
+      "pid": 7492,
+      "parent": 8360,
+      "executable": "msedgewebview2"
+    },
+    {
+      "pid": 9164,
+      "parent": 8360,
+      "executable": "msedgewebview2"
+    },
+    {
+      "pid": 9656,
+      "parent": 8360,
+      "executable": "msedgewebview2"
+    },
+    {
+      "pid": 2736,
+      "parent": 8360,
+      "executable": "msedgewebview2"
+    }
+  ],
+  "initialWindow": {
+    "hwnd": 328032,
+    "pid": 3036,
+    "width": 1044,
+    "height": 788
+  },
+  "initialNativeOrigin": {
+    "originSha256": "b38529f2d31fc55f259dff91c0b6c7a3e370e33ce936c9ad6c192e52109f976b",
+    "publicationSha256": "f56c6d20214007c9c59f6c3b9e0e6c8029ef0a274b4f57d07df28384089d3a94",
+    "publicFiles": {
+      "native-origin-intent.pb": "b38529f2d31fc55f259dff91c0b6c7a3e370e33ce936c9ad6c192e52109f976b",
+      "native-profile/profile-id": "587adfd261a21d481b2237f3299f4b25dc0c4adc72a31cbee11c736f15fe407d",
+      "native-profile/signer-public-pin": "e393b420bee9d6ad7c07fbcea8b6e89e612855f6bb015255014c3aa0e5e7db90"
+    },
+    "writerOwner": "deepseekd-9621c0a9e3576d6cebf7cc85a67806e0-1",
+    "writerFence": 1,
+    "authoritativeDomains": 12
+  },
+  "actualWindowTest": {
+    "topLevelPassed": 1,
+    "skipped": 0,
+    "cached": false,
+    "sha256": "ac69df48d7312984075eba7c6a9d2170be8bbdd07bfe425ae1d8d130fdf4faac"
+  },
+  "firstWindowCloseStoppedNativeTree": true,
+  "restartedProcesses": [
+    {
+      "pid": 10168,
+      "parent": 7144,
+      "executable": "deepseek-launch"
+    },
+    {
+      "pid": 8612,
+      "parent": 10168,
+      "executable": "conhost"
+    },
+    {
+      "pid": 9792,
+      "parent": 10168,
+      "executable": "deepseek-worker"
+    },
+    {
+      "pid": 2124,
+      "parent": 10168,
+      "executable": "deepseekd"
+    },
+    {
+      "pid": 1712,
+      "parent": 10168,
+      "executable": "deepseek-gateway"
+    },
+    {
+      "pid": 1580,
+      "parent": 10168,
+      "executable": "deepseek-desktop"
+    },
+    {
+      "pid": 3592,
+      "parent": 1580,
+      "executable": "msedgewebview2"
+    },
+    {
+      "pid": 7932,
+      "parent": 3592,
+      "executable": "msedgewebview2"
+    },
+    {
+      "pid": 5564,
+      "parent": 3592,
+      "executable": "msedgewebview2"
+    },
+    {
+      "pid": 8668,
+      "parent": 3592,
+      "executable": "msedgewebview2"
+    },
+    {
+      "pid": 8676,
+      "parent": 3592,
+      "executable": "msedgewebview2"
+    },
+    {
+      "pid": 7940,
+      "parent": 3592,
+      "executable": "msedgewebview2"
+    }
+  ],
+  "restartedWindow": {
+    "hwnd": 459238,
+    "pid": 1580,
+    "width": 1044,
+    "height": 788
+  },
+  "restartedNativeOrigin": {
+    "originSha256": "b38529f2d31fc55f259dff91c0b6c7a3e370e33ce936c9ad6c192e52109f976b",
+    "publicationSha256": "f56c6d20214007c9c59f6c3b9e0e6c8029ef0a274b4f57d07df28384089d3a94",
+    "publicFiles": {
+      "native-origin-intent.pb": "b38529f2d31fc55f259dff91c0b6c7a3e370e33ce936c9ad6c192e52109f976b",
+      "native-profile/profile-id": "587adfd261a21d481b2237f3299f4b25dc0c4adc72a31cbee11c736f15fe407d",
+      "native-profile/signer-public-pin": "e393b420bee9d6ad7c07fbcea8b6e89e612855f6bb015255014c3aa0e5e7db90"
+    },
+    "writerOwner": "deepseekd-9621c0a9e3576d6cebf7cc85a67806e0-2",
+    "writerFence": 2,
+    "authoritativeDomains": 12
+  },
+  "originalNativeOriginRetained": true,
+  "originalFileRetainedAfterAppRestart": true,
+  "writerFenceAdvanced": true,
+  "secondWindowCloseStoppedNativeTree": true,
+  "controlledWindowsPlatformQualified": true
+}
