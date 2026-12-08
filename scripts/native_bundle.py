@@ -1,23 +1,19 @@
-"""Bundle the DeepSeek Infra native Go + Rust runtime or opt-in legacy PyInstaller build.
+"""Stage zero-Python native Go + Rust bundles for DeepSeek Infra.
 
 Usage:
 
-    python scripts/build_exe.py --binaries-dir bin
+    python scripts/native_bundle.py --binaries-dir bin
 
-Default packaging stages a zero-Python native bundle (`deepseek-launch`,
-`deepseek-desktop`, `deepseekd`, `deepseek-worker`, `deepseek-gateway`,
-`deepseek-federation-node`, plus `static/`, `skills/`, `evals/golden/skills/`,
-and `VERSION`) under ``dist/DeepSeekInfra/`` and fails closed if any Python or
-Node runtime file is found inside the staged bundle.
-
-Legacy PyInstaller bundling is disabled by default and requires BOTH
-``--legacy-pyinstaller`` and ``DEEPSEEK_LEGACY_PYTHON=1``.
+Stages a self-contained native bundle (`deepseek-launch`, `deepseek-desktop`,
+`deepseekd`, `deepseek-worker`, `deepseek-gateway`, `deepseek-federation-node`,
+plus `static/`, `skills/`, `evals/golden/skills/`, and `VERSION`) under
+``dist/DeepSeekInfra/`` and fails closed if any Python or Node runtime file is
+present inside the staged bundle.
 """
 
 from __future__ import annotations
 
 import argparse
-import importlib.metadata
 import os
 import shutil
 import subprocess
@@ -25,13 +21,10 @@ import sys
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-ENTRY = PROJECT_ROOT / "launch.py"
 APP_NAME = "DeepSeekInfra"
 LEGACY_NAME = "DeepSeekMobile"
 STATIC_DIR = PROJECT_ROOT / "static"
-ICON_PATH = PROJECT_ROOT / "static" / "icons" / "favicon.ico"
 FRONTEND_BUILD_SCRIPT = PROJECT_ROOT / "scripts" / "build_frontend.py"
-BACKUP_CRYPTO_BUILD_SCRIPT = PROJECT_ROOT / "scripts" / "build_backup_crypto.py"
 NATIVE_REQUIRED_BINARIES = (
     "deepseek-launch",
     "deepseek-desktop",
@@ -46,25 +39,6 @@ NATIVE_OPTIONAL_HELPERS = (
 )
 FORBIDDEN_PYTHON_SUFFIXES = frozenset({".py", ".pyc", ".pyo", ".pyw", ".pyd", ".whl"})
 FORBIDDEN_RUNTIME_PREFIXES = ("python", "libpython", "pypy", "node", "npm")
-
-
-def validate_multipart_build_environment() -> None:
-    """Reject the known ``multipart`` / ``python-multipart`` namespace collision."""
-    try:
-        importlib.metadata.distribution("python-multipart")
-    except importlib.metadata.PackageNotFoundError:
-        pass
-    else:
-        raise RuntimeError(
-            "python-multipart conflicts with the required multipart package. "
-            "Uninstall python-multipart and reinstall requirements.txt before building."
-        )
-
-    import multipart
-
-    module_path = Path(str(getattr(multipart, "__file__", ""))).resolve()
-    if module_path.name.lower() != "multipart.py":
-        raise RuntimeError(f"expected the multipart>=1.3 module, found incompatible import at {module_path}")
 
 
 def executable_name(stem: str, *, windows: bool | None = None) -> str:
@@ -201,12 +175,6 @@ def build_native_bundle(
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--onefile",
-        action=argparse.BooleanOptionalAction,
-        default=True,
-        help="Legacy PyInstaller flag (kept for CLI compatibility).",
-    )
-    parser.add_argument(
         "--clean",
         action="store_true",
         help="Remove previous output directory before staging.",
@@ -214,7 +182,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--name",
         default=APP_NAME,
-        help="Name of the staged bundle / executable (default: %(default)s).",
+        help="Name of the staged bundle (default: %(default)s).",
     )
     parser.add_argument(
         "--output-dir",
@@ -233,107 +201,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Use prebuilt static/ui/index.html without running build_frontend.py.",
     )
-    parser.add_argument(
-        "--legacy-pyinstaller",
-        action="store_true",
-        help="Opt into deprecated Python/PyInstaller packaging (requires DEEPSEEK_LEGACY_PYTHON=1).",
-    )
     return parser.parse_args(argv)
-
-
-def _run_legacy_pyinstaller(args: argparse.Namespace) -> int:
-    if os.environ.get("DEEPSEEK_LEGACY_PYTHON") != "1":
-        print(
-            "Refusing legacy PyInstaller bundle: set DEEPSEEK_LEGACY_PYTHON=1 alongside --legacy-pyinstaller.",
-            file=sys.stderr,
-        )
-        return 2
-    try:
-        import PyInstaller  # noqa: F401
-    except ImportError:
-        print(
-            "PyInstaller is not installed. Run\n"
-            "    python -m pip install -r requirements-build.txt\n"
-            "then re-run this script.",
-            file=sys.stderr,
-        )
-        return 1
-
-    try:
-        validate_multipart_build_environment()
-    except RuntimeError as exc:
-        print(f"Cannot build executable: {exc}", file=sys.stderr)
-        return 1
-
-    if args.clean:
-        for sub in ("build", "dist"):
-            path = PROJECT_ROOT / sub
-            if path.exists():
-                shutil.rmtree(path)
-        spec = PROJECT_ROOT / f"{args.name}.spec"
-        if spec.exists():
-            spec.unlink()
-
-    if not args.skip_frontend_build:
-        frontend_result = subprocess.call([sys.executable, str(FRONTEND_BUILD_SCRIPT)], cwd=str(PROJECT_ROOT))
-        if frontend_result != 0:
-            return frontend_result
-    if not (STATIC_DIR / "ui" / "index.html").is_file():
-        print("Cannot build executable: static/ui/index.html is missing", file=sys.stderr)
-        return 1
-    crypto_result = subprocess.call([sys.executable, str(BACKUP_CRYPTO_BUILD_SCRIPT)], cwd=str(PROJECT_ROOT))
-    if crypto_result != 0:
-        return crypto_result
-    crypto_helper = PROJECT_ROOT / "bin" / ("backup-crypto.exe" if os.name == "nt" else "backup-crypto")
-    chunk_helper = PROJECT_ROOT / "bin" / ("deepseek-backup.exe" if os.name == "nt" else "deepseek-backup")
-
-    cmd = [
-        sys.executable,
-        "-m",
-        "PyInstaller",
-        "--noconfirm",
-        "--windowed",
-        "--name",
-        args.name,
-        f"--add-data={STATIC_DIR}{os.pathsep}static",
-        f"--add-binary={crypto_helper}{os.pathsep}bin",
-        f"--add-binary={chunk_helper}{os.pathsep}bin",
-        "--collect-data=customtkinter",
-        "--collect-all=webview",
-        "--collect-all=pythonnet",
-        "--collect-all=clr_loader",
-        "--hidden-import=multipart",
-    ]
-    if args.onefile:
-        cmd.append("--onefile")
-    if args.clean:
-        cmd.append("--clean")
-    if ICON_PATH.exists():
-        cmd.extend(["--icon", str(ICON_PATH)])
-    cmd.append(str(ENTRY))
-
-    print("Running:", " ".join(cmd))
-    result = subprocess.call(cmd, cwd=str(PROJECT_ROOT))
-
-    # Create legacy-name alias for backward compatibility if default name used
-    if result == 0 and (not args.name or args.name == APP_NAME):
-        for ext in ("", ".exe"):
-            new_path = (PROJECT_ROOT / "dist" / (APP_NAME + ext))
-            legacy_path = (PROJECT_ROOT / "dist" / (LEGACY_NAME + ext))
-            if new_path.exists() and not legacy_path.exists():
-                if new_path.is_dir():
-                    shutil.copytree(new_path, legacy_path)
-                else:
-                    shutil.copy2(new_path, legacy_path)
-                print(f"Legacy alias created: {legacy_path}")
-
-    return result
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if args.legacy_pyinstaller:
-        return _run_legacy_pyinstaller(args)
     try:
         bundle_dir = build_native_bundle(
             root=PROJECT_ROOT,
@@ -343,10 +215,10 @@ def main(argv: list[str] | None = None) -> int:
             skip_frontend_build=args.skip_frontend_build,
             clean=args.clean,
         )
-    except (OSError, RuntimeError) as exc:
-        print(f"Native bundle failed: {exc}", file=sys.stderr)
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
         return 1
-    print(bundle_dir)
+    print(f"Native zero-Python bundle staged at: {bundle_dir}")
     return 0
 
 

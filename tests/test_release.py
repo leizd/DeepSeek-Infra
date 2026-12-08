@@ -127,7 +127,7 @@ class ReleaseScriptTests(unittest.TestCase):
             self.assertNotIn(".launcher-config.json", names)
 
     def test_native_release_zip_enforces_zero_python(self) -> None:
-        from scripts import build_exe, release
+        from scripts import native_bundle, release
 
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir) / "repo"
@@ -144,8 +144,8 @@ class ReleaseScriptTests(unittest.TestCase):
             (root / "app.py").write_text("print('legacy')\n", encoding="utf-8")
             bins = root / "native-bins"
             bins.mkdir()
-            for stem in build_exe.NATIVE_REQUIRED_BINARIES:
-                (bins / build_exe.executable_name(stem, windows=False)).write_bytes(b"bin")
+            for stem in native_bundle.NATIVE_REQUIRED_BINARIES:
+                (bins / native_bundle.executable_name(stem, windows=False)).write_bytes(b"bin")
 
             out_dir = Path(temp_dir) / "out"
             expected_ver = (root / "VERSION").read_text(encoding="utf-8").strip()

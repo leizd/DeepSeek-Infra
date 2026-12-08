@@ -510,14 +510,6 @@ def test_saved_items_edge_cases(tmp_settings: Path) -> None:
     assert items[0]["savedId"] == "s1"
 
 
-def test_credentials_decryption_edge_cases() -> None:
-    from deepseek_infra.launcher import credentials
-
-    # Invalid envelope
-    assert credentials._decrypt({}) is None
-    assert credentials._decrypt({"nonce": "bad", "ciphertext": "bad", "mac": "bad"}) is None
-
-
 def test_server_additional_edge_cases(tmp_settings: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from deepseek_infra.web.server import create_app
 

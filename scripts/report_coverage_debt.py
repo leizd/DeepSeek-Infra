@@ -17,11 +17,8 @@ HIGH_RISK_MARKERS = (
     "infra/skills/security.py",
     "infra/gateway/deepseek_client.py",
     "infra/rag/files.py",
-    "launcher/credentials.py",
     "web/routes/downloads.py",
     "web/routes/files.py",
-    "android_entry.py",
-    "desktop_app.py",
 )
 
 MEDIUM_RISK_MARKERS = (
@@ -32,7 +29,6 @@ MEDIUM_RISK_MARKERS = (
     "infra/gateway/scheduler.py",
     "infra/skills/",
     "infra/agent_runtime/",
-    "launcher/",
     "web/server.py",
 )
 

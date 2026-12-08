@@ -40,111 +40,98 @@ SERVER_EXPANDED_ROUTES: dict[str, tuple[str, ...]] = {
 # `mediaUpload`, `mediaPatch`, `mediaProcess`) + `deepseek-worker`.
 NATIVE_METHOD_LIMITS: dict[str, frozenset[str]] = {}
 
-# Live production entry points. ``marker`` is a source string that proves the
-# entry still executes Python or server-side TypeScript. Native packaging
-# inputs are listed separately and must not carry these markers.
-LEGACY_ENTRIES = (
+# Retired legacy Python production entrypoints and PyInstaller bundlers.
+# Every path listed here MUST remain absent from the repository; `--check`
+# fails closed if any retired Python production entry is reintroduced.
+RETIRED_PYTHON_ENTRIES = (
     {
         "id": "root_app_shim",
         "path": "app.py",
         "kind": "server",
-        "executor": "python",
-        "marker": "deepseek_infra.app",
-    },
-    {
-        "id": "python_http_server",
-        "path": "deepseek_infra/app.py",
-        "kind": "server",
-        "executor": "python",
-        "marker": "assert_production_python_allowed",
     },
     {
         "id": "launch_desktop_server_mobile",
         "path": "launch.py",
         "kind": "desktop",
-        "executor": "python",
-        "marker": "deepseek_infra.desktop_app",
     },
     {
         "id": "desktop_webview",
         "path": "deepseek_infra/desktop_app.py",
         "kind": "desktop",
-        "executor": "python",
-        "marker": "webview",
+    },
+    {
+        "id": "launcher_package",
+        "path": "deepseek_infra/launcher",
+        "kind": "desktop",
     },
     {
         "id": "launcher_server_command",
         "path": "deepseek_infra/launcher/runtime.py",
         "kind": "desktop",
-        "executor": "python",
-        "marker": "deepseek_infra.app",
     },
     {
         "id": "launcher_gui",
         "path": "deepseek_infra/launcher/gui.py",
         "kind": "desktop",
-        "executor": "python",
-        "marker": "tkinter",
     },
     {
         "id": "launcher_mobile",
         "path": "deepseek_infra/launcher/mobile.py",
         "kind": "desktop",
-        "executor": "python",
-        "marker": "def main(",
     },
     {
         "id": "android_python_bridge",
         "path": "deepseek_infra/android_entry.py",
         "kind": "android",
-        "executor": "python",
-        "marker": "prepare_and_start",
-    },
-    {
-        "id": "desktop_pyinstaller_spec",
-        "path": "scripts/build_exe.py",
-        "kind": "desktop",
-        "executor": "python",
-        "marker": "PyInstaller",
-        "generated_artifact": "DeepSeekInfra.spec",
-    },
-    {
-        "id": "mobile_pyinstaller_spec",
-        "path": "scripts/build_exe.py",
-        "kind": "desktop",
-        "executor": "python",
-        "marker": "PyInstaller",
-        "generated_artifact": "DeepSeekMobile.spec",
     },
     {
         "id": "pyinstaller_build",
         "path": "scripts/build_exe.py",
         "kind": "desktop",
-        "executor": "python",
-        "marker": "PyInstaller",
+    },
+    {
+        "id": "desktop_pyinstaller_spec",
+        "path": "DeepSeekInfra.spec",
+        "kind": "desktop",
+    },
+    {
+        "id": "mobile_pyinstaller_spec",
+        "path": "DeepSeekMobile.spec",
+        "kind": "desktop",
     },
     {
         "id": "backup_worker",
         "path": "deepseek_infra/backup_worker.py",
         "kind": "background_worker",
-        "executor": "python",
-        "marker": "BackupWorker",
     },
     {
         "id": "federation_node",
         "path": "deepseek_infra/federation_app.py",
         "kind": "server",
-        "executor": "python",
-        "marker": "uvicorn",
-    },
-    {
-        "id": "federation_http_app",
-        "path": "deepseek_infra/web/federation_app.py",
-        "kind": "server",
-        "executor": "python",
-        "marker": "FastAPI",
     },
 )
+
+# Non-production offline oracle shims retained temporarily for compatibility tests
+# (mechanically denied from production startup via assert_production_python_allowed).
+OFFLINE_ORACLE_SHIMS = (
+    {
+        "id": "python_http_server_oracle",
+        "path": "deepseek_infra/app.py",
+        "kind": "offline_oracle",
+        "executor": "python_offline_only",
+        "marker": "assert_production_python_allowed",
+    },
+    {
+        "id": "federation_http_app_oracle",
+        "path": "deepseek_infra/web/federation_app.py",
+        "kind": "offline_oracle",
+        "executor": "python_offline_only",
+        "marker": "assert_production_python_allowed",
+    },
+)
+
+# Active legacy Python production entries (must stay empty after Wave 1).
+LEGACY_ENTRIES: tuple[dict[str, object], ...] = ()
 
 # These inputs are native, but they are not yet the only production entry.
 # Android looks for a gateway binary that the APK build does not package.
@@ -187,7 +174,7 @@ NATIVE_OR_GAP_ENTRIES = (
     },
     {
         "id": "native_desktop_bundle",
-        "path": "scripts/build_exe.py",
+        "path": "scripts/native_bundle.py",
         "kind": "desktop",
         "executor": "rust_go",
         "marker": "verify_zero_python_bundle",
@@ -306,6 +293,16 @@ def _domains() -> tuple[list[str], list[str], list[str], str]:
     return python_ids, rust_ids, go_ids, str(document["current_production_authority"])
 
 
+def _retired_entry_record(spec: Mapping[str, object]) -> dict[str, object]:
+    path = ROOT / str(spec["path"])
+    return {
+        "id": spec["id"],
+        "path": spec["path"],
+        "kind": spec["kind"],
+        "absent": not path.exists(),
+    }
+
+
 def _entry_record(spec: Mapping[str, object]) -> dict[str, object]:
     path = ROOT / str(spec["path"])
     text = path.read_text(encoding="utf-8")
@@ -330,6 +327,8 @@ class ProductionInventory(TypedDict):
     current_production_authority: str
     summary: str
     legacy_production_entries: list[dict[str, object]]
+    retired_python_entries: list[dict[str, object]]
+    offline_oracle_shims: list[dict[str, object]]
     native_or_gap_entries: list[dict[str, object]]
     background_workers_still_python_or_typescript: list[dict[str, str]]
     ownership_domains_current_owner_python: list[str]
@@ -346,14 +345,16 @@ def build_inventory() -> ProductionInventory:
         "schema": "deepseek.production_runtime_inventory.v1",
         "current_production_authority": authority,
         "summary": (
-            "Container, Android APK packaging, desktop native staging (build_exe.py), "
+            "Container, Android APK packaging, desktop native staging (native_bundle.py), "
             "native release archiving (release.py --native-only), stateless MCP, and "
             "all production background workers execute natively in Rust and Go. "
-            "Legacy Python shims remain available ONLY for offline oracle/evaluation/migration "
-            "and explicit opt-in 4.x compatibility checks; current_production_authority is "
+            "All legacy Python production entrypoints and PyInstaller bundlers are retired "
+            "and mechanically forbidden from reintroduction; current_production_authority is "
             f"{authority}."
         ),
         "legacy_production_entries": [_entry_record(item) for item in LEGACY_ENTRIES],
+        "retired_python_entries": [_retired_entry_record(item) for item in RETIRED_PYTHON_ENTRIES],
+        "offline_oracle_shims": [_entry_record(item) for item in OFFLINE_ORACLE_SHIMS],
         "native_or_gap_entries": [_entry_record(item) for item in NATIVE_OR_GAP_ENTRIES],
         "background_workers_still_python_or_typescript": list(BACKGROUND_WORKERS_STILL_PYTHON),
         "ownership_domains_current_owner_python": python_ids,
@@ -373,13 +374,28 @@ def main(argv: list[str] | None = None) -> int:
     inventory = build_inventory()
     encoded = json.dumps(inventory, indent=2, ensure_ascii=False) + "\n"
     if args == ["--check"]:
+        reintroduced = [item["path"] for item in inventory["retired_python_entries"] if not item["absent"]]
+        if reintroduced:
+            print(
+                "retired Python production entrypoints must not be reintroduced: "
+                + ", ".join(str(item) for item in reintroduced),
+                file=sys.stderr,
+            )
+            return 1
+        if inventory["legacy_production_entries"]:
+            print("legacy_production_entries must remain empty in 5.0+", file=sys.stderr)
+            return 1
+        missing_shims = [item["id"] for item in inventory["offline_oracle_shims"] if not item["marker_present"]]
+        if missing_shims:
+            print("offline oracle startup guards missing: " + ", ".join(str(item) for item in missing_shims), file=sys.stderr)
+            return 1
+        missing_native = [item["id"] for item in inventory["native_or_gap_entries"] if not item["marker_present"]]
+        if missing_native:
+            print("native entry markers missing: " + ", ".join(str(item) for item in missing_native), file=sys.stderr)
+            return 1
         current = SNAPSHOT_PATH.read_text(encoding="utf-8")
         if current != encoded:
             print("production runtime inventory snapshot is stale", file=sys.stderr)
-            return 1
-        missing = [item["id"] for item in inventory["legacy_production_entries"] if not item["marker_present"]]
-        if missing:
-            print("legacy markers missing: " + ", ".join(str(item) for item in missing), file=sys.stderr)
             return 1
         if inventory["current_production_authority"] == "python" and not inventory["ownership_domains_current_owner_python"]:
             print("inventory lost the remaining python domains", file=sys.stderr)

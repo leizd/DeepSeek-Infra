@@ -154,7 +154,6 @@ def test_app_startup_keeper_exception(monkeypatch: pytest.MonkeyPatch) -> None:
         "deepseek_infra.infra.workspace.backup_recovery_keeper.start_global_recovery_keeper",
         lambda **k: (_ for _ in ()).throw(RuntimeError("start-fail")),
     )
-    monkeypatch.setattr("deepseek_infra.backup_worker.start_embedded_worker", lambda: None)
     app_mod.ensure_startup_dependencies()
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import tempfile
 from dataclasses import replace
 from pathlib import Path
@@ -17,7 +16,6 @@ from fastapi.testclient import TestClient
 from deepseek_infra.core.config import settings
 from deepseek_infra.core.errors import AppError, ErrorCode
 from deepseek_infra.infra.workspace import backup_policies, backup_targets
-from deepseek_infra.launcher import credentials as creds_module
 from deepseek_infra.web import http_utils
 from deepseek_infra.web import server as server_module
 import deepseek_infra.web.routes.backup_governance as governance
@@ -197,25 +195,6 @@ def test_http_utils_cors_and_body_limits(tmp_settings: Path) -> None:
         with patch.object(http_utils, "local_ip", return_value=""):
             hosts = http_utils.allowed_auth_hosts()
             assert "0.0.0.0" not in hosts
-
-
-def test_launcher_credentials_restrict_permissions_posix_and_nt(tmp_settings: Path) -> None:
-    target_file = tmp_settings / "test_creds.json"
-    target_file.write_text("{}", encoding="utf-8")
-
-    # 1. Test NT branch
-    with patch.object(os, "name", "nt"):
-        creds_module._restrict_permissions(target_file)
-
-    # 2. Test POSIX branch with chmod
-    with patch.object(os, "name", "posix"):
-        with patch.object(Path, "chmod"):
-            creds_module._restrict_permissions(target_file)
-
-    # 3. Test POSIX branch with OSError
-    with patch.object(os, "name", "posix"):
-        with patch.object(Path, "chmod", side_effect=OSError("Permission denied")):
-            creds_module._restrict_permissions(target_file)
 
 
 def test_server_unhandled_and_import_error_branches(tmp_settings: Path) -> None:

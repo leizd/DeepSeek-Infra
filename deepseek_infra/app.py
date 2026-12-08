@@ -186,12 +186,6 @@ def ensure_startup_dependencies(*, authority_verdict: dict | None = None) -> Non
             logger.warning("recovery_lease_keeper_skipped_authority_not_active")
     except Exception:
         logger.exception("recovery_lease_keeper_start_failed")
-    from deepseek_infra.backup_worker import start_embedded_worker
-
-    if allow_workers:
-        start_embedded_worker()
-    else:
-        logger.warning("embedded_backup_worker_skipped_authority_not_active")
 
 
 def register_mimetypes() -> None:

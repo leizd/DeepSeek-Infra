@@ -24,7 +24,7 @@ from deepseek_infra.core.config import (
 def test_runtime_root_frozen_exe(monkeypatch: pytest.MonkeyPatch) -> None:
     from deepseek_infra.core.config import _runtime_root
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", str(Path(__file__).resolve().parents[1] / "app.py"))
+    monkeypatch.setattr(sys, "executable", str(Path(__file__).resolve().parents[1] / "pyproject.toml"))
     root = _runtime_root()
     assert (root / "pyproject.toml").exists()
 

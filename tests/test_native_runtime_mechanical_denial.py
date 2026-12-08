@@ -174,48 +174,31 @@ def test_the_mirror_writer_is_allowed_while_python_still_owns_the_store(
     assert head["generationId"] == metadata["generationId"]
 
 
-def test_legacy_python_entrypoints_refuse_startup_when_python_disabled(
-    tmp_path: Path,
+def test_legacy_python_entrypoints_retired_and_shims_refuse_startup_when_python_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import sys
+    import importlib.util
 
-    import app
-    import launch
-    from deepseek_infra import android_entry, backup_worker, desktop_app, federation_app
-    from deepseek_infra.launcher import gui as launcher_gui
-    from deepseek_infra.launcher import mobile as launcher_mobile
-    from deepseek_infra.launcher import runtime as launcher_runtime
+    from deepseek_infra import app as app_mod
     from deepseek_infra.web import federation_app as web_federation_app
+
+    retired_modules = (
+        "app",
+        "launch",
+        "deepseek_infra.android_entry",
+        "deepseek_infra.backup_worker",
+        "deepseek_infra.desktop_app",
+        "deepseek_infra.federation_app",
+        "deepseek_infra.launcher",
+    )
+    for module_name in retired_modules:
+        assert importlib.util.find_spec(module_name) is None, f"retired module reintroduced: {module_name}"
 
     monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", "python_disabled")
     monkeypatch.delenv("DEEPSEEK_LEGACY_PYTHON", raising=False)
-    monkeypatch.setenv("DEEPSEEK_BACKUP_WORKER", "embedded")
-    monkeypatch.setattr(sys, "argv", ["launch.py", "--server"])
 
     with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
-        app.main()
-    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
-        launch.main()
-    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
-        desktop_app.main()
-    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
-        backup_worker.start_embedded_worker()
-    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
-        backup_worker.main()
-    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
-        federation_app.main(["--config", "missing.json", "--port", "9443"])
+        app_mod.main()
     with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
         web_federation_app.create_federation_app(node=object(), operator_token="operator-token-480")
-    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
-        android_entry.start(str(tmp_path / "android-root"))
-    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
-        launcher_runtime.LauncherRuntime(
-            on_log=lambda _line: None,
-            on_status=lambda _status: None,
-        ).start(launcher_runtime.LauncherCredentials())
-    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
-        launcher_gui.main()
-    with pytest.raises(PythonRuntimeDisabledError, match="Python production server is de-authoritized"):
-        launcher_mobile.main(["--no-open", "--no-prompt"])
 

@@ -184,27 +184,6 @@ def test_verdict_pending_outbox_while_active(control_db: Path, monkeypatch: pyte
     assert verdict["allowWorkers"] is False
 
 
-def test_backup_worker_gates(control_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from deepseek_infra import backup_worker
-
-    monkeypatch.setattr(
-        backup_control_recovery,
-        "resolve_startup_authority_verdict",
-        lambda: {"allowWorkers": False, "verdict": "control-recovery-required"},
-    )
-    assert backup_worker._startup_control_authority_allows_workers() is False
-    monkeypatch.setenv("DEEPSEEK_BACKUP_WORKER", "embedded")
-    assert backup_worker.start_embedded_worker() is None
-    assert backup_worker.main() == 2
-
-    monkeypatch.setattr(
-        backup_control_recovery,
-        "resolve_startup_authority_verdict",
-        lambda: (_ for _ in ()).throw(RuntimeError("boom")),
-    )
-    assert backup_worker._startup_control_authority_allows_workers() is False
-
-
 def test_app_ensure_startup_skips_workers(control_db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from deepseek_infra import app as app_mod
 
@@ -217,17 +196,10 @@ def test_app_ensure_startup_skips_workers(control_db: Path, monkeypatch: pytest.
     def _keeper(**k: Any) -> None:
         calls.append("keeper")
 
-    def _worker() -> None:
-        calls.append("worker")
-
     monkeypatch.setattr(
         "deepseek_infra.infra.workspace.backup_recovery_keeper.start_global_recovery_keeper",
         _keeper,
         raising=False,
     )
-    # Patch import path used inside ensure_startup_dependencies
-    import deepseek_infra.backup_worker as bw
-
-    monkeypatch.setattr(bw, "start_embedded_worker", _worker)
     app_mod.ensure_startup_dependencies(authority_verdict={"allowWorkers": False})
     assert calls == []
