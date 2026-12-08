@@ -1,0 +1,429 @@
+{
+  "schemaVersion": 1,
+  "kind": "native-android-arm64-device-v1",
+  "status": "PASS",
+  "sourceCommit": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "testedRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceTreeDirty": false,
+  "checkedAt": "2026-12-08T05:39:52.808277+00:00",
+  "deviceABI": "arm64-v8a",
+  "apiLevel": 36,
+  "physicalDeviceVerified": true,
+  "deviceExecutionVerified": true,
+  "arm64DeviceExecutionVerified": true,
+  "zeroPythonVerified": true,
+  "apkPythonEntries": [],
+  "custodyFixtureInProduct": false,
+  "runtimeApkSha256": "cc452997060de6e6d6a8763581e83396d47638be33b0799144903c74e51618be",
+  "testApkSha256": "b6ead6549ed2f32c13541291889c09b4c217aedc800f0e41f891d7067528dfa7",
+  "sourceIdentity": {
+    "commit": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+    "dirty": false,
+    "sourceSha256": "e63d352a06b4102ba3aad2a7d0fbd9f5d47c4cde6460014af82b99083fa06b9b",
+    "sourceFiles": 1783,
+    "releaseQualified": false
+  },
+  "packagedABIs": [
+    "arm64-v8a",
+    "x86_64"
+  ],
+  "instrumentationCustodyProbeSha256": {
+    "x86_64": "5cde5b9be854f4ad5bb5f628520787f37054295b1450d40be82f824c0970fc71",
+    "arm64-v8a": "64823d13756142ec02b85455b5ed3e392017ae6923aa39e020fb8bbecd25314c"
+  },
+  "hardware": "qcom",
+  "kernelMachine": "aarch64",
+  "kernelRelease": "6.12.58-android16-6-gdd6fd5c98918-abogki543627742-4k",
+  "executedTests": [
+    "com.deepseek.mobile.NativeControlLockIntegrationTest#packagedControlExcludesLegacyLockFamiliesAndReleasesOnlyAfterShutdown",
+    "com.deepseek.mobile.NativeControlLockIntegrationTest#storeLeaseExcludesDuplicateJvmChannelsUntilActualChildExit",
+    "com.deepseek.mobile.NativeFileOcrIntegrationTest#actualImageAndRasterPdfUploadReadRenderAndPersist",
+    "com.deepseek.mobile.NativeFileOcrIntegrationTest#disabledAndBlankOcrRetainPublicDenials",
+    "com.deepseek.mobile.NativeMcpCustodyIntegrationTest#actualCancellationReapsDetachedAppUidDescendant",
+    "com.deepseek.mobile.NativeMcpCustodyIntegrationTest#actualDriverDeathClosesCustodyLifetime",
+    "com.deepseek.mobile.NativeMcpCustodyIntegrationTest#detachedTimeoutReapsAllAppUidChildren",
+    "com.deepseek.mobile.NativeMcpCustodyIntegrationTest#normalRootExitReapsDetachedAppUidDescendant",
+    "com.deepseek.mobile.NativeMcpCustodyIntegrationTest#ordinaryTimeoutReapsAllAppUidChildren",
+    "com.deepseek.mobile.NativeRuntimeIntegrationTest#cancelledStartupClosesChildrenAndSameInstanceCanRestart",
+    "com.deepseek.mobile.NativeRuntimeIntegrationTest#packagedRuntimeCreatesRunsDownloadsAndRecoversPersistedState",
+    "com.deepseek.mobile.NativeRuntimeIntegrationTest#retainedPlatformOcrReadsActualImageAndPdfWithoutPython",
+    "com.deepseek.mobile.PlatformOcrProtocolIntegrationTest#cancelledUploadAndRestartCleanOwnedTemporaryFilesAndRotateCredential",
+    "com.deepseek.mobile.PlatformOcrProtocolIntegrationTest#privateCredentialLengthAndDigestAreRequiredBeforeDecoding"
+  ],
+  "executedTestCount": 14,
+  "actualAppUidCustodyCases": [
+    {
+      "kind": "timeout-regular",
+      "api": 36,
+      "appUid": 10329,
+      "probePath": "/data/app/~~Dypx5Ao_MAJ7ngnOc6J-HQ==/com.deepseek.mobile.nativeverify.test-TajBKGKDDphyxJHdhBQanQ==/lib/arm64/libdeepseek_mcp_custody_probe.so",
+      "binarySha256": "64823d13756142ec02b85455b5ed3e392017ae6923aa39e020fb8bbecd25314c",
+      "fixtureOnly": true,
+      "fullSandboxQualified": false,
+      "shortOutcome": {
+        "stdout": "native Android short control completed\n",
+        "stderr": "",
+        "exitCode": 0,
+        "error": null,
+        "cancelRequested": false
+      },
+      "shortControlPassed": true,
+      "rootOutputReadyBeforeTrigger": true,
+      "driver": {
+        "pid": 13928,
+        "uid": 10329,
+        "startTicks": "38471321",
+        "processGroup": "1840",
+        "session": "0"
+      },
+      "root": {
+        "pid": 13933,
+        "uid": 10329,
+        "startTicks": "38471324",
+        "processGroup": "13933",
+        "session": "0"
+      },
+      "descendant": {
+        "pid": 13936,
+        "uid": 10329,
+        "startTicks": "38471326",
+        "processGroup": "13933",
+        "session": "0"
+      },
+      "sampleElapsedMs": 3000,
+      "rootReaped": true,
+      "descendantReaped": true,
+      "driverExited": true,
+      "driverExitCode": 0,
+      "outcome": {
+        "stdout": "native Android root started; child=13936\n",
+        "stderr": "",
+        "exitCode": null,
+        "error": "test run exceeded 2 seconds",
+        "cancelRequested": false
+      },
+      "lateEffectElapsedMs": 6501,
+      "lateEffectPresent": false,
+      "status": "PASS"
+    },
+    {
+      "kind": "timeout-detached",
+      "api": 36,
+      "appUid": 10329,
+      "probePath": "/data/app/~~Dypx5Ao_MAJ7ngnOc6J-HQ==/com.deepseek.mobile.nativeverify.test-TajBKGKDDphyxJHdhBQanQ==/lib/arm64/libdeepseek_mcp_custody_probe.so",
+      "binarySha256": "64823d13756142ec02b85455b5ed3e392017ae6923aa39e020fb8bbecd25314c",
+      "fixtureOnly": true,
+      "fullSandboxQualified": false,
+      "shortOutcome": {
+        "stdout": "native Android short control completed\n",
+        "stderr": "",
+        "exitCode": 0,
+        "error": null,
+        "cancelRequested": false
+      },
+      "shortControlPassed": true,
+      "rootOutputReadyBeforeTrigger": true,
+      "driver": {
+        "pid": 13869,
+        "uid": 10329,
+        "startTicks": "38470653",
+        "processGroup": "1840",
+        "session": "0"
+      },
+      "root": {
+        "pid": 13875,
+        "uid": 10329,
+        "startTicks": "38470656",
+        "processGroup": "13875",
+        "session": "0"
+      },
+      "descendant": {
+        "pid": 13879,
+        "uid": 10329,
+        "startTicks": "38470657",
+        "processGroup": "13879",
+        "session": "13879"
+      },
+      "sampleElapsedMs": 3001,
+      "rootReaped": true,
+      "descendantReaped": true,
+      "driverExited": true,
+      "driverExitCode": 0,
+      "outcome": {
+        "stdout": "native Android root started; child=13879\n",
+        "stderr": "",
+        "exitCode": null,
+        "error": "test run exceeded 2 seconds",
+        "cancelRequested": false
+      },
+      "lateEffectElapsedMs": 6509,
+      "lateEffectPresent": false,
+      "status": "PASS"
+    },
+    {
+      "kind": "parent-exit",
+      "api": 36,
+      "appUid": 10329,
+      "probePath": "/data/app/~~Dypx5Ao_MAJ7ngnOc6J-HQ==/com.deepseek.mobile.nativeverify.test-TajBKGKDDphyxJHdhBQanQ==/lib/arm64/libdeepseek_mcp_custody_probe.so",
+      "binarySha256": "64823d13756142ec02b85455b5ed3e392017ae6923aa39e020fb8bbecd25314c",
+      "fixtureOnly": true,
+      "fullSandboxQualified": false,
+      "shortOutcome": {
+        "stdout": "native Android short control completed\n",
+        "stderr": "",
+        "exitCode": 0,
+        "error": null,
+        "cancelRequested": false
+      },
+      "shortControlPassed": true,
+      "rootOutputReadyBeforeTrigger": true,
+      "driver": {
+        "pid": 13799,
+        "uid": 10329,
+        "startTicks": "38469988",
+        "processGroup": "1840",
+        "session": "0"
+      },
+      "root": {
+        "pid": 13804,
+        "uid": 10329,
+        "startTicks": "38469991",
+        "processGroup": "13804",
+        "session": "0"
+      },
+      "descendant": {
+        "pid": 13807,
+        "uid": 10329,
+        "startTicks": "38469992",
+        "processGroup": "13807",
+        "session": "13807"
+      },
+      "sampleElapsedMs": 3001,
+      "rootReaped": true,
+      "descendantReaped": true,
+      "driverExited": true,
+      "driverExitCode": 0,
+      "outcome": {
+        "stdout": "native Android root started; child=13807\nnative Android root completed\n",
+        "stderr": "",
+        "exitCode": 0,
+        "error": null,
+        "cancelRequested": false
+      },
+      "lateEffectElapsedMs": 6508,
+      "lateEffectPresent": false,
+      "status": "PASS"
+    },
+    {
+      "kind": "driver-death",
+      "api": 36,
+      "appUid": 10329,
+      "probePath": "/data/app/~~Dypx5Ao_MAJ7ngnOc6J-HQ==/com.deepseek.mobile.nativeverify.test-TajBKGKDDphyxJHdhBQanQ==/lib/arm64/libdeepseek_mcp_custody_probe.so",
+      "binarySha256": "64823d13756142ec02b85455b5ed3e392017ae6923aa39e020fb8bbecd25314c",
+      "fixtureOnly": true,
+      "fullSandboxQualified": false,
+      "shortOutcome": {
+        "stdout": "native Android short control completed\n",
+        "stderr": "",
+        "exitCode": 0,
+        "error": null,
+        "cancelRequested": false
+      },
+      "shortControlPassed": true,
+      "rootOutputReadyBeforeTrigger": true,
+      "driver": {
+        "pid": 14075,
+        "uid": 10329,
+        "startTicks": "38472653",
+        "processGroup": "1840",
+        "session": "0"
+      },
+      "root": {
+        "pid": 14080,
+        "uid": 10329,
+        "startTicks": "38472656",
+        "processGroup": "14080",
+        "session": "0"
+      },
+      "descendant": {
+        "pid": 14083,
+        "uid": 10329,
+        "startTicks": "38472658",
+        "processGroup": "14083",
+        "session": "14083"
+      },
+      "sampleElapsedMs": 3001,
+      "rootReaped": true,
+      "descendantReaped": true,
+      "driverExited": true,
+      "driverExitCode": 143,
+      "outcome": null,
+      "lateEffectElapsedMs": 6511,
+      "lateEffectPresent": false,
+      "status": "PASS"
+    },
+    {
+      "kind": "cancel",
+      "api": 36,
+      "appUid": 10329,
+      "probePath": "/data/app/~~Dypx5Ao_MAJ7ngnOc6J-HQ==/com.deepseek.mobile.nativeverify.test-TajBKGKDDphyxJHdhBQanQ==/lib/arm64/libdeepseek_mcp_custody_probe.so",
+      "binarySha256": "64823d13756142ec02b85455b5ed3e392017ae6923aa39e020fb8bbecd25314c",
+      "fixtureOnly": true,
+      "fullSandboxQualified": false,
+      "shortOutcome": {
+        "stdout": "native Android short control completed\n",
+        "stderr": "",
+        "exitCode": 0,
+        "error": null,
+        "cancelRequested": false
+      },
+      "shortControlPassed": true,
+      "rootOutputReadyBeforeTrigger": true,
+      "driver": {
+        "pid": 13998,
+        "uid": 10329,
+        "startTicks": "38471986",
+        "processGroup": "1840",
+        "session": "0"
+      },
+      "root": {
+        "pid": 14006,
+        "uid": 10329,
+        "startTicks": "38471989",
+        "processGroup": "14006",
+        "session": "0"
+      },
+      "descendant": {
+        "pid": 14010,
+        "uid": 10329,
+        "startTicks": "38471990",
+        "processGroup": "14010",
+        "session": "14010"
+      },
+      "sampleElapsedMs": 3001,
+      "rootReaped": true,
+      "descendantReaped": true,
+      "driverExited": true,
+      "driverExitCode": 0,
+      "outcome": {
+        "stdout": "native Android root started; child=14010\n",
+        "stderr": "",
+        "exitCode": null,
+        "error": null,
+        "cancelRequested": true
+      },
+      "lateEffectElapsedMs": 6512,
+      "lateEffectPresent": false,
+      "status": "PASS"
+    }
+  ],
+  "nativeRuntimeLogs": [
+    {
+      "service": "native-launcher",
+      "status": "COLLECTED",
+      "path": "runtime-native-launcher.log"
+    },
+    {
+      "service": "gateway",
+      "status": "UNAVAILABLE",
+      "path": "runtime-gateway.log"
+    },
+    {
+      "service": "control",
+      "status": "UNAVAILABLE",
+      "path": "runtime-control.log"
+    },
+    {
+      "service": "worker",
+      "status": "UNAVAILABLE",
+      "path": "runtime-worker.log"
+    }
+  ],
+  "logs": [
+    {
+      "path": "adb-devices.log",
+      "bytes": 52,
+      "sha256": "7cb0ebe12df55123c11c53b1ffcfaa3018517f740835b310cf5de2ea153effce"
+    },
+    {
+      "path": "api-level.log",
+      "bytes": 4,
+      "sha256": "0a6b5e02cbe592ef9285db1440db99874166326dff103608c6dfd5068ec714f5"
+    },
+    {
+      "path": "clear-app.log",
+      "bytes": 9,
+      "sha256": "df5f678c3e897e8db27b8c5de5ae1938a25aa084aeee89a1a44958f104316b3d"
+    },
+    {
+      "path": "device-abi.log",
+      "bytes": 11,
+      "sha256": "93a5f09ca2fe8b37c612145e5749beaf159a7218b686023da3c3c22d9d363327"
+    },
+    {
+      "path": "device-characteristics.log",
+      "bytes": 9,
+      "sha256": "9c8cec6ae989fb1215658488af5e785cdf3d33b4cdc713161444675a1ae545d6"
+    },
+    {
+      "path": "device-hardware.log",
+      "bytes": 6,
+      "sha256": "b26436864c51858bf73328a05a4d11dfa651c89e0e4228aec52de85f2b219dd0"
+    },
+    {
+      "path": "device-kernelMachine.log",
+      "bytes": 9,
+      "sha256": "44a332b0df70071161111e8a0f0cef68787de79bb7813b83b5ace00be4707961"
+    },
+    {
+      "path": "device-kernelRelease.log",
+      "bytes": 54,
+      "sha256": "363642d041c75d479b7a84c9f4d52e05b42350296a98efd8c6c318c13bad7706"
+    },
+    {
+      "path": "device-qemu.log",
+      "bytes": 2,
+      "sha256": "7eb70257593da06f682a3ddda54a9d260d4fc514f645237f5ca74b08f8da61a6"
+    },
+    {
+      "path": "install-runtime.log",
+      "bytes": 38,
+      "sha256": "c4aa470acafcf8576c15b0f0b5ae7e852d1ec5413372d0e6a9272e788e1306d3"
+    },
+    {
+      "path": "install-tests.log",
+      "bytes": 38,
+      "sha256": "c4aa470acafcf8576c15b0f0b5ae7e852d1ec5413372d0e6a9272e788e1306d3"
+    },
+    {
+      "path": "instrumentation.log",
+      "bytes": 10139,
+      "sha256": "edfcb4a257799c156022de88b213d638c369e60bb5a9896106a5455e6c8db2d4"
+    },
+    {
+      "path": "logcat.log",
+      "bytes": 7268,
+      "sha256": "c7a619b8efa2a66baeeae7f79eca3cd4fb161aa3b1b8679edd484f535a3a85df"
+    },
+    {
+      "path": "runtime-control.log",
+      "bytes": 62,
+      "sha256": "d03f70722ed2e109a90b97a48631286031d56759818f6abf8265d840f7ade077"
+    },
+    {
+      "path": "runtime-gateway.log",
+      "bytes": 62,
+      "sha256": "24909817a43c213b9c110f180ab7d907fdf9a77583d78a96aaaf0ddd6077ca6f"
+    },
+    {
+      "path": "runtime-native-launcher.log",
+      "bytes": 4570,
+      "sha256": "f4effe1b015a9f2eedcc8f57f43edd97c7a987a57bbb8d157b6dfe88d497483d"
+    },
+    {
+      "path": "runtime-worker.log",
+      "bytes": 61,
+      "sha256": "d175ad1299bf186ba3d15a753d80b48c7c3cbedad63edf54183e9d466f094a8f"
+    }
+  ]
+}

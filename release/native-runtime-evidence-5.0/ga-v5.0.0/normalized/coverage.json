@@ -1,0 +1,38 @@
+{
+  "schema": "native-cloud-coverage-summary-v1",
+  "status": "PASS",
+  "testedRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceTreeDirty": false,
+  "goDefaultPercent": 95.049054,
+  "goAndroidPercent": 95.042761,
+  "rustLinePercent": 81.22899180806314,
+  "pythonPercent": 95.53786998122149,
+  "sources": {
+    "goDefault": {
+      "path": "go-coverage-profile-1.27.1/coverage.out",
+      "sha256": "808049c5e636440ecd9e8ef6a28d3962325c1a2cc1e6e369b140fab02c574c20",
+      "covered": 18795,
+      "total": 19774
+    },
+    "goAndroid": {
+      "path": "go-android-coverage-profile-1.27.1/android-coverage.out",
+      "sha256": "713b45f33af137e73edf13bbe7f889077ee5b31f2615881f139e57051f03baee",
+      "covered": 19115,
+      "total": 20112
+    },
+    "rustLine": {
+      "path": "rust-coverage/artifacts/rust-coverage.json",
+      "sha256": "2120653cffc1544953835eadbc5e8dee0a12f80bff1a8ff9a764f6096733b7f0",
+      "covered": 161428,
+      "count": 198732,
+      "rustTestCount": 2165
+    },
+    "python": {
+      "path": "coverage-debt-python-3.12/coverage.json",
+      "sha256": "0e9c8df770049dea40a26ddb3a6f60681e7acc87ed095e177d192353b264d1a2",
+      "coveredLines": 64560,
+      "numStatements": 66658
+    }
+  },
+  "errors": []
+}

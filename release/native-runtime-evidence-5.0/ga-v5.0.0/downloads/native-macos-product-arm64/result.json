@@ -1,0 +1,249 @@
+{
+  "status": "PASS",
+  "sourceCommit": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceTree": "e2cc6242ef3628c96a585a7eccd598459f1f395a",
+  "runId": "47986879099",
+  "attempt": "1",
+  "architecture": "arm64",
+  "platform": "macOS-15.8.2-arm64-arm-64bit",
+  "canonicalSource": {
+    "sourceFilesVerified": 4504,
+    "nativeInputsVerified": 1376,
+    "sourceIndexSha256": "d4675c113dbf1d5ff18e9fb22acacd154ef65bd4e130cde4611c20ffa2347a34"
+  },
+  "scope": "Actual five-binary app, visible owned WindowServer frame, public file API and graceful complete restart only",
+  "binarySha256": {
+    "deepseek-desktop": "71baea257965bafd2dd6285b5ccb20f38f824809c61ae9c0b58ec8c84bc35795",
+    "deepseek-gateway": "31a01e002b87d7c2b1800ad5260082fbb636a2f908e3162fc2b76e10876aac65",
+    "deepseek-launch": "e22fcb86cf5a62427ce50853548f7f14161890caa495c03ac04e6e8d6db75f11",
+    "deepseek-worker": "9eb95a6853734c0bdd1d1f8b570edfe07882792717bbc9bde160333324c20595",
+    "deepseekd": "48df150205f83dba4c98e726579fd0606e4dfecdf191282cafab139c70daf83d"
+  },
+  "offlineStoreSeeding": false,
+  "privateKeyInspection": false,
+  "productionPythonObserved": false,
+  "actualReactDOMWorkloadQualified": false,
+  "userWindowCloseQualified": false,
+  "defaultBrowserQualified": false,
+  "fullDesktopQualified": false,
+  "zeroPythonWorkloadsQualified": false,
+  "completeDynamicDependencyClosureQualified": false,
+  "actualAllPhasesRecoveryQualified": false,
+  "allSupportedOSQualified": false,
+  "fullMigrationQualified": false,
+  "readiness": "NOT_READY",
+  "responses": {
+    "control-before.json": {
+      "path": "control-before.json",
+      "bytes": 106,
+      "sha256": "5970997beb872e8dc6a71b70a010b986890e191a2bd1deb1bde75f0930432b7f",
+      "method": "GET",
+      "uri": "/api/control/status",
+      "status": 200
+    },
+    "react-index.txt": {
+      "path": "react-index.txt",
+      "bytes": 1432,
+      "sha256": "a9339992c2c251d6526735070d33d64c6a864334fce369aec4d3a953e08d04f9",
+      "method": "GET",
+      "uri": "/",
+      "status": 200
+    },
+    "file-upload.json": {
+      "path": "file-upload.json",
+      "bytes": 918,
+      "sha256": "9bf53d7ebc48f75064e6f76893526b1b8c583e91fd6938b44e920424c915cb0e",
+      "method": "POST",
+      "uri": "/api/file-text",
+      "status": 200
+    },
+    "file-reader.json": {
+      "path": "file-reader.json",
+      "bytes": 494,
+      "sha256": "36691c16b27ec164ef19136583386dece4a463dadd302b7c3fb9fc50630f0b38",
+      "method": "POST",
+      "uri": "/api/file-reader",
+      "status": 200
+    },
+    "file-source-before.txt": {
+      "path": "file-source-before.txt",
+      "bytes": 94,
+      "sha256": "eef30626bfcb4fef6ed417bc818b83deb4339f924fc5cfcaca5135af06d0c447",
+      "method": "GET",
+      "uri": "/api/file-source?fileId=a0710ff139b054a83a48da368a8805fb",
+      "status": 200
+    },
+    "control-after.json": {
+      "path": "control-after.json",
+      "bytes": 106,
+      "sha256": "5970997beb872e8dc6a71b70a010b986890e191a2bd1deb1bde75f0930432b7f",
+      "method": "GET",
+      "uri": "/api/control/status",
+      "status": 200
+    },
+    "file-source-after.txt": {
+      "path": "file-source-after.txt",
+      "bytes": 94,
+      "sha256": "eef30626bfcb4fef6ed417bc818b83deb4339f924fc5cfcaca5135af06d0c447",
+      "method": "GET",
+      "uri": "/api/file-source?fileId=a0710ff139b054a83a48da368a8805fb",
+      "status": 200
+    }
+  },
+  "initialProcesses": [
+    {
+      "pid": 11207,
+      "parentPid": 11196,
+      "uid": 501,
+      "status": 2,
+      "startMicroseconds": 1796705384799964,
+      "executable": "deepseek-launch",
+      "executablePath": "/Users/runner/work/_temp/macos-product-bin/deepseek-launch",
+      "executableSha256": "e22fcb86cf5a62427ce50853548f7f14161890caa495c03ac04e6e8d6db75f11"
+    },
+    {
+      "pid": 11366,
+      "parentPid": 11207,
+      "uid": 501,
+      "status": 2,
+      "startMicroseconds": 1796705390506903,
+      "executable": "deepseek-worker",
+      "executablePath": "/Users/runner/work/_temp/macos-product-bin/deepseek-worker",
+      "executableSha256": "9eb95a6853734c0bdd1d1f8b570edfe07882792717bbc9bde160333324c20595"
+    },
+    {
+      "pid": 11376,
+      "parentPid": 11207,
+      "uid": 501,
+      "status": 2,
+      "startMicroseconds": 1796705395498850,
+      "executable": "deepseekd",
+      "executablePath": "/Users/runner/work/_temp/macos-product-bin/deepseekd",
+      "executableSha256": "48df150205f83dba4c98e726579fd0606e4dfecdf191282cafab139c70daf83d"
+    },
+    {
+      "pid": 11378,
+      "parentPid": 11207,
+      "uid": 501,
+      "status": 2,
+      "startMicroseconds": 1796705395697880,
+      "executable": "deepseek-gateway",
+      "executablePath": "/Users/runner/work/_temp/macos-product-bin/deepseek-gateway",
+      "executableSha256": "31a01e002b87d7c2b1800ad5260082fbb636a2f908e3162fc2b76e10876aac65"
+    },
+    {
+      "pid": 11379,
+      "parentPid": 11207,
+      "uid": 501,
+      "status": 2,
+      "startMicroseconds": 1796705395702640,
+      "executable": "deepseek-desktop",
+      "executablePath": "/Users/runner/work/_temp/disposable-native-macos-product-profile/.desktop-webview/native-app/DeepSeek Infra.app/Contents/MacOS/deepseek-desktop",
+      "executableSha256": "71baea257965bafd2dd6285b5ccb20f38f824809c61ae9c0b58ec8c84bc35795"
+    }
+  ],
+  "initialWindow": {
+    "pid": 11379,
+    "windowId": 23,
+    "width": 1024.0,
+    "height": 681.0
+  },
+  "initialNativeOrigin": {
+    "originSha256": "158e16bbe02c66f6190d17547657bde159b379b73bc04d9d0e468315a0df4c16",
+    "publicationSha256": "fe157c99bf93266b1ad516afa2f01a59464513ab1d1020672c457f576eb3342a",
+    "publicFiles": {
+      "native-origin-intent.pb": "158e16bbe02c66f6190d17547657bde159b379b73bc04d9d0e468315a0df4c16",
+      "native-profile/profile-id": "1f19e10d967e89b511786af07675660caac1b2e16e79e90b0be8bbc0620f6580",
+      "native-profile/signer-public-pin": "4e271abc115ec0d0655cf3aa834cc2b5bb0ad24ec25b675b812499f1faaa3220"
+    },
+    "writerOwner": "deepseekd-e81f84c4684099d550058bffb1d01861-1",
+    "writerFence": 1,
+    "authoritativeDomains": 12
+  },
+  "retainedFileId": "a0710ff139b054a83a48da368a8805fb",
+  "originalFileSha256": "eef30626bfcb4fef6ed417bc818b83deb4339f924fc5cfcaca5135af06d0c447",
+  "originalReactResponseSha256": "a9339992c2c251d6526735070d33d64c6a864334fce369aec4d3a953e08d04f9",
+  "successfulFileUploads": 1,
+  "firstGracefulShutdownStoppedOriginalNativeTree": true,
+  "rawWorkloadResponseVerification": {
+    "responseCount": 7,
+    "retainedFileId": "a0710ff139b054a83a48da368a8805fb",
+    "originalFileSha256": "eef30626bfcb4fef6ed417bc818b83deb4339f924fc5cfcaca5135af06d0c447",
+    "originalReactSha256": "a9339992c2c251d6526735070d33d64c6a864334fce369aec4d3a953e08d04f9"
+  },
+  "restartedProcesses": [
+    {
+      "pid": 11546,
+      "parentPid": 11196,
+      "uid": 501,
+      "status": 2,
+      "startMicroseconds": 1796705401089010,
+      "executable": "deepseek-launch",
+      "executablePath": "/Users/runner/work/_temp/macos-product-bin/deepseek-launch",
+      "executableSha256": "e22fcb86cf5a62427ce50853548f7f14161890caa495c03ac04e6e8d6db75f11"
+    },
+    {
+      "pid": 11547,
+      "parentPid": 11546,
+      "uid": 501,
+      "status": 2,
+      "startMicroseconds": 1796705401157203,
+      "executable": "deepseek-worker",
+      "executablePath": "/Users/runner/work/_temp/macos-product-bin/deepseek-worker",
+      "executableSha256": "9eb95a6853734c0bdd1d1f8b570edfe07882792717bbc9bde160333324c20595"
+    },
+    {
+      "pid": 11566,
+      "parentPid": 11546,
+      "uid": 501,
+      "status": 2,
+      "startMicroseconds": 1796705406836336,
+      "executable": "deepseekd",
+      "executablePath": "/Users/runner/work/_temp/macos-product-bin/deepseekd",
+      "executableSha256": "48df150205f83dba4c98e726579fd0606e4dfecdf191282cafab139c70daf83d"
+    },
+    {
+      "pid": 11937,
+      "parentPid": 11546,
+      "uid": 501,
+      "status": 2,
+      "startMicroseconds": 1796705430143301,
+      "executable": "deepseek-gateway",
+      "executablePath": "/Users/runner/work/_temp/macos-product-bin/deepseek-gateway",
+      "executableSha256": "31a01e002b87d7c2b1800ad5260082fbb636a2f908e3162fc2b76e10876aac65"
+    },
+    {
+      "pid": 11938,
+      "parentPid": 11546,
+      "uid": 501,
+      "status": 2,
+      "startMicroseconds": 1796705430145887,
+      "executable": "deepseek-desktop",
+      "executablePath": "/Users/runner/work/_temp/disposable-native-macos-product-profile/.desktop-webview/native-app/DeepSeek Infra.app/Contents/MacOS/deepseek-desktop",
+      "executableSha256": "71baea257965bafd2dd6285b5ccb20f38f824809c61ae9c0b58ec8c84bc35795"
+    }
+  ],
+  "restartedWindow": {
+    "pid": 11938,
+    "windowId": 29,
+    "width": 1024.0,
+    "height": 681.0
+  },
+  "restartedNativeOrigin": {
+    "originSha256": "158e16bbe02c66f6190d17547657bde159b379b73bc04d9d0e468315a0df4c16",
+    "publicationSha256": "fe157c99bf93266b1ad516afa2f01a59464513ab1d1020672c457f576eb3342a",
+    "publicFiles": {
+      "native-origin-intent.pb": "158e16bbe02c66f6190d17547657bde159b379b73bc04d9d0e468315a0df4c16",
+      "native-profile/profile-id": "1f19e10d967e89b511786af07675660caac1b2e16e79e90b0be8bbc0620f6580",
+      "native-profile/signer-public-pin": "4e271abc115ec0d0655cf3aa834cc2b5bb0ad24ec25b675b812499f1faaa3220"
+    },
+    "writerOwner": "deepseekd-e81f84c4684099d550058bffb1d01861-2",
+    "writerFence": 2,
+    "authoritativeDomains": 12
+  },
+  "originalNativeOriginRetained": true,
+  "originalFileRetainedAfterAppRestart": true,
+  "writerFenceAdvanced": true,
+  "secondGracefulShutdownStoppedOriginalNativeTree": true,
+  "controlledNativeMacProductWorkloadQualified": true
+}

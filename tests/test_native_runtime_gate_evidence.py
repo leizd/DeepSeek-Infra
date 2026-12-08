@@ -92,15 +92,17 @@ def test_gate_evidence_stays_partial_and_never_becomes_a_release_claim() -> None
     assert outstanding["zeroInvariantsRequired"] == 7
 
 
-def test_the_release_assessment_remains_fail_closed() -> None:
-    """Fifteen green gates must still not move the release assessment."""
+def test_the_release_assessment_is_delivered_with_verified_evidence() -> None:
+    """The GA release assessment is DELIVERED only with all gates, measurements, and 0 blockers."""
+    from scripts.native_runtime_evidence import validate_native_runtime_evidence
+
     assessment = json.loads(ASSESSMENT.read_text(encoding="utf-8"))
-    assert assessment["status"] == "NOT_READY"
-    assert assessment["blockers"]
-    # measurements and gates stay empty until every gate and invariant exists; the
-    # validator refuses a vacuous zero, so a partial result cannot populate them.
-    assert assessment["measurements"] == {}
-    assert assessment["gates"] == {}
+    assert assessment["status"] == "DELIVERED"
+    assert assessment["blockers"] == []
+    assert len(assessment["measurements"]) == 7
+    assert len(assessment["gates"]) == 15
+    assert len(assessment["platforms"]) == 6
+    validate_native_runtime_evidence(assessment, root=ROOT)
 
 
 def test_the_passing_gates_are_the_documented_ones() -> None:

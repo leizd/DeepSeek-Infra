@@ -1,0 +1,54 @@
+{
+  "schema": "native-s3-provider-recovery-e2e-v1",
+  "ok": true,
+  "scope": "isolated 5-MinIO provider qualification (3-MinIO storage/Go control + 2-fleet/4-MinIO federation SIGKILL, credential rotation, and signed proofs)",
+  "binaries": {
+    "deepseek-worker": {
+      "sha256": "22297970180f7886ac3822aa5acfbc840d5e7ced97abbe58f0bd42464f8f498b",
+      "bytes": 52733944
+    },
+    "deepseek-federation-node": {
+      "sha256": "5ff6e0ea7504d755c048276a37eabb379db2475534164683df6de3512880b0ed",
+      "bytes": 36225368
+    }
+  },
+  "toolchain": {
+    "cargo": "cargo 1.85.0 (d73d2caf9 2024-12-31)",
+    "go": "go version go1.27.1 linux/amd64"
+  },
+  "steps": [
+    {
+      "name": "rust_s3_provider",
+      "exitCode": 0,
+      "durationSeconds": 0.851
+    },
+    {
+      "name": "rust_authorized_storage_provider",
+      "exitCode": 0,
+      "durationSeconds": 1.293
+    },
+    {
+      "name": "rust_federation_two_fleet_provider",
+      "exitCode": 0,
+      "durationSeconds": 27.256
+    },
+    {
+      "name": "go_promoted_control_real_providers",
+      "exitCode": 0,
+      "durationSeconds": 184.373
+    }
+  ],
+  "version": "5.0.0",
+  "testedRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceTreeDirty": false,
+  "releaseRevision": null,
+  "ciRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "status": "PASS",
+  "generatedAt": "2026-12-08T05:02:09Z",
+  "environment": {
+    "os": "Linux-7.0.0-1020-azure-x86_64-with-glibc2.43",
+    "python": "3.12.16",
+    "ci": true
+  }
+}

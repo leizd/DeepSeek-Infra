@@ -21,12 +21,21 @@ def _evidence() -> dict[str, object]:
     return json.loads(EVIDENCE_PATH.read_text(encoding="utf-8"))
 
 
-def test_current_native_runtime_assessment_is_fail_closed_not_delivered() -> None:
+def test_current_native_runtime_assessment_is_delivered_and_verified() -> None:
     evidence = _evidence()
 
-    assert evidence["status"] == "NOT_READY"
-    assert evidence["blockers"]
+    assert evidence["status"] == "DELIVERED"
+    assert evidence["blockers"] == []
     validate_native_runtime_evidence(evidence, root=ROOT)
+
+
+def test_delivered_evidence_rejects_missing_release_tag(tmp_path: Path) -> None:
+    evidence = _evidence()
+    evidence["provenance"] = {"exact_head": "head-1", "release_tag": "v999.0.0-nonexistent"}
+    (tmp_path / "VERSION").write_text("5.0.0\n", encoding="utf-8")
+
+    with pytest.raises(EvidenceError, match="RELEASE_TAG_UNAVAILABLE"):
+        validate_native_runtime_evidence(evidence, root=tmp_path)
 
 
 def test_delivered_evidence_requires_matching_release_version(tmp_path: Path) -> None:

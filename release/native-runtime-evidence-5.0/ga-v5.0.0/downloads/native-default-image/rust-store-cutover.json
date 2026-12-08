@@ -1,0 +1,497 @@
+{
+  "schema": "native-rust-store-cutover-v1",
+  "ok": true,
+  "status": "PASS",
+  "completedAt": "2026-12-08T05:23:05Z",
+  "sourceContext": {
+    "schemaVersion": 2,
+    "version": "5.0.0",
+    "testedRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+    "sourceTreeDirty": false,
+    "capturedAt": "2026-12-08T05:23:05Z",
+    "generator": "scripts/verify_native_rust_store_cutover.py",
+    "repository": "leizd/DeepSeek-Infra",
+    "workflowRunId": "47986869534",
+    "workflowAttempt": 1,
+    "eventName": "workflow_dispatch",
+    "ref": "refs/heads/codex/native-successor-outcome-20261128"
+  },
+  "mechanicalDenialsVerified": 40,
+  "phases": [
+    "legacy_python_seed_and_mechanical_denial",
+    "fenced_export_verify_snapshot_import_and_duplicate_refusal",
+    "gateway_python_authoritative_legacy_reads_and_write_refusals",
+    "gateway_python_disabled_authoritative_writes",
+    "gateway_restart_persistence_and_deletes",
+    "fenced_s0_rollback_and_post_rollback_restart"
+  ],
+  "domains": {
+    "authority_retention_store": {
+      "transfer": {
+        "entries": 1,
+        "exportDigest": "11a33a347e5498d03ae36264011d2c771d011b1a9cb8a0519d5ce8bf22c62ec8",
+        "entryDigest": "5c277d532cccdb3c7b30d130b74865abf8658be7a0fa89f907085db02459ac7f",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "minimumGenerations": 9,
+        "checkpointInterval": 7
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_catalog_store": {
+      "transfer": {
+        "entries": 9,
+        "exportDigest": "145878ef9d3402da175cc92d92a956213e22c74fcd81306a361bed33b9b96f1e",
+        "entryDigest": "4188e1d657a48c44145818083a05630f5eadcb5b8af5851e5c0fde3656804687",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "pinnedBackupId": "bk-legacy-2",
+        "unpinnedBackupId": "bk-legacy-1"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_dr_ledger_store": {
+      "transfer": {
+        "entries": 1,
+        "exportDigest": "f23dd9d03babccfb86e1d3f6aab8e13619fb7f11630ab974565364fed349bfed",
+        "entryDigest": "57ccd4ec8eec0e8d8c8de8da39fa43a4450a6a4d4366f31ff85e16695e0a599b",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "auditId": "audit_7b40a8dae5f939c5",
+        "targetId": "managed-local"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_drain_store": {
+      "transfer": {
+        "entries": 1,
+        "exportDigest": "5022affb0b32698c8967e6e884446ea6083f7e9f828ae2129c397e1fcee3123b",
+        "entryDigest": "2d0c2543da3e73088fedd62133a9b9edad29df2ec54d5157cb17bf66f60ce71d",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "drainId": "drain_b520d012ce58f48b",
+        "targetId": "tg-drain-rust",
+        "cancelledAfterRestart": true
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_replication_store": {
+      "transfer": {
+        "entries": 1,
+        "exportDigest": "2193c5712c4a796599548532566783b898a0a43d000337d5a67044224b6c2b49",
+        "entryDigest": "ec3c5ae463f2422e904761e69892ce64ba15cc29c79dae9070ca3e136e4c34e8",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "jobId": "rebalance_be42f9bdd02d00e7",
+        "policyId": "pol-rep-1",
+        "backupId": "bk-rep-1"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_retention_store": {
+      "transfer": {
+        "entries": 1,
+        "exportDigest": "ed18d577d833b3155650f56a1c2eb27bc593eb0173d153ec32e8f06f5983fce8",
+        "entryDigest": "b0e2fcf39de2453406c7a36f8efa8b33bd7eb5011d7ab9944ee65ce389833de8",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "retentionRunId": "rr_88101a3cb4d3",
+        "policyId": "pol-ret-1"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "restore_staging_store": {
+      "transfer": {
+        "entries": 3,
+        "exportDigest": "584adbc99332c4cfd8419c577a0b9fed09f0e9d835e98eedde14cc887f5985b6",
+        "entryDigest": "a19ce168e2ac5647a1ef7ca1ec0f4a41b339e2d1f678eca322cdd115296c9d75",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "drillId": "drill_7f33e039382a",
+        "seededRestoreId": "restore_legacy01"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_retirement_store": {
+      "transfer": {
+        "entries": 1,
+        "exportDigest": "d51253d68cf766aa42bfca1b63c36d004755f3e7be32062db30f17c8d7cb03b4",
+        "entryDigest": "cd890e3652624dfcf228d21f0faedf8252454fa03ff6bbd6984ec83a122c77b6",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "jobId": "retire_1197e93e33431f4f",
+        "policyId": "pol-rust-1"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_write_continuity_store": {
+      "transfer": {
+        "entries": 1,
+        "exportDigest": "4183125aa16d34f29637c9f8158f107566ef10250dcee231aabf4f05f2621fd6",
+        "entryDigest": "7eef106c6c15a063be3f4c71526b6d23dfa1e18f1122953b663b0396a58a0495",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "policyId": "pol-cont-1",
+        "policyRevision": 3,
+        "failoverEpoch": 2
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_component_cache_store": {
+      "transfer": {
+        "entries": 7,
+        "exportDigest": "0ea3450c5e2945f8dc639baee8b0b6985bf76571ea135059bfaeddfa991a75a1",
+        "entryDigest": "d82e4e1257df3929a785c6c699da1537c79238384f8bbafbf5de96539a5e3126",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "digest": "68e44ce18a4ba47b77678ca09478fba0f76a73b8456ab8f69422053bada49032",
+        "restoreId": "restore_9973d479db37"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_index_store": {
+      "transfer": {
+        "entries": 1,
+        "exportDigest": "1fc92a058654520454fb39bdc78b91faa712fe9a065dfaa4853330db4c99c39f",
+        "entryDigest": "c09828d92b2afe6d00a049bd799c16d6babf61a8a94c5dec80781ce1f9a2bee9",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "seededBackupId": "bk-index-legacy",
+        "committedBackupId": "bk_pol_10b9fd608b92"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_run_plan_store": {
+      "transfer": {
+        "entries": 2,
+        "exportDigest": "434bb1aa68e0cf4aafcdb111124eb0ffa35ef1ebcb6905bf4bdf31253de1a11a",
+        "entryDigest": "a671c8aa88da7a0bea8bc1e64e3354bdc239289d6da66ba4b564c05e295b1502",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "policyId": "pol-run-1",
+        "runId": "run_39d6cc93fbfb70cf",
+        "runPlanFiles": 2
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "backup_spool_store": {
+      "transfer": {
+        "entries": 3,
+        "exportDigest": "c98a4a9129918d8ded9253651c06a748f0ea5e498aa044957b838faf0a5bc8f0",
+        "entryDigest": "de34bf1af7296b296ebb00f0775429279784d4f2f25ed672717a2f450ed2a746",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "policyId": "pol-run-1",
+        "runId": "run_39d6cc93fbfb70cf",
+        "backupId": "bk_pol_10b9fd608b92"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "resilience_capacity_store": {
+      "transfer": {
+        "entries": 1,
+        "exportDigest": "1a24dc21e8bc62b0209c8adf708c7ec0df6b7347a664603ef3bd34cbe5c36082",
+        "entryDigest": "354048bad635e755cf8ce7391dd004747fc6a5bcf7ea34ee13472eaf21749a40",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "forecastId": "fc-legacy-1",
+        "targetId": "managed-local"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "resilience_scheduler_store": {
+      "transfer": {
+        "entries": 1,
+        "exportDigest": "599d563edf84ddfcebc862e2e5c7b62255d4f3e73d24ccd16df1481f732a7da5",
+        "entryDigest": "cb0f005c2543b02fec0b6ea1b0c92685bffc590086f87d9fcd611c6ee2665d84",
+        "duplicateImportRefused": true
+      },
+      "authoritativeWrite": {
+        "scheduleId": "sched-legacy-1",
+        "coordinationRiskDigest": "a610cf33be22e20046901e27c69ed2b10995c27a8a688b24f8ed767c5015c306"
+      },
+      "rollback": {
+        "entries": 0,
+        "entryDigest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      }
+    },
+    "memory_store": {
+      "transfer": {
+        "relDir": ".memory",
+        "entries": 2,
+        "entryDigest": "a5813b07576b56c03464157d343132a0b32d9840c6432891c19713e10860709e"
+      },
+      "seededId": "mem-legacy-1",
+      "createdId": "584e8ca1bed24aad067f",
+      "deletedOnRestart": true
+    },
+    "reminders_store": {
+      "transfer": {
+        "relDir": ".reminders",
+        "entries": 1,
+        "entryDigest": "77fb7a897d86a2f3d86acc235fde58e95486c27021df85ec0d53076ea1627106"
+      },
+      "seededId": "83706ef3b14efbbf",
+      "createdId": "ef01452bc72f2669",
+      "deletedOnRestart": true
+    },
+    "project_metadata_store": {
+      "transfer": {
+        "relDir": ".projects",
+        "entries": 2,
+        "entryDigest": "a87bc7c254fc116531cec00bfc56bf58ac7b991681669e292385f76296c13991"
+      },
+      "seededId": "proj-b7c37211f073",
+      "createdId": "proj-9ee02bd18240",
+      "renamedSeededProject": "Legacy Project Renamed By Rust"
+    },
+    "automation_store": {
+      "transfer": {
+        "relDir": ".automation",
+        "entries": 1,
+        "entryDigest": "ce4d6ba3b77f97b3d09b141f278e3d2196ceed0dabae08e475c4de00abd57c70"
+      },
+      "seededId": "auto-legacy-1",
+      "disabledThenDeleted": true
+    },
+    "skills_store": {
+      "transfer": {
+        "relDir": ".skills",
+        "entries": 2,
+        "entryDigest": "fa15621d0ad935d756d28767bd279dc38e8389fbc51d8dc63cbde7b46e1ee4be"
+      },
+      "seededId": "skill-legacy-1",
+      "createdId": "skill-rust-1",
+      "deletedOnRestart": true
+    },
+    "semantic_cache_store": {
+      "transfer": {
+        "relDir": ".semantic-cache",
+        "entries": 1,
+        "entryDigest": "adee604b20fe5547c1f95e8afcc54ef8dc8fda9c607c27c8c7c4296947667bc5"
+      },
+      "seededItems": 1,
+      "clearedAndPersisted": true
+    },
+    "local_rag_store": {
+      "transfer": {
+        "relDir": ".local-rag",
+        "entries": 1,
+        "entryDigest": "2094137435cfb07296cd50d985df9d9b979e59eb674caf95e8103f0f1a11ee42"
+      },
+      "seededItemId": "memory:mem-legacy-1",
+      "reindexedMemories": 2,
+      "groundedRustMemoryId": "memory:584e8ca1bed24aad067f"
+    },
+    "resilience_risk_store": {
+      "transfer": {
+        "relDir": ".resilience-risk",
+        "entries": 1,
+        "entryDigest": "db17c4f9a450c822770d4dc7d2f99e5b5d0a22113ca4a1f8b8c70f9ef9db74c6"
+      },
+      "assessedRiskDigest": "bbe60a21c03f10d15eb732af907f189c673fd5c950f72df210cd5e9ef3f8f8d2"
+    },
+    "resilience_slo_store": {
+      "transfer": {
+        "relDir": ".resilience-slo",
+        "entries": 1,
+        "entryDigest": "df9c32bff72a054ce5f2b4c093aa126fc358e1083ea16a84546b86e67fb6cfaa"
+      },
+      "sampleKey": "slo-legacy-1",
+      "assessedAtRestart": true
+    },
+    "resilience_journal_store": {
+      "transfer": {
+        "relDir": ".resilience-journal",
+        "entries": 1,
+        "entryDigest": "80c9f0fa7501d78bf7213dce31feca88f26c9688b5875a7633c150b2cb1dcb94"
+      },
+      "seededActionId": "act-legacy-1",
+      "materializedPlanId": "plan_44b3cb03bae020a1",
+      "planDigest": "39cebd755bcdb83e87a69a80eecb63a35f15dc9c9d37db3f215e83d525825116"
+    },
+    "resilience_wave_store": {
+      "transfer": {
+        "relDir": ".resilience-waves",
+        "entries": 1,
+        "entryDigest": "44c9b0b2d2a671851215ca61e1bdb7c07faaf6dff01b52aaeee3a415d1e7319a"
+      },
+      "scheduleId": "sched-legacy-1",
+      "coordinationRiskDigest": "a610cf33be22e20046901e27c69ed2b10995c27a8a688b24f8ed767c5015c306"
+    },
+    "generated_files_store": {
+      "transfer": {
+        "relDir": ".generated",
+        "entries": 3,
+        "entryDigest": "5050af8963449aa13aa47ad34149463b33f60e916455b4b1e5187d308314a6cc"
+      },
+      "seededId": "exp-legacy-1",
+      "createdId": "export_e420c17304f32bf9"
+    },
+    "observability_trace_store": {
+      "transfer": {
+        "relDir": ".traces",
+        "entries": 1,
+        "entryDigest": "1a308a6dd6231ece28cdf461991e2ef61b4aa3d287387279755f621d7fdb922f"
+      },
+      "seededTraceId": "trace-legacy-1",
+      "createdTraceId": "trace_ec4c8edc4856ac75"
+    },
+    "budget_ledger_store": {
+      "transfer": {
+        "relDir": ".budget",
+        "entries": 1,
+        "entryDigest": "540ac10dc5394cc08215020c4f679e0cb690873944ba3d09a45fe03d43638d4d"
+      },
+      "persistedPromptTokens": 115,
+      "persistedModelCalls": 2
+    },
+    "tool_audit_store": {
+      "transfer": {
+        "relDir": ".tool-audit",
+        "entries": 1,
+        "entryDigest": "6133808ac9fd56f138ef4b5f986f0c41cf8d31fcce1727468c16c41db1837269"
+      },
+      "seededTool": "legacy_tool"
+    },
+    "file_cache_store": {
+      "transfer": {
+        "relDir": ".file-cache",
+        "entries": 2,
+        "entryDigest": "0fd30a60fe868c809df10a09706ba1255ea4dd98dbaca41dc525cecfd34ade90"
+      },
+      "seededFileId": "0123456789abcdef0123456789abcdef",
+      "uploadedFileId": "131fd5ce45038bc3ff74f13f8c46dcd0"
+    },
+    "media_library_store": {
+      "transfer": {
+        "relDir": ".media",
+        "entries": 7,
+        "entryDigest": "ef47cbadec64e519f4403a52dc025a667b48d079811c8dbc18267cb78596971f"
+      },
+      "seededMediaId": "media-legacy-1"
+    },
+    "scheduler_dlq_store": {
+      "transfer": {
+        "relDir": ".scheduler",
+        "entries": 1,
+        "entryDigest": "f9d79d9ae2484a378783f698a3d61c0503b0bde302353cbba0af97aab8857d0b"
+      },
+      "seededDlqId": "dlq-legacy-1"
+    },
+    "request_queue_store": {
+      "transfer": {
+        "relDir": ".request-queue",
+        "entries": 1,
+        "entryDigest": "dddb409a62afa083b82981108a7ff816bc6751a84eb8bbc3296c31fb47f08bc1"
+      },
+      "seededQueueId": "rq-legacy-1",
+      "pendingCount": 1
+    },
+    "frontend_mirror_store": {
+      "transfer": {
+        "relDir": ".backup-mirror",
+        "entries": 1,
+        "entryDigest": "ab72dd62db23e21d3c6e8783095deadd0306e98b5685ea206189e376b16f9564"
+      },
+      "unmountedUnderPythonAuthoritative": true,
+      "mountedUnderPythonDisabled": true
+    },
+    "resilience_policy_store": {
+      "transfer": {
+        "relDir": ".resilience-policy",
+        "entries": 1,
+        "entryDigest": "ee9eccd3fdfa09ccb48b29f7c35a62fd5a59daa4ada8fabd1910e9c97a2079c5"
+      },
+      "mechanicalDenialVerified": true
+    },
+    "resilience_cost_store": {
+      "transfer": {
+        "relDir": ".resilience-cost",
+        "entries": 1,
+        "entryDigest": "46a51896827a5a171cb1811bebef27e4ab88c3bcb992699c2b11b3826f317685"
+      },
+      "priceCatalogVersion": 1
+    },
+    "resilience_optimizer_store": {
+      "transfer": {
+        "relDir": ".resilience-optimizer",
+        "entries": 1,
+        "entryDigest": "c32828ab49ab1318cecd9cbd23de4c4c88c36879a82c106f975b38cb456915ce"
+      },
+      "seededPlanDigest": "opt-plan-legacy-1"
+    },
+    "search_cache_store": {
+      "transfer": {
+        "relDir": ".search-cache",
+        "entries": 1,
+        "entryDigest": "11a39f18e56ebddb0ffbb54d06eb1f650ff083afaf0a37bc479c616d3b4c63fe"
+      },
+      "mechanicalDenialVerified": true
+    },
+    "browser_state_store": {
+      "transfer": {
+        "relDir": ".browser-audit",
+        "entries": 1,
+        "entryDigest": "b66d5a0ead304d2ebb99d3d69a8d815f899e14808a9fb4bf939782b9caba7063"
+      },
+      "mechanicalDenialVerified": true
+    }
+  }
+}

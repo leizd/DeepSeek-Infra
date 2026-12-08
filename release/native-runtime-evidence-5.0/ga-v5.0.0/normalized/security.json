@@ -1,0 +1,10 @@
+{
+  "schema": "native-cloud-gate-security-v1",
+  "status": "PASS",
+  "testedRevision": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "sourceTreeDirty": false,
+  "jobs": {
+    "security": "success"
+  },
+  "errors": []
+}
