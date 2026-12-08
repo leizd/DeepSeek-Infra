@@ -39,8 +39,7 @@ def png_dimensions(path: Path) -> tuple[int, int]:
 class EncodingRegressionTests(unittest.TestCase):
     def test_python_sources_do_not_start_with_utf8_bom(self) -> None:
         python_files = (
-            [ROOT / "app.py"]
-            + list((ROOT / "deepseek_infra").rglob("*.py"))
+            list((ROOT / "deepseek_infra").rglob("*.py"))
             + list((ROOT / "scripts").rglob("*.py"))
             + list((ROOT / "tests").rglob("*.py"))
         )

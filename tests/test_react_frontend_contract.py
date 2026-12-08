@@ -97,7 +97,7 @@ def test_build_packaging_and_ci_include_the_react_frontend() -> None:
     workflow = read(".github/workflows/ci.yml")
     dockerfile = read("Dockerfile")
     release = read("scripts/release.py")
-    exe = read("scripts/build_exe.py")
+    native_bundle = read("scripts/native_bundle.py")
     android = read("android/app/build.gradle")
     smoke_release = read("scripts/smoke_release.py")
     preflight = read("scripts/preflight_release.py")
@@ -118,10 +118,9 @@ def test_build_packaging_and_ci_include_the_react_frontend() -> None:
     assert "test -f /app/static/ui/index.html" in dockerfile
     assert "build_frontend(root)" in release
     assert "require_frontend_build(root)" in release
-    assert "FRONTEND_BUILD_SCRIPT" in exe
-    assert 'STATIC_DIR / "ui" / "index.html"' in exe
-    assert '"--hidden-import=multipart"' in exe
-    assert "validate_multipart_build_environment()" in exe
+    assert "FRONTEND_BUILD_SCRIPT" in native_bundle
+    assert 'static_dir / "ui" / "index.html"' in native_bundle
+    assert "verify_zero_python_bundle" in native_bundle
     assert "ignoreExitValue false" in android
     assert "ignoreExitValue true" not in android
     # Python is an offline build tool; the Android runtime remains native.

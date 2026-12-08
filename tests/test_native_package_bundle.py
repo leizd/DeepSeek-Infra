@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
-from scripts import build_exe, verify_native_package_bundle
+from scripts import native_bundle, verify_native_package_bundle
 
 
 def _seed_fake_native_repo(root: Path, *, windows: bool) -> Path:
@@ -31,8 +31,8 @@ def _seed_fake_native_repo(root: Path, *, windows: bool) -> Path:
 
     bins = root / "native-bins"
     bins.mkdir()
-    for stem in build_exe.NATIVE_REQUIRED_BINARIES:
-        exe = bins / build_exe.executable_name(stem, windows=windows)
+    for stem in native_bundle.NATIVE_REQUIRED_BINARIES:
+        exe = bins / native_bundle.executable_name(stem, windows=windows)
         exe.write_bytes(b"fake-native-binary")
         if os.name != "nt" and not windows:
             os.chmod(exe, 0o755)
@@ -179,6 +179,40 @@ class VerifyNativePackageBundleTests(unittest.TestCase):
                     Path(temp_dir) / "out",
                     windows=True,
                 )
+
+    def test_build_native_bundle_stages_zero_python_artifacts_and_rejects_leaks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            repo_root = Path(temp_dir) / "repo"
+            bins = _seed_fake_native_repo(repo_root, windows=False)
+            out_dir = Path(temp_dir) / "dist"
+            bundle_dir = native_bundle.build_native_bundle(
+                root=repo_root,
+                output_dir=out_dir,
+                binaries_dir=bins,
+                skip_frontend_build=True,
+                clean=True,
+                windows=False,
+            )
+            self.assertEqual(bundle_dir, (out_dir / native_bundle.APP_NAME).resolve())
+            self.assertTrue((out_dir / native_bundle.LEGACY_NAME).is_dir())
+            native_bundle.verify_zero_python_bundle(bundle_dir)
+            native_bundle.verify_zero_python_bundle(out_dir / native_bundle.LEGACY_NAME)
+
+            (bundle_dir / "leak.py").write_text("print('leak')\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "zero-Python native bundle check failed"):
+                native_bundle.verify_zero_python_bundle(bundle_dir)
+            (bundle_dir / "leak.py").unlink()
+
+            (bundle_dir / "bin" / "python311.dll").write_bytes(b"dll")
+            with self.assertRaisesRegex(RuntimeError, "forbidden runtime binary"):
+                native_bundle.verify_zero_python_bundle(bundle_dir)
+
+    def test_native_bundle_main_returns_nonzero_when_missing_frontend(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            missing_root = Path(temp_dir) / "empty"
+            missing_root.mkdir()
+            with mock.patch.object(native_bundle, "PROJECT_ROOT", missing_root):
+                self.assertEqual(native_bundle.main(["--skip-frontend-build"]), 1)
 
 
 if __name__ == "__main__":

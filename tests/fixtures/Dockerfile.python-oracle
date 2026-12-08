@@ -13,7 +13,6 @@ RUN useradd --create-home --uid 10001 appuser
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py ./
 COPY deepseek_infra ./deepseek_infra
 COPY static ./static
 COPY --from=frontend-builder /build/static/ui ./static/ui
@@ -31,4 +30,4 @@ USER appuser
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD ["python", "-c", "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8000')+'/healthz', timeout=4)"]
-CMD ["python", "app.py"]
+CMD ["python", "-m", "deepseek_infra.app"]

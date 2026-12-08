@@ -1,16 +1,13 @@
 from __future__ import annotations
 
 import io
-from pathlib import Path
 from typing import Any, BinaryIO
 
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
-from deepseek_infra import federation_app as federation_process
 from deepseek_infra.core.errors import AppError, ErrorCode
-from deepseek_infra.infra.workspace import federation_node
 from deepseek_infra.web import federation_app as federation_http
 from deepseek_infra.web.federation_app import create_federation_app
 
@@ -195,124 +192,6 @@ def test_component_transport_fails_closed_before_node_write() -> None:
     assert short.status_code == 409
     assert short.json()["code"] == "FEDERATION_COMPONENT_LENGTH_MISMATCH"
     assert node.component == b""
-
-
-def test_process_bind_requires_explicit_non_loopback_opt_in() -> None:
-    federation_process._validate_bind("127.0.0.1", allow_non_loopback=False)
-    with pytest.raises(federation_node.FederationNodeError) as rejected:
-        federation_process._validate_bind("0.0.0.0", allow_non_loopback=False)
-    assert rejected.value.code == "FEDERATION_NODE_NON_LOOPBACK_REQUIRES_OPT_IN"
-    federation_process._validate_bind("0.0.0.0", allow_non_loopback=True)
-
-
-def test_process_input_and_argument_validation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    with pytest.raises(federation_node.FederationNodeError) as invalid_host:
-        federation_process._validate_bind("not-an-ip", allow_non_loopback=True)
-    assert invalid_host.value.code == "FEDERATION_NODE_BIND_HOST_INVALID"
-    assert federation_process._read_recovery_identity(False) is None
-
-    monkeypatch.setattr(federation_process.sys, "stdin", _Stdin(b"recovery-identity\r\n"))
-    assert federation_process._read_recovery_identity(True) == bytearray(b"recovery-identity")
-    for content in (b"", b"x" * (federation_process.MAX_RECOVERY_IDENTITY_BYTES + 1)):
-        monkeypatch.setattr(federation_process.sys, "stdin", _Stdin(content))
-        with pytest.raises(federation_node.FederationNodeError) as missing_identity:
-            federation_process._read_recovery_identity(True)
-        assert missing_identity.value.code == "FEDERATION_RECOVERY_IDENTITY_BINDING_REQUIRED"
-
-    config_path = tmp_path / "node.json"
-    with pytest.raises(federation_node.FederationNodeError) as invalid_port:
-        federation_process.main(["--config", str(config_path), "--port", "0"])
-    assert invalid_port.value.code == "FEDERATION_NODE_PORT_INVALID"
-    with pytest.raises(federation_node.FederationNodeError) as invalid_tls:
-        federation_process.main(
-            ["--config", str(config_path), "--port", "8448", "--ssl-certfile", str(tmp_path / "cert.pem")]
-        )
-    assert invalid_tls.value.code == "FEDERATION_NODE_TLS_CONFIG_INVALID"
-
-    monkeypatch.setenv(federation_process.OPERATOR_TOKEN_ENV, "short")
-    monkeypatch.setenv(federation_process.SIGNER_PASSPHRASE_ENV, "s" * 20)
-    with pytest.raises(federation_node.FederationNodeError) as invalid_token:
-        federation_process.main(["--config", str(config_path), "--port", "8448"])
-    assert invalid_token.value.code == "FEDERATION_OPERATOR_TOKEN_INVALID"
-    monkeypatch.setenv(federation_process.OPERATOR_TOKEN_ENV, "operator-token-480")
-    monkeypatch.delenv(federation_process.SIGNER_PASSPHRASE_ENV, raising=False)
-    with pytest.raises(federation_node.FederationNodeError) as missing_signer:
-        federation_process.main(["--config", str(config_path), "--port", "8448"])
-    assert missing_signer.value.code == "FEDERATION_SIGNER_PASSPHRASE_REQUIRED"
-
-
-def test_process_main_loads_and_zeroizes_scoped_identity_material(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    config_path = tmp_path / "node.json"
-    cert_path = tmp_path / "cert.pem"
-    key_path = tmp_path / "key.pem"
-    node = object()
-    app = object()
-    captured: dict[str, Any] = {}
-
-    monkeypatch.setenv(federation_process.OPERATOR_TOKEN_ENV, "operator-token-480")
-    monkeypatch.setenv(federation_process.SIGNER_PASSPHRASE_ENV, "s" * 20)
-    monkeypatch.setattr(federation_process.sys, "stdin", _Stdin(b"recovery-identity\n"))
-
-    def _load_node(
-        path: Any,
-        *,
-        signer_passphrase: bytearray,
-        recovery_age_identity: bytearray | None,
-    ) -> object:
-        captured["path"] = path
-        captured["signerBefore"] = bytes(signer_passphrase)
-        captured["recoveryBefore"] = None if recovery_age_identity is None else bytes(recovery_age_identity)
-        captured["signerRef"] = signer_passphrase
-        captured["recoveryRef"] = recovery_age_identity
-        return node
-
-    def _create_app(*, node: object, operator_token: str) -> object:
-        captured["appNode"] = node
-        captured["operatorToken"] = operator_token
-        return app
-
-    def _run_uvicorn(candidate: object, **kwargs: Any) -> None:
-        captured["uvicornApp"] = candidate
-        captured["uvicorn"] = kwargs
-
-    monkeypatch.setattr(federation_process.federation_node, "load_federation_node", _load_node)
-    monkeypatch.setattr(federation_process, "create_federation_app", _create_app)
-    monkeypatch.setattr(federation_process.uvicorn, "run", _run_uvicorn)
-
-    assert federation_process.main(
-        [
-            "--config",
-            str(config_path),
-            "--host",
-            "0.0.0.0",
-            "--port",
-            "8448",
-            "--allow-non-loopback",
-            "--recovery-identity-stdin",
-            "--ssl-certfile",
-            str(cert_path),
-            "--ssl-keyfile",
-            str(key_path),
-        ]
-    ) == 0
-
-    assert captured["path"] == config_path
-    assert captured["signerBefore"] == b"s" * 20
-    assert captured["recoveryBefore"] == b"recovery-identity"
-    assert captured["signerRef"] == bytearray(20)
-    assert captured["recoveryRef"] == bytearray(len(b"recovery-identity"))
-    assert captured["appNode"] is node
-    assert captured["operatorToken"] == "operator-token-480"
-    assert captured["uvicornApp"] is app
-    assert captured["uvicorn"] == {
-        "host": "0.0.0.0",
-        "port": 8448,
-        "log_level": "info",
-        "access_log": False,
-        "ssl_certfile": str(cert_path),
-        "ssl_keyfile": str(key_path),
-    }
-    assert federation_process.SIGNER_PASSPHRASE_ENV not in federation_process.os.environ
 
 
 @pytest.mark.parametrize(

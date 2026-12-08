@@ -46,20 +46,30 @@ def test_production_runtime_inventory_matches_sources() -> None:
     assert {"policy_crud", "target_registry"} <= set(go_ids)
     assert {"authority_retention_store", "backup_catalog_store", "automation_store"} <= set(rust_ids)
     assert isinstance(inventory["http_routes_only_on_python"], list)
-    legacy_ids = {item["id"] for item in inventory["legacy_production_entries"]}
+    assert inventory["legacy_production_entries"] == []
+    retired_by_id = {item["id"]: item for item in inventory["retired_python_entries"]}
     assert {
-        "python_http_server",
+        "root_app_shim",
         "launch_desktop_server_mobile",
+        "desktop_webview",
+        "launcher_package",
         "android_python_bridge",
+        "pyinstaller_build",
+        "desktop_pyinstaller_spec",
+        "mobile_pyinstaller_spec",
         "backup_worker",
         "federation_node",
-    } <= legacy_ids
+    } <= set(retired_by_id)
+    assert all(item["absent"] is True for item in inventory["retired_python_entries"])
+    shim_ids = {item["id"] for item in inventory["offline_oracle_shims"]}
+    assert {"python_http_server_oracle", "federation_http_app_oracle"} <= shim_ids
+    assert all(item["marker_present"] for item in inventory["offline_oracle_shims"])
     native_ids = {item["id"] for item in inventory["native_or_gap_entries"]}
     assert "stateless_mcp_server" in native_ids
     stateless = next(item for item in inventory["native_or_gap_entries"] if item["id"] == "stateless_mcp_server")
     assert stateless["executor"] == "rust"
     assert stateless["marker_present"] is True
-    assert all(item["marker_present"] for item in inventory["legacy_production_entries"])
+    assert all(item["marker_present"] for item in inventory["native_or_gap_entries"])
     android = next(item for item in inventory["native_or_gap_entries"] if item["id"] == "android_activity")
     assert android["executor"] == "rust_go"
     assert android["packaged_native_binary"] is True

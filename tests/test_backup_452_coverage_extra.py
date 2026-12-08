@@ -329,7 +329,6 @@ def test_app_startup_keeper_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
         "deepseek_infra.infra.workspace.backup_recovery_keeper.start_global_recovery_keeper",
         lambda **k: started.append("start"),
     )
-    monkeypatch.setattr("deepseek_infra.backup_worker.start_embedded_worker", lambda: None)
     # Pass allowWorkers explicitly so this unit test is not coupled to control DB paths.
     app_mod.ensure_startup_dependencies(authority_verdict={"allowWorkers": True, "verdict": "active"})
     assert "start" in started

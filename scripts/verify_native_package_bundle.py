@@ -24,7 +24,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from deepseek_infra.infra.diagnostics.evidence_revision import capture_source_context  # noqa: E402
-from scripts import build_exe, release  # noqa: E402
+from scripts import native_bundle, release  # noqa: E402
 
 OVERRIDDEN_ENV_KEYS = (
     "DEEPSEEK_NATIVE_BIN",
@@ -164,7 +164,7 @@ def _boot_and_probe_unpacked_bundle(
     clean_cwd: Path,
     timeout_seconds: float = 60.0,
 ) -> dict[str, Any]:
-    launch_bin = unpacked_dir / "bin" / build_exe.executable_name("deepseek-launch", windows=windows)
+    launch_bin = unpacked_dir / "bin" / native_bundle.executable_name("deepseek-launch", windows=windows)
     if not launch_bin.is_file():
         raise RuntimeError(f"Unpacked bundle missing launcher binary: {launch_bin}")
 
@@ -307,15 +307,15 @@ def verify_native_package_bundle(
 
     with tempfile.TemporaryDirectory(prefix="deepseek-native-pkg-", ignore_cleanup_errors=True) as tmp_str:
         tmp_dir = Path(tmp_str).resolve()
-        bundle_dir = build_exe.build_native_bundle(
+        bundle_dir = native_bundle.build_native_bundle(
             root=resolved_root,
             output_dir=tmp_dir / "bundle-out",
-            name=build_exe.APP_NAME,
+            name=native_bundle.APP_NAME,
             binaries_dir=binaries_dir,
             skip_frontend_build=True,
             windows=is_windows,
         )
-        build_exe.verify_zero_python_bundle(bundle_dir)
+        native_bundle.verify_zero_python_bundle(bundle_dir)
 
         archive_path = release.build_native_release_zip(
             resolved_root,
@@ -328,7 +328,7 @@ def verify_native_package_bundle(
 
         unpacked_dir = tmp_dir / "unpacked"
         bin_entries = _safe_extract_native_archive(archive_path, unpacked_dir, windows=is_windows)
-        build_exe.verify_zero_python_bundle(unpacked_dir)
+        native_bundle.verify_zero_python_bundle(unpacked_dir)
 
         if skip_boot:
             boot_report: dict[str, Any] = {"booted": False, "skipped": True}
@@ -350,7 +350,7 @@ def verify_native_package_bundle(
             "testedRevision": context.get("testedRevision", ""),
             "sourceCommit": context.get("testedRevision", ""),
             "sourceTreeDirty": context.get("sourceTreeDirty", False),
-            "requiredBinaryCount": len(build_exe.NATIVE_REQUIRED_BINARIES),
+            "requiredBinaryCount": len(native_bundle.NATIVE_REQUIRED_BINARIES),
             "archiveName": archive_path.name,
             "archiveBinEntries": bin_entries,
             "expectedBuiltinSkillCount": expected_builtin_count,

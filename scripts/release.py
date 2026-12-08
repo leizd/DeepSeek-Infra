@@ -287,7 +287,7 @@ def collect_native_bundle_files(
     *,
     windows: bool | None = None,
 ) -> list[tuple[Path, str]]:
-    from scripts.build_exe import (
+    from scripts.native_bundle import (
         NATIVE_OPTIONAL_HELPERS,
         NATIVE_REQUIRED_BINARIES,
         default_native_search_dirs,

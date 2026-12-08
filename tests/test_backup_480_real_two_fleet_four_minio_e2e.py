@@ -131,11 +131,11 @@ def _resolve_federation_node_binary() -> Path:
         if not candidate.is_file():
             raise RuntimeError(f"Configured DEEPSEEK_FEDERATION_NODE_BIN does not exist: {candidate}")
         return candidate
-    from scripts import build_exe
+    from scripts import native_bundle
 
-    found = build_exe.resolve_native_binary(
+    found = native_bundle.resolve_native_binary(
         "deepseek-federation-node",
-        build_exe.default_native_search_dirs(ROOT),
+        native_bundle.default_native_search_dirs(ROOT),
     )
     if found is None:
         raise RuntimeError(

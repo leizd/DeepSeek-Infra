@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-from deepseek_infra import backup_worker as worker_module
 from deepseek_infra.core import config
 from deepseek_infra.core.errors import AppError
 from deepseek_infra.infra.workspace import (
@@ -75,21 +74,7 @@ def _policy(tmp_settings: Path, **overrides: object) -> dict[str, object]:
     return backup_policies.create_policy(payload)
 
 
-# ── backup_worker / BackupWorker ────────────────────────────────────────────
-
-
-def test_worker_module_create_and_embedded_modes(tmp_settings: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    worker = worker_module.create_worker("inst_test")
-    assert worker.instance_id == "inst_test"
-    monkeypatch.setenv("DEEPSEEK_BACKUP_TICK_SECONDS", "0.05")
-    worker = worker_module.create_worker()
-    assert worker.tick_seconds == 0.05
-    monkeypatch.setenv("DEEPSEEK_BACKUP_WORKER", "disabled")
-    assert worker_module.start_embedded_worker() is None
-    monkeypatch.setenv("DEEPSEEK_BACKUP_WORKER", "embedded")
-    started = worker_module.start_embedded_worker()
-    assert started is not None
-    started.stop()
+# ── BackupWorker ────────────────────────────────────────────────────────────
 
 
 def test_backup_worker_tick_loop_runs_and_stops(tmp_settings: Path, stub_crypto: None) -> None:
@@ -102,11 +87,6 @@ def test_backup_worker_tick_loop_runs_and_stops(tmp_settings: Path, stub_crypto:
     time.sleep(0.08)
     worker.stop()
     assert worker._thread is None
-
-
-def test_worker_module_main_keyboard_interrupt(tmp_settings: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(worker_module.time, "sleep", lambda _s: (_ for _ in ()).throw(KeyboardInterrupt()))
-    assert worker_module.main() == 0
 
 
 # ── scheduler leftovers ─────────────────────────────────────────────────────
