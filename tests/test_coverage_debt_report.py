@@ -60,7 +60,7 @@ def test_build_report_records_statement_branch_and_risk_debt() -> None:
     ("path", "expected"),
     [
         ("deepseek_infra/infra/tool_runtime/ocr.py", "HIGH"),
-        ("deepseek_infra/launcher/credentials.py", "HIGH"),
+        ("deepseek_infra/infra/gateway/deepseek_client.py", "HIGH"),
         ("deepseek_infra/infra/gateway/edge_inference.py", "MEDIUM"),
         ("deepseek_infra/infra/skills/runner.py", "MEDIUM"),
         ("deepseek_infra/core/utils.py", "LOW"),
