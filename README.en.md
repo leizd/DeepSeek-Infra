@@ -14,6 +14,12 @@ DeepSeek Infra is a local-first Agentic AI infrastructure platform that combines
 
 > **5.0.0 — Native Rust/Go Runtime Ownership Inversion (Release Candidate).** All 82 production and client runtime domains are formally owned by the Rust data plane, Go control plane (`CGO_ENABLED=0`), and React/Vite frontend, with zero Python interpreter, service, or fallback in production runtime and native release bundles. Python remains strictly for offline compatibility verification, evals, and migration tooling. Final GA readiness requires exact-head 5.0.0 CI, multi-platform package verification (including physical Android ARM64), and Evidence Assembly. See [5.0.0 release notes](docs/releases/5.0.0.md) and [ADR-0049](docs/adr/ADR-0049-native-runtime-ownership-inversion.md).
 
+## 5.0.0 at a glance
+
+- All 82 production and client domains in `release/native_runtime_ownership_v1.json` are formally owned by Rust, Go (`CGO_ENABLED=0`), and React/Vite (`current_production_authority: "rust_go"`).
+- Production runtimes and release bundles carry zero Python interpreter, service, or fallback; Python remains strictly for offline compatibility verification, evals, and migration tooling.
+- All 12 Go control domains, 40 Rust durable stores, 28 full-stack zero-Python feature categories, and real 5-MinIO provider recovery + two-fleet signed federation pass against real native binaries.
+
 ## 4.8.0 at a glance
 
 - Gate A was completed before Federation writes: schedule identity and long-running

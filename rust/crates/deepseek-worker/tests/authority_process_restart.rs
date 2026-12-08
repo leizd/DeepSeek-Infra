@@ -59,8 +59,16 @@ async fn connect(process: &mut Process, port: u16) -> WorkerClient<tonic::transp
             process.0.try_wait().unwrap().is_none(),
             "worker exited before listening"
         );
-        if let Ok(client) = WorkerClient::connect(format!("http://127.0.0.1:{port}")).await {
-            return client;
+        if let Ok(mut client) = WorkerClient::connect(format!("http://127.0.0.1:{port}")).await {
+            if client
+                .query_effect(QueryEffectRequest {
+                    operation_id: "probe-ready".into(),
+                })
+                .await
+                .is_ok()
+            {
+                return client;
+            }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

@@ -959,7 +959,7 @@ def test_backup_generation_retry_and_restore_helper_edges(
     assert backups._version_compatible("4.4.0", "4.4.1") is True
     assert backups._version_compatible("4.4", "4.4.1") is False
     assert backups._version_compatible("future", "4.4.1") is False
-    assert backups._version_compatible("5.0.0", "4.4.1") is False
+    assert backups._version_compatible("9.0.0", "4.4.1") is False
     assert backups._iso_age_seconds("2000-01-01T00:00:00", 2_000_000_000) is not None
 
     plan_only = backups.RESTORE_DIR / "restore_planonly"

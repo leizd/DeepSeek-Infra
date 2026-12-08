@@ -21,13 +21,13 @@ barrier.
 The `storage-control-plane-minio-e2e` producer owns three new exact
 `evidence-proof-v2` artifacts:
 
-- `docs/evidence/federation-trust-proof-v4.8.0.json` — 15 trust/identity/
+- `docs/evidence/federation-trust-proof-v5.0.0.json` — 15 trust/identity/
   readiness/challenge checks, scenario
   `real-two-fleet-four-minio-signed-federation-trust`;
-- `docs/evidence/federated-replica-proof-v4.8.0.json` — 37 ingress/transfer/
+- `docs/evidence/federated-replica-proof-v5.0.0.json` — 37 ingress/transfer/
   Receipt/Commit/runtime checks, scenario
   `real-two-fleet-four-minio-signed-federation-replica`;
-- `docs/evidence/federated-dr-proof-v4.8.0.json` — 10 custody/production restore/
+- `docs/evidence/federated-dr-proof-v5.0.0.json` — 10 custody/production restore/
   cleanup checks, scenario `real-two-fleet-four-minio-signed-federation-dr`.
 
 The source scenario launches separate Fleet A and B roots, Authorities, SQLite
@@ -268,54 +268,54 @@ succeeds. For development setup and quality gates, see [AGENTS.md](../AGENTS.md)
 
 - `docs/evidence/headless-mcp-bridge.json`
 - `docs/evidence/a2a-external-peer.json`
-- `docs/evidence/ga-v4.8.0.json`
-- `docs/evidence/workspace-v4.8.0.json`
-- `docs/evidence/edge-router-v4.8.0.json`
-- `docs/evidence/media-v4.8.0.json`
-- `docs/evidence/browser-v4.8.0.json`
-- `docs/evidence/automation-v4.8.0.json`
-- `docs/evidence/skills-v4.8.0.json`
-- `docs/evidence/skills-ui-v4.8.0.json`
-- `docs/evidence/skill-builder-v4.8.0.json`
-- `docs/evidence/skill-packs-v4.8.0.json`
-- `docs/evidence/skill-eval-dashboard-v4.8.0.json`
-- `docs/evidence/skill-versioning-v4.8.0.json`
-- `docs/evidence/skill-analytics-v4.8.0.json`
-- `docs/evidence/skill-security-v4.8.0.json`
-- `docs/evidence/skill-catalog-v4.8.0.json`
-- `docs/evidence/context-taint-v4.8.0.json`
-- `docs/evidence/semantic-cache-onnx-v4.8.0.json`
-- `docs/evidence/upgrade-rollback-v4.8.0.json`
-- `docs/evidence/protocol-contract-v4.8.0.json`
-- `docs/evidence/frontend-bundle-v4.8.0.json`
-- `docs/evidence/frontend-browser-v4.8.0.json`
+- `docs/evidence/ga-v5.0.0.json`
+- `docs/evidence/workspace-v5.0.0.json`
+- `docs/evidence/edge-router-v5.0.0.json`
+- `docs/evidence/media-v5.0.0.json`
+- `docs/evidence/browser-v5.0.0.json`
+- `docs/evidence/automation-v5.0.0.json`
+- `docs/evidence/skills-v5.0.0.json`
+- `docs/evidence/skills-ui-v5.0.0.json`
+- `docs/evidence/skill-builder-v5.0.0.json`
+- `docs/evidence/skill-packs-v5.0.0.json`
+- `docs/evidence/skill-eval-dashboard-v5.0.0.json`
+- `docs/evidence/skill-versioning-v5.0.0.json`
+- `docs/evidence/skill-analytics-v5.0.0.json`
+- `docs/evidence/skill-security-v5.0.0.json`
+- `docs/evidence/skill-catalog-v5.0.0.json`
+- `docs/evidence/context-taint-v5.0.0.json`
+- `docs/evidence/semantic-cache-onnx-v5.0.0.json`
+- `docs/evidence/upgrade-rollback-v5.0.0.json`
+- `docs/evidence/protocol-contract-v5.0.0.json`
+- `docs/evidence/frontend-bundle-v5.0.0.json`
+- `docs/evidence/frontend-browser-v5.0.0.json`
 - `evals/reports/latest.json`
 - `evals/reports/agent-latest.json`
 - `evals/reports/baseline-compare-latest.json`
 - `evals/reports/security-latest.json`
-- `evals/reports/skills-v4.8.0.json`
-- `evals/reports/media-v4.8.0.json`
-- `evals/reports/browser-v4.8.0.json`
-- `evals/reports/automation-v4.8.0.json`
-- `docs/evidence/rust-sidecar-image-v4.8.0.json`
-- `docs/evidence/hybrid-runtime-e2e-v4.8.0.json`
-- `docs/evidence/gateway-request-parity-v4.8.0.json`
-- `docs/evidence/mcp-protocol-parity-v4.8.0.json`
-- `docs/evidence/rag-parity-v4.8.0.json`
-- `docs/evidence/rag-document-preparation-parity-v4.8.0.json`
-- `docs/evidence/rag-vector-binary-parity-v4.8.0.json`
-- `docs/evidence/rust-coverage-v4.8.0.json`
-- `docs/evidence/rust-sidecar-performance-v4.8.0.json`
-- `docs/evidence/packed-delta-s3-v4.8.0.json`
-- `docs/evidence/object-set-s3-v4.8.0.json`
-- `docs/evidence/recovery-faults-v4.8.0.json`
-- `docs/evidence/replica-healing-s3-v4.8.0.json`
-- `docs/evidence/storage-control-plane-minio-v4.8.0.json`
-- `docs/evidence/storage-control-plane-autonomous-proof-v4.8.0.json`
-- `docs/evidence/storage-control-plane-predictive-proof-v4.8.0.json`
-- `docs/evidence/federation-trust-proof-v4.8.0.json`
-- `docs/evidence/federated-replica-proof-v4.8.0.json`
-- `docs/evidence/federated-dr-proof-v4.8.0.json`
+- `evals/reports/skills-v5.0.0.json`
+- `evals/reports/media-v5.0.0.json`
+- `evals/reports/browser-v5.0.0.json`
+- `evals/reports/automation-v5.0.0.json`
+- `docs/evidence/rust-sidecar-image-v5.0.0.json`
+- `docs/evidence/hybrid-runtime-e2e-v5.0.0.json`
+- `docs/evidence/gateway-request-parity-v5.0.0.json`
+- `docs/evidence/mcp-protocol-parity-v5.0.0.json`
+- `docs/evidence/rag-parity-v5.0.0.json`
+- `docs/evidence/rag-document-preparation-parity-v5.0.0.json`
+- `docs/evidence/rag-vector-binary-parity-v5.0.0.json`
+- `docs/evidence/rust-coverage-v5.0.0.json`
+- `docs/evidence/rust-sidecar-performance-v5.0.0.json`
+- `docs/evidence/packed-delta-s3-v5.0.0.json`
+- `docs/evidence/object-set-s3-v5.0.0.json`
+- `docs/evidence/recovery-faults-v5.0.0.json`
+- `docs/evidence/replica-healing-s3-v5.0.0.json`
+- `docs/evidence/storage-control-plane-minio-v5.0.0.json`
+- `docs/evidence/storage-control-plane-autonomous-proof-v5.0.0.json`
+- `docs/evidence/storage-control-plane-predictive-proof-v5.0.0.json`
+- `docs/evidence/federation-trust-proof-v5.0.0.json`
+- `docs/evidence/federated-replica-proof-v5.0.0.json`
+- `docs/evidence/federated-dr-proof-v5.0.0.json`
 
 ## Historical 4.4.15 evidence contract
 

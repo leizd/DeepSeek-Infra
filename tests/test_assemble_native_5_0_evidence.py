@@ -11,13 +11,17 @@ from scripts import assemble_native_5_0_evidence as assembler
 from scripts import native_runtime_evidence as validator
 
 
+ROOT = Path(__file__).resolve().parents[1]
+CURRENT_RELEASE = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+
+
 def _write_json(path: Path, payload: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
     return path
 
 
-def _build_complete_fixture_root(tmp_path: Path, *, head: str = "a" * 40, release: str = "5.0.0") -> dict[str, Path]:
+def _build_complete_fixture_root(tmp_path: Path, *, head: str = "a" * 40, release: str = CURRENT_RELEASE) -> dict[str, Path]:
     (tmp_path / "VERSION").write_text(f"{release}\n", encoding="utf-8", newline="\n")
     ev_dir = tmp_path / "artifacts" / "ev"
 
@@ -206,7 +210,7 @@ def test_assemble_delivers_only_when_every_exact_head_gate_invariant_domain_and_
             "--exact-head",
             head,
             "--release",
-            "5.0.0",
+            CURRENT_RELEASE,
             "--ownership",
             str(paths["ownership_path"]),
             "--zero-invariants",

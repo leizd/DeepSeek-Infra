@@ -11,7 +11,7 @@
     "deepseek_infra/web/routes/workspace.py": "d4aaf7c9eddd56a709858f7b8b3417242942d349ed3d437c9c15e428c436acdd",
     "deepseek_infra/web/server.py": "5e215105ccea71c55132b36a2fb11a9a52be85108b62495ef65a6b3c6286a275",
     "deepseek_infra/web/http_utils.py": "3a9b2b597b588d4a4dfd0e7fd9a3cae9e06b3121e461afedd562b00708a363af",
-    "deepseek_infra/core/config.py": "7c42e2a9379f195507ab3b68af705c9eb9b548aa98af572ffd8cf0222557cecb"
+    "deepseek_infra/core/config.py": "045d832a870e818456fdd027a5ad3de8e6329d766949b453fc02f94635181857"
   },
   "pythonVersion": "3.13.5",
   "unicodeVersion": "15.1.0",

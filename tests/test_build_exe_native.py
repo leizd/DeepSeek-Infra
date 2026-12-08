@@ -42,7 +42,7 @@ def test_build_native_bundle_stages_zero_python_artifacts(tmp_path: Path) -> Non
     assert bundle_dir == (out_dir / build_exe.APP_NAME).resolve()
     assert (out_dir / build_exe.LEGACY_NAME).is_dir()
     assert (bundle_dir / "static" / "ui" / "index.html").is_file()
-    assert (bundle_dir / "VERSION").read_text(encoding="utf-8").strip() == "5.0.0"
+    assert (bundle_dir / "VERSION").read_text(encoding="utf-8").strip() == (tmp_path / "VERSION").read_text(encoding="utf-8").strip()
     for stem in build_exe.NATIVE_REQUIRED_BINARIES:
         assert (bundle_dir / "bin" / build_exe.executable_name(stem)).is_file()
     build_exe.verify_zero_python_bundle(bundle_dir)

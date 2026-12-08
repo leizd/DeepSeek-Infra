@@ -12,6 +12,10 @@ from scripts import collect_native_cloud_evidence as collector
 from scripts import native_runtime_evidence as validator
 
 
+ROOT = Path(__file__).resolve().parents[1]
+CURRENT_RELEASE = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+
+
 def _write_json(path: Path, payload: dict[str, Any]) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8", newline="\n")
@@ -28,7 +32,7 @@ def _go_profile(covered: int, total: int) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _build_downloads(tmp_path: Path, *, head: str = "a" * 40, release: str = "5.0.0") -> tuple[Path, Path, Path]:
+def _build_downloads(tmp_path: Path, *, head: str = "a" * 40, release: str = CURRENT_RELEASE) -> tuple[Path, Path, Path]:
     (tmp_path / "VERSION").write_text(f"{release}\n", encoding="utf-8", newline="\n")
     ownership = _write_json(
         tmp_path / "release" / "native_runtime_ownership_v1.json",
@@ -272,7 +276,7 @@ def test_collect_and_assemble_reaches_delivered_from_raw_cloud_downloads(tmp_pat
             "--exact-head",
             head,
             "--release",
-            "5.0.0",
+            CURRENT_RELEASE,
             "--ownership",
             str(ownership),
             "--out",
@@ -311,7 +315,7 @@ def test_collect_fails_closed_on_skipped_ci_job_and_low_go_coverage(tmp_path: Pa
         downloads_dir=dl,
         normalized_dir=norm,
         exact_head=head,
-        release="5.0.0",
+        release=CURRENT_RELEASE,
         ownership_path=ownership,
     )
     assert doc["status"] == "NOT_READY"

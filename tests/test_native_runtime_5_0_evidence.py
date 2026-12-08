@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE_PATH = ROOT / "release" / "native_runtime_5_0_evidence_v1.json"
+VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 
 
 def test_5_0_evidence_invariants() -> None:
@@ -12,7 +13,7 @@ def test_5_0_evidence_invariants() -> None:
     evidence = json.loads(EVIDENCE_PATH.read_text(encoding="utf-8"))
 
     assert evidence["schema_version"] == 1
-    assert evidence["release"] == "5.0.0"
+    assert evidence["release"] == VERSION
     assert evidence["status"] == "NOT_READY"
     assert evidence["blockers"]
     assert evidence["measurements"] == {}

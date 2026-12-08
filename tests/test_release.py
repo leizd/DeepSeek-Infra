@@ -148,10 +148,11 @@ class ReleaseScriptTests(unittest.TestCase):
                 (bins / build_exe.executable_name(stem, windows=False)).write_bytes(b"bin")
 
             out_dir = Path(temp_dir) / "out"
+            expected_ver = (root / "VERSION").read_text(encoding="utf-8").strip()
             archive_path = release.build_native_release_zip(
                 root,
                 out_dir,
-                "5.0.0",
+                expected_ver,
                 binaries_dir=bins,
                 windows=False,
             )
