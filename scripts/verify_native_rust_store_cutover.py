@@ -2865,8 +2865,22 @@ def verify_rust_store_cutover(
         targets_dir = runtime_root / ".backup-targets"
         targets_dir.mkdir(parents=True, exist_ok=True)
         for tid in (seeded["drainTargetLegacy"], seeded["drainTargetRust"], seeded["runTargetId"]):
-            target_root_dir = runtime_root / f"target-store-{tid}"
+            target_root_dir = scratch / f"target-store-{tid}"
             target_root_dir.mkdir(parents=True, exist_ok=True)
+            nonce = f"nonce-{tid}"
+            (target_root_dir / ".deepseek-infra-backup-target.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "targetId": tid,
+                        "targetNonce": nonce,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
             (targets_dir / f"{tid}.json").write_text(
                 json.dumps(
                     {
@@ -2874,6 +2888,7 @@ def verify_rust_store_cutover(
                         "name": f"Drain Target {tid}",
                         "kind": "filesystem",
                         "path": str(target_root_dir),
+                        "targetNonce": nonce,
                         "drainState": "active",
                     },
                     ensure_ascii=False,
@@ -2886,8 +2901,22 @@ def verify_rust_store_cutover(
             (seeded["rebalanceSourceTarget"], "az-1"),
             (seeded["rebalanceDestTarget"], "az-2"),
         ):
-            target_root_dir = runtime_root / f"target-store-{tid}"
+            target_root_dir = scratch / f"target-store-{tid}"
             target_root_dir.mkdir(parents=True, exist_ok=True)
+            nonce = f"nonce-{tid}"
+            (target_root_dir / ".deepseek-infra-backup-target.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "targetId": tid,
+                        "targetNonce": nonce,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
             (targets_dir / f"{tid}.json").write_text(
                 json.dumps(
                     {
@@ -2895,6 +2924,7 @@ def verify_rust_store_cutover(
                         "name": f"Rebalance Target {tid}",
                         "kind": "filesystem",
                         "path": str(target_root_dir),
+                        "targetNonce": nonce,
                         "failureDomain": fd_name,
                         "drainState": "active",
                     },
@@ -2904,7 +2934,7 @@ def verify_rust_store_cutover(
                 + "\n",
                 encoding="utf-8",
             )
-        rep_src_root = runtime_root / f"target-store-{seeded['rebalanceSourceTarget']}"
+        rep_src_root = scratch / f"target-store-{seeded['rebalanceSourceTarget']}"
         rep_payload = b"native-rebalance-payload-bytes\n"
         (rep_src_root / "backups").mkdir(parents=True, exist_ok=True)
         (rep_src_root / "backups" / "rep-1.dsibackup").write_bytes(rep_payload)
