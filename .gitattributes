@@ -12,3 +12,4 @@ graphify-out/graph.json merge=graphify
 # without this the Linux checkout hashes LF while a Windows worktree hashes CRLF
 # and the recorded digest only matches on one of them.
 /release/native-runtime-evidence-5.0/*.json text eol=lf
+/release/native-runtime-evidence-5.0/ga-v5.0.0/** -text
