@@ -62,7 +62,10 @@ async fn connect(process: &mut Process, port: u16) -> WorkerClient<tonic::transp
         if let Ok(mut client) = WorkerClient::connect(format!("http://127.0.0.1:{port}")).await {
             if client
                 .query_effect(QueryEffectRequest {
-                    operation_id: "probe-ready".into(),
+                    fence: Some(ActionFence {
+                        action_id: "probe-ready".into(),
+                        execution_epoch: 0,
+                    }),
                 })
                 .await
                 .is_ok()
