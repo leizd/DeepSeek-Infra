@@ -81,12 +81,12 @@ func TestProductionPlanForwardsNativeTrustConfiguration(t *testing.T) {
 func TestProductionPlanRetainsNativeProviderAndTaskConfiguration(t *testing.T) {
 	values := map[string]string{
 		"A2A_ENABLED":                   "1",
-		"DEEPSEEKD_A2A_LISTEN":          "127.0.0.1:50054",
+		"DEEPSEEKD_A2A_LISTEN":          "127.0.0.1:8092",
 		"DEEPSEEKD_A2A_STORE":           "/isolated/a2a-control",
 		"DEEPSEEKD_A2A_TLS_CA":          "/trust/ca.pem",
 		"DEEPSEEKD_A2A_TLS_CERT":        "/trust/control-cert.pem",
 		"DEEPSEEKD_A2A_TLS_KEY":         "/trust/control-key.pem",
-		"DEEPSEEK_A2A_CONTROL_URL":      "https://127.0.0.1:50054",
+		"DEEPSEEK_A2A_CONTROL_URL":      "https://127.0.0.1:8092",
 		"DEEPSEEK_A2A_TLS_CA":           "/trust/ca.pem",
 		"DEEPSEEK_A2A_TLS_SERVER_NAME":  "native-control",
 		"DEEPSEEK_A2A_TLS_CERT":         "/trust/gateway-cert.pem",
