@@ -5,7 +5,9 @@
 <!-- docs-language-switcher:end -->
 
 
-适用版本：v4.8.0。
+适用版本：v5.0.0。
+
+> 5.0.0 候选实现已完成全量正式所有权切换（`release/native_runtime_ownership_v1.json` 全部 82 个生产/客户端域迁至 Rust/Go/TypeScript，`current_production_authority: "rust_go"`），但正式 GA 仍以同一 `5.0.0` 候选 SHA 的全量云端 CI、跨平台无 Python 发行包验收（含 Android ARM64 真机）与 Evidence Assembly 全部达标为准。
 
 > 4.8.0 候选实现已完成，但尚未正式 release-ready。Gate A 已关闭 Wave Schedule identity 可重绑定与 schedule/wave runner lease 不可续租两个前置 correctness 缺口，并用真实双 OS-process、真实 MinIO effect 的 SIGKILL 接管证明更高 epoch 与单 effect；Federation write path 位于该 barrier 之后。Signed Federation 已实现独立 Fleet Authority/dedicated Ed25519 identity、operator-pinned trust、signed readiness/challenge、Receiver-controlled ingress、immutable transfer reconciliation、production Receipt v4/Commit v4、独立 federated durability、cold/recovery custody、production DR drill 和三类 typed Evidence。正式验收仍要求最终 PR-head/merge SHA 的全量 CI、exact artifact SHA/size binding 与 Evidence Assembly。
 

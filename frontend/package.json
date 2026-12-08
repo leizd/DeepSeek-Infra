@@ -1,7 +1,7 @@
 {
   "name": "deepseek-infra-frontend",
   "private": true,
-  "version": "4.8.0",
+  "version": "5.0.0",
   "type": "module",
   "packageManager": "npm@11.8.0",
   "engines": {

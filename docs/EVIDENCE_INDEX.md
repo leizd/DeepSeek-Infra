@@ -5,7 +5,11 @@
 <!-- docs-language-switcher:end -->
 
 
-Applicable version: v4.8.0.
+Applicable version: v5.0.0.
+
+## 5.0.0 native Rust/Go runtime evidence boundary (Release Candidate)
+
+All 82 production and client runtime domains in `release/native_runtime_ownership_v1.json` have completed evidence-gated formal ownership promotion (`current_production_authority: "rust_go"`). Final 5.0.0 GA readiness requires all four workflows (`ci.yml`, `rust-cloud.yml`, `native-windows-cloud.yml`, `native-android-cloud.yml`), physical Android `arm64-v8a` device verification, and fail-closed `release/native_runtime_5_0_evidence_v1.json` assembly on the exact same `5.0.0` candidate SHA.
 
 ## 4.8.0 signed federation evidence boundary (candidate complete)
 

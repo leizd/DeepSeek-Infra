@@ -34,7 +34,7 @@ RUN cargo build \
 FROM debian:bookworm-slim AS runtime
 
 ARG VCS_REF=unknown
-LABEL org.opencontainers.image.version="4.8.0" \
+LABEL org.opencontainers.image.version="5.0.0" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.description="DeepSeek Infra native Rust runtime binaries"
 

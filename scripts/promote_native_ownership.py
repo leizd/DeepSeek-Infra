@@ -352,7 +352,10 @@ def evaluate_ownership_promotion(
             if apply:
                 item["current_owner"] = item["target_owner"]
 
-    if apply and promoted:
+    all_native = len(blocked) == 0 and not artifact_blockers
+    if apply and (promoted or (all_native and doc.get("current_production_authority") != "rust_go")):
+        if all_native:
+            doc["current_production_authority"] = "rust_go"
         native_runtime_contract.validate_ownership(doc)
         resolved_ownership.write_text(
             json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
@@ -370,7 +373,7 @@ def evaluate_ownership_promotion(
         "promoted": sorted(promoted),
         "blocked": blocked,
         "artifactBlockers": artifact_blockers,
-        "allProductionNative": len(blocked) == 0 and not artifact_blockers,
+        "allProductionNative": all_native,
     }
 
 

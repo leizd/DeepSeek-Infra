@@ -197,7 +197,7 @@ func TestPublicConfigIsAGoOwnedSubset(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload["ok"] != true || payload["owner"] != "go" || payload["version"] != "4.8.0" {
+	if payload["ok"] != true || payload["owner"] != "go" || payload["version"] != "5.0.0" {
 		t.Fatalf("payload %+v", payload)
 	}
 	runtime, _ := payload["runtime"].(map[string]any)

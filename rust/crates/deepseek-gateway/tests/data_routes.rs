@@ -1920,11 +1920,15 @@ async fn workspace_home_matches_python_and_leaves_missing_stores_absent() {
     assert_eq!(body["status"]["runtime"], "local");
     assert_eq!(body["status"]["evidence"]["present"], true);
     assert_eq!(body["status"]["evidence"]["status"], "present");
+    let expected_evidence_suffix = format!(
+        "/docs/evidence/ga-v{}.json",
+        deepseek_gateway::gateway_version()
+    );
     assert!(
         body["status"]["evidence"]["path"]
             .as_str()
             .unwrap()
-            .ends_with("/docs/evidence/ga-v4.8.0.json"),
+            .ends_with(&expected_evidence_suffix),
         "{}",
         body["status"]["evidence"]["path"]
     );
@@ -2081,7 +2085,10 @@ fn seed_home_workspace(root: &std::path::Path) {
         ]),
     );
     write_json(
-        &root.join("docs/evidence/ga-v4.8.0.json"),
+        &root.join(format!(
+            "docs/evidence/ga-v{}.json",
+            deepseek_gateway::gateway_version()
+        )),
         &json!({"ok": true}),
     );
 }

@@ -11,7 +11,7 @@ import (
 )
 
 const (
-	defaultAppVersion  = "4.8.0"
+	defaultAppVersion  = "5.0.0"
 	defaultModel       = "deepseek-v4-pro"
 	mcpProtocolVersion = "2025-06-18"
 	a2aProtocolVersion = "0.3.0"

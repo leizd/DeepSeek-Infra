@@ -348,10 +348,10 @@ def build_inventory() -> ProductionInventory:
         "summary": (
             "Container, Android APK packaging, desktop native staging (build_exe.py), "
             "native release archiving (release.py --native-only), stateless MCP, and "
-            "all production background workers now execute natively in Rust and Go. "
-            "Legacy Python shims remain available ONLY for explicit opt-in hybrid/4.x "
-            "oracle CI compatibility; current_production_authority remains python "
-            "until the full native cloud qualification evidence gate passes."
+            "all production background workers execute natively in Rust and Go. "
+            "Legacy Python shims remain available ONLY for offline oracle/evaluation/migration "
+            "and explicit opt-in 4.x compatibility checks; current_production_authority is "
+            f"{authority}."
         ),
         "legacy_production_entries": [_entry_record(item) for item in LEGACY_ENTRIES],
         "native_or_gap_entries": [_entry_record(item) for item in NATIVE_OR_GAP_ENTRIES],

@@ -5,14 +5,14 @@
 <!-- docs-language-switcher:end -->
 
 
-![Version](https://img.shields.io/badge/version-4.8.0-blue)
+![Version](https://img.shields.io/badge/version-5.0.0-blue)
 ![Python](https://img.shields.io/badge/python-3.10%2B-green)
 ![Coverage Gate](https://img.shields.io/badge/coverage%20gate-95%25-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-black)
 
 DeepSeek Infra is a local-first Agentic AI infrastructure platform that combines an LLM gateway, persistent Agent DAG runtime, MCP-native tool hub, A2A-style agent mesh, local RAG, automation, workspace data, and end-to-end observability in one private runtime.
 
-> **4.8.0 — Signed Federation & Cross-Fleet Disaster Recovery (candidate implementation complete).** Gate A now closes immutable Wave Schedule identity, renewable runner leases, and real process takeover. Signed Federation adds dedicated Fleet signing identity, operator-pinned peer trust, receiver-controlled ingress, signed offsite replica proofs, and production federated DR while Fleets retain independent Authority.
+> **5.0.0 — Native Rust/Go Runtime Ownership Inversion (Release Candidate).** All 82 production and client runtime domains are formally owned by the Rust data plane, Go control plane (`CGO_ENABLED=0`), and React/Vite frontend, with zero Python interpreter, service, or fallback in production runtime and native release bundles. Python remains strictly for offline compatibility verification, evals, and migration tooling. Final GA readiness requires exact-head 5.0.0 CI, multi-platform package verification (including physical Android ARM64), and Evidence Assembly. See [5.0.0 release notes](docs/releases/5.0.0.md) and [ADR-0049](docs/adr/ADR-0049-native-runtime-ownership-inversion.md).
 
 ## 4.8.0 at a glance
 

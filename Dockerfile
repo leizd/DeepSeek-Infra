@@ -1,7 +1,7 @@
 # Production image: Rust public listener, Go control plane, Rust worker.
 # The browser UI is the Vite build. This image does not install a Python
 # interpreter or the stateless MCP Node server.
-# Build locally: docker build -t deepseek-infra:4.8.0 .
+# Build locally: docker build -t deepseek-infra:5.0.0 .
 FROM node:24-bookworm-slim AS frontend-builder
 
 WORKDIR /build/frontend
@@ -39,7 +39,7 @@ WORKDIR /app
 
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.title="DeepSeek Infra" \
-      org.opencontainers.image.version="4.8.0" \
+      org.opencontainers.image.version="5.0.0" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.description="Rust and Go production runtime"
 

@@ -39,7 +39,7 @@ def test_production_runtime_inventory_matches_sources() -> None:
         for item in ownership["domains"]
         if item.get("production", True) is True and item["current_owner"] == "go"
     ]
-    assert inventory["current_production_authority"] == "python"
+    assert inventory["current_production_authority"] == ownership["current_production_authority"]
     assert inventory["ownership_domains_current_owner_python"] == python_ids
     assert inventory["ownership_domains_current_owner_rust"] == rust_ids
     assert inventory["ownership_domains_current_owner_go"] == go_ids

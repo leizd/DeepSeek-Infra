@@ -8,7 +8,7 @@
   "source_commit": "a37735c68398fc8f795babaa269e2de6a5acd567",
   "foundation_version": "4.8.1",
   "target_version": "5.0.0",
-  "current_production_authority": "python",
+  "current_production_authority": "rust_go",
   "approved_by": [
     "leizd"
   ],
@@ -66,7 +66,7 @@
     {
       "id": "a2a_task_lifecycle",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -138,7 +138,7 @@
     {
       "id": "observability_trace_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -146,7 +146,7 @@
     {
       "id": "generated_files_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -186,7 +186,7 @@
     {
       "id": "fastcdc_chunk_pipeline",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": null
@@ -194,7 +194,7 @@
     {
       "id": "age_crypto",
       "plane": "security",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": null
@@ -202,7 +202,7 @@
     {
       "id": "s3_minio_streaming",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": "rust_data"
@@ -210,7 +210,7 @@
     {
       "id": "object_set_validation",
       "plane": "security",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": null
@@ -218,7 +218,7 @@
     {
       "id": "receipt_commit_verification",
       "plane": "security",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": null
@@ -226,7 +226,7 @@
     {
       "id": "backup_restore_data_movement",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": "rust_data"
@@ -234,7 +234,7 @@
     {
       "id": "federation_ciphertext_transfer",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": "rust_data"
@@ -242,7 +242,7 @@
     {
       "id": "ed25519_sign_verify",
       "plane": "security",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": "rust_data"
@@ -250,7 +250,7 @@
     {
       "id": "evidence_crypto_verifier",
       "plane": "security",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": null
@@ -258,7 +258,7 @@
     {
       "id": "federation_private_key_custody",
       "plane": "security",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": "rust_data"
@@ -266,7 +266,7 @@
     {
       "id": "transfer_jobs",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": "rust_data"
@@ -274,7 +274,7 @@
     {
       "id": "data_plane_effect_journal",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": "rust_data"
@@ -282,7 +282,7 @@
     {
       "id": "worker_checkpoint",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.1",
       "durable_store": "rust_data"
@@ -290,7 +290,7 @@
     {
       "id": "config_runtime_lifecycle",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.0",
       "durable_store": "go_control"
@@ -298,7 +298,7 @@
     {
       "id": "control_api",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -322,7 +322,7 @@
     {
       "id": "backup_scheduler",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -330,7 +330,7 @@
     {
       "id": "agent_dag_scheduler",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -338,7 +338,7 @@
     {
       "id": "job_controller",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -346,7 +346,7 @@
     {
       "id": "lease_fencing",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -354,7 +354,7 @@
     {
       "id": "action_journal",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -362,7 +362,7 @@
     {
       "id": "wave_scheduler",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -370,7 +370,7 @@
     {
       "id": "risk_lifecycle",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -378,7 +378,7 @@
     {
       "id": "capacity_forecast",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -386,7 +386,7 @@
     {
       "id": "maintenance_controller",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -394,7 +394,7 @@
     {
       "id": "resilience_coordinator",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -402,7 +402,7 @@
     {
       "id": "federation_peer_registry",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -410,7 +410,7 @@
     {
       "id": "federation_session_lifecycle",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -418,7 +418,7 @@
     {
       "id": "ingress_grant_lifecycle",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -426,7 +426,7 @@
     {
       "id": "federated_transfer_journal",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -434,7 +434,7 @@
     {
       "id": "dr_orchestration",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.3",
       "durable_store": "go_control"
@@ -442,7 +442,7 @@
     {
       "id": "health_readiness",
       "plane": "control",
-      "current_owner": "python",
+      "current_owner": "go",
       "target_owner": "go",
       "cutover": "4.9.0",
       "durable_store": null
@@ -477,7 +477,7 @@
     {
       "id": "media_library_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -509,7 +509,7 @@
     {
       "id": "backup_index_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -529,7 +529,7 @@
     {
       "id": "backup_spool_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -549,7 +549,7 @@
     {
       "id": "backup_dr_ledger_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -574,7 +574,7 @@
     {
       "id": "restore_staging_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -603,7 +603,7 @@
     {
       "id": "backup_replication_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -622,7 +622,7 @@
     {
       "id": "backup_retirement_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -642,7 +642,7 @@
     {
       "id": "backup_drain_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -661,7 +661,7 @@
     {
       "id": "backup_run_plan_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -679,7 +679,7 @@
     {
       "id": "backup_component_cache_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -697,7 +697,7 @@
     {
       "id": "backup_write_continuity_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -717,7 +717,7 @@
     {
       "id": "backup_retention_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -756,7 +756,7 @@
     {
       "id": "resilience_scheduler_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -779,7 +779,7 @@
     {
       "id": "resilience_capacity_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data",
@@ -804,7 +804,7 @@
     {
       "id": "semantic_cache_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -812,7 +812,7 @@
     {
       "id": "request_queue_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -820,7 +820,7 @@
     {
       "id": "scheduler_dlq_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -828,7 +828,7 @@
     {
       "id": "budget_ledger_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -836,7 +836,7 @@
     {
       "id": "tool_audit_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -844,7 +844,7 @@
     {
       "id": "file_cache_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -852,7 +852,7 @@
     {
       "id": "search_cache_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -860,7 +860,7 @@
     {
       "id": "local_rag_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -868,7 +868,7 @@
     {
       "id": "browser_state_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -876,7 +876,7 @@
     {
       "id": "resilience_slo_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -884,7 +884,7 @@
     {
       "id": "resilience_risk_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -892,7 +892,7 @@
     {
       "id": "resilience_journal_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -900,7 +900,7 @@
     {
       "id": "resilience_wave_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -908,7 +908,7 @@
     {
       "id": "resilience_policy_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -916,7 +916,7 @@
     {
       "id": "resilience_cost_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"
@@ -924,7 +924,7 @@
     {
       "id": "resilience_optimizer_store",
       "plane": "data",
-      "current_owner": "python",
+      "current_owner": "rust",
       "target_owner": "rust",
       "cutover": "4.9.4",
       "durable_store": "rust_data"

@@ -4,6 +4,16 @@
 [中文](README.md) / [English](README.en.md)
 <!-- docs-language-switcher:end -->
 
+## [5.0.0] - Native Rust/Go Runtime Ownership Inversion (Release Candidate)
+
+### Native Runtime Migration & Formal Ownership Cutover
+
+- **Formal ownership inversion (`current_production_authority: "rust_go"`):** All 82 production and client domains in `release/native_runtime_ownership_v1.json` are formally owned by Rust (data & security planes), Go (`CGO_ENABLED=0` control plane), and TypeScript/React/Vite (browser UI). Only the 2 non-production reference domains (`offline_eval_oracle`, `migration_release_tooling`) remain on Python.
+- **Zero-Python production runtime & bundles:** Verified across full-stack Linux containers/bundles, Windows WebView2, macOS (`amd64` and `arm64`), and Android emulators with all 7 zero-Python invariants measuring `0` across 28 full-stack feature categories (141 operations, `pythonProcessesObserved: []`).
+- **All 12 Go control domains & 40 Rust durable stores verified end-to-end:** Legacy data seeding, fenced import, signed authority cutover, authenticated public API writes, persistence across restarts, mechanical writer denial, and fenced rollback all pass against real native binaries.
+- **Real 5-MinIO provider recovery & two-fleet signed federation:** Verified `rust_s3_provider`, `rust_authorized_storage_provider`, `rust_federation_two_fleet_provider` (4-MinIO SIGKILL resume, credential rotation, signed proofs), and `go_promoted_control_real_providers` with zero duplicate remote effects and fail-closed `EFFECT_UNKNOWN`.
+- **Frozen wire contracts preserved:** `object-set-v1`, Receipt v4, Commit v4, FastCDC v3, randomized Age, `control-authority-v1`, `dr-readiness-proof-v1`, `evidence-proof-v2`, and federation attestation schemas remain unchanged.
+
 ## [4.8.0] - Signed Federation & Cross-Fleet Disaster Recovery (Release Candidate)
 
 ### Candidate implementation

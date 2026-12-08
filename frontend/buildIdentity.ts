@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 
 export const FRONTEND_BUILD_IDENTITY_SCHEMA_VERSION = 1;
-export const FRONTEND_BUILD_CONFIGURATION_VERSION = "4.8.0-signed-federation-cross-fleet-disaster-recovery";
+export const FRONTEND_BUILD_CONFIGURATION_VERSION = "5.0.0-native-rust-go-runtime";
 
 export interface FrontendBuildIdentity {
   schemaVersion: 1;

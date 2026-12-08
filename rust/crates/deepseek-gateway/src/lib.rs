@@ -1679,7 +1679,10 @@ mod tests {
 
     #[test]
     fn gateway_version_matches_core() {
-        assert_eq!(gateway_version(), "4.8.0");
+        assert_eq!(
+            gateway_version(),
+            include_str!("../../../../VERSION").trim()
+        );
     }
 
     #[tokio::test]

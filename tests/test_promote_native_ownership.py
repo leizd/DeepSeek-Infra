@@ -112,15 +112,46 @@ def test_every_production_domain_in_real_ownership_matrix_has_declared_proof_rul
     assert len(production_ids) == 82  # 21 control + 52 data + 8 security + 1 client
 
 
+def _write_unmigrated_ownership_copy(dest: Path) -> int:
+    """Copy the real ownership matrix into ``dest`` with non-promoted production domains reset to python."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    doc = json.loads((ROOT / "release" / "native_runtime_ownership_v1.json").read_text(encoding="utf-8"))
+    doc["current_production_authority"] = "python"
+    already_native = {
+        "policy_crud",
+        "target_registry",
+        "public_http_listener",
+        "llm_gateway_sse",
+        "chat_completions_fast_path",
+        "mcp_jsonrpc",
+        "rag_hot_path",
+        "tool_sandbox",
+        "url_path_capability_policy",
+        "memory_store",
+        "reminders_store",
+        "project_metadata_store",
+        "skills_store",
+        "automation_store",
+        "authority_retention_store",
+        "backup_catalog_store",
+        "backup_dr_ledger_store",
+        "browser_ui",
+    }
+    reset_count = 0
+    for item in doc["domains"]:
+        if item.get("production") is False and item.get("target_owner") == "python":
+            item["current_owner"] = "python"
+        elif str(item.get("id")) not in already_native:
+            item["current_owner"] = "python"
+            reset_count += 1
+    _write_json(dest, doc)
+    return reset_count
+
+
 def test_promote_all_production_domains_when_all_exact_head_proofs_pass(tmp_path: Path) -> None:
     head = "a" * 40
     ownership_copy = tmp_path / "release" / "native_runtime_ownership_v1.json"
-    ownership_copy.parent.mkdir(parents=True, exist_ok=True)
-    ownership_copy.write_text(
-        (ROOT / "release" / "native_runtime_ownership_v1.json").read_text(encoding="utf-8"),
-        encoding="utf-8",
-        newline="\n",
-    )
+    expected_promoted = _write_unmigrated_ownership_copy(ownership_copy)
     suite = _make_evidence_suite(tmp_path, head=head)
 
     summary = promoter.evaluate_ownership_promotion(
@@ -135,10 +166,11 @@ def test_promote_all_production_domains_when_all_exact_head_proofs_pass(tmp_path
     )
     assert summary["allProductionNative"] is True
     assert summary["blockedCount"] == 0
-    assert summary["promotedCount"] == 64
+    assert summary["promotedCount"] == expected_promoted
     assert summary["referencePreserved"] == ["migration_release_tooling", "offline_eval_oracle"]
 
     updated = json.loads(ownership_copy.read_text(encoding="utf-8"))
+    assert updated["current_production_authority"] == "rust_go"
     for d in updated["domains"]:
         if d.get("production") is False and d.get("target_owner") == "python":
             assert d["current_owner"] == "python"
@@ -150,12 +182,7 @@ def test_promote_all_production_domains_when_all_exact_head_proofs_pass(tmp_path
 def test_promote_fails_closed_when_provider_missing_or_control_stale(tmp_path: Path) -> None:
     head = "b" * 40
     ownership_copy = tmp_path / "release" / "native_runtime_ownership_v1.json"
-    ownership_copy.parent.mkdir(parents=True, exist_ok=True)
-    ownership_copy.write_text(
-        (ROOT / "release" / "native_runtime_ownership_v1.json").read_text(encoding="utf-8"),
-        encoding="utf-8",
-        newline="\n",
-    )
+    _write_unmigrated_ownership_copy(ownership_copy)
     suite = _make_evidence_suite(tmp_path, head=head)
 
     stale_control = json.loads(suite["control"].read_text(encoding="utf-8"))

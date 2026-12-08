@@ -58,6 +58,7 @@ def test_shared_store_is_rejected() -> None:
 
 def test_production_python_owner_at_target_is_rejected() -> None:
     data = copy.deepcopy(load_ownership())
+    data["domains"][0]["current_owner"] = "python"
     data["domains"][0]["target_owner"] = "python"
     data["domains"][0]["production"] = True
     with pytest.raises(ContractError, match="python"):
@@ -67,6 +68,7 @@ def test_production_python_owner_at_target_is_rejected() -> None:
 def test_go_control_store_cannot_target_rust() -> None:
     data = copy.deepcopy(load_ownership())
     data["domains"][0]["durable_store"] = "go_control"
+    data["domains"][0]["current_owner"] = "rust"
     data["domains"][0]["target_owner"] = "rust"
     data["domains"][0]["production"] = True
     with pytest.raises(ContractError, match="go_control"):
