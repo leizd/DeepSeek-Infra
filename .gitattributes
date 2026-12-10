@@ -13,3 +13,12 @@ graphify-out/graph.json merge=graphify
 # and the recorded digest only matches on one of them.
 /release/native-runtime-evidence-5.0/*.json text eol=lf
 /release/native-runtime-evidence-5.0/ga-v5.0.0/** -text
+
+# Exact source bytes for the retained media compatibility fixtures.
+/deepseek_infra/core/config.py text eol=lf
+/deepseek_infra/infra/media/library.py text eol=lf
+/deepseek_infra/infra/media/schema.py text eol=lf
+/deepseek_infra/infra/workspace/home.py text eol=lf
+/deepseek_infra/infra/workspace/schema.py text eol=lf
+/deepseek_infra/web/http_utils.py text eol=lf
+/deepseek_infra/web/routes/media.py text eol=lf

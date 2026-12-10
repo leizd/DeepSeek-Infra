@@ -44,7 +44,7 @@ def build_evidence_manifest(
     source_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     artifacts: list[dict[str, Any]] = []
-    specs = evidence_spec_by_path(version)
+    specs = evidence_spec_by_path(version, required_only=False)
     for rel in artifact_paths:
         path = root / rel
         data = _load_object(path)

@@ -22,6 +22,12 @@ FIXTURE_ENV = frozenset({
 })
 
 
+
+def archived_file_bytes(relative: str) -> bytes:
+    """Read exact bytes for a historical fixture's original source."""
+    return subprocess.check_output(["git", "show", f"{ARCHIVE_COMMIT}:{relative}"], cwd=ROOT, timeout=30)
+
+
 def run_source(
     code: str,
     args: list[str],

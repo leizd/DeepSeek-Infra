@@ -23,6 +23,7 @@ import time
 from typing import Any
 from urllib.parse import urlsplit
 
+from archived_workspace_oracle import archived_file_bytes
 import verify_agent_signing_process as signing
 import verify_native_default_bootstrap as bootstrap
 from native_json_comparison import exact_json_values_equal, json_values_equal, load_exact_json
@@ -155,6 +156,12 @@ def home_media_fields(value: Any) -> dict[str, Any]:
     return {"ok": value["ok"], "media": value["recent"]["media"], "count": value["counts"]["media"]}
 
 
+def retained_source_bytes(relative: str) -> bytes:
+    if relative in {"deepseek_infra/web/routes/workspace.py", "deepseek_infra/web/server.py"}:
+        return archived_file_bytes(relative)
+    return (ROOT / relative).read_bytes()
+
+
 def frozen_retained_cases() -> tuple[list[dict[str, Any]], dict[str, str]]:
     directory = ROOT / "tests/fixtures"
     retained_path = directory / "native_media_retained_http_v1.json"
@@ -169,7 +176,7 @@ def frozen_retained_cases() -> tuple[list[dict[str, Any]], dict[str, str]]:
             and len(boundaries["variants"]) == 3,
             "RETAINED_ORIGINAL_FIXTURE_CONTRACT_DIFFERS")
     for relative, digest in boundaries["originalInputHashes"].items():
-        require(hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() == digest,
+        require(hashlib.sha256(retained_source_bytes(relative)).hexdigest() == digest,
                 "RETAINED_BOUNDARY_ORIGINAL_SOURCE_DRIFT")
     original_reader = ROOT / "deepseek_infra/infra/media/library.py"
     require(hashlib.sha256(original_reader.read_bytes()).hexdigest() == retained["provenance"]["originalReaderSha256"],

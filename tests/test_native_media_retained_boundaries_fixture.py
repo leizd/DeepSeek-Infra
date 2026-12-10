@@ -30,11 +30,11 @@ def test_original_retained_boundary_fixture_replays_auth_and_all_sixteen_reads(t
     assert data["schemaVersion"] == 1 and data["actualOriginalLoopbackRequests"] == 18
     assert data["actualAuthenticatedRequests"] == 16
     assert len(data["variants"]) == 3
+    probe = load_wire_probe(monkeypatch)
     for name, digest in data["originalInputHashes"].items():
-        assert hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == digest
+        assert hashlib.sha256(probe.retained_source_bytes(name)).hexdigest() == digest
     assert library.store_path().resolve().is_relative_to(tmp_settings.resolve())
     library.media_dir().mkdir(parents=True, exist_ok=True)
-    probe = load_wire_probe(monkeypatch)
     requests = 0
     with _running_server() as server:
         for case in data["variants"]:
