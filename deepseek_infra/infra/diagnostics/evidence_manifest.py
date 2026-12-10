@@ -12,6 +12,7 @@ from deepseek_infra.infra.diagnostics.evidence_inventory import (
     evidence_spec_by_path,
 )
 from deepseek_infra.infra.diagnostics.evidence_revision import validate_source_context
+from deepseek_infra.infra.diagnostics.native_s3_evidence import valid_provider_report
 
 
 def required_evidence_paths(version: str) -> tuple[str, ...]:
@@ -136,7 +137,7 @@ def validate_evidence_manifest(
     if not isinstance(raw_artifacts, list):
         return [*errors, "evidence manifest artifacts must be a list"]
     entries: dict[str, dict[str, Any]] = {}
-    specs = evidence_spec_by_path(version)
+    specs = evidence_spec_by_path(version, required_only=False)
     for index, raw in enumerate(raw_artifacts):
         if not isinstance(raw, dict) or not isinstance(raw.get("path"), str):
             errors.append(f"evidence manifest artifact {index} is invalid")
@@ -147,7 +148,7 @@ def validate_evidence_manifest(
             continue
         entries[rel] = raw
 
-    for rel in required_paths or required_evidence_paths(version):
+    for rel in required_paths or evidence_paths(version, tested_revision=expected_revision):
         if rel not in entries:
             errors.append(f"required evidence missing from manifest: {rel}")
 
@@ -167,7 +168,7 @@ def validate_evidence_manifest(
             errors.append(f"evidence byte size mismatch: {rel}")
         spec = specs.get(rel)
         if spec is not None and spec.payload_kind == "proof":
-            from deepseek_infra.infra.workspace import evidence_proof
+            from deepseek_infra.infra.diagnostics import evidence_proof
 
             if entry.get("status") != "PASS":
                 errors.append(f"evidence status is not PASS: {rel}")
@@ -188,6 +189,8 @@ def validate_evidence_manifest(
             if entry.get("tier") != spec.tier:
                 errors.append(f"evidence tier mismatch: {rel}")
             continue
+        if spec is not None and spec.producer == "native-s3-transport" and not valid_provider_report(data):
+            errors.append(f"evidence native provider executions incomplete: {rel}")
         if entry.get("status") != "PASS" or data.get("status") != "PASS":
             errors.append(f"evidence status is not PASS: {rel}")
         if data.get("version") != version:

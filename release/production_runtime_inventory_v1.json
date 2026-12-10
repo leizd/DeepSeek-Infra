@@ -81,20 +81,18 @@
       "path": "deepseek_infra/federation_app.py",
       "kind": "server",
       "absent": true
+    },
+    {
+      "id": "federation_http_app_oracle",
+      "path": "deepseek_infra/web/federation_app.py",
+      "kind": "offline_oracle",
+      "absent": true
     }
   ],
   "offline_oracle_shims": [
     {
       "id": "python_http_server_oracle",
       "path": "deepseek_infra/app.py",
-      "kind": "offline_oracle",
-      "executor": "python_offline_only",
-      "marker": "assert_production_python_allowed",
-      "marker_present": true
-    },
-    {
-      "id": "federation_http_app_oracle",
-      "path": "deepseek_infra/web/federation_app.py",
       "kind": "offline_oracle",
       "executor": "python_offline_only",
       "marker": "assert_production_python_allowed",

@@ -24,6 +24,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from deepseek_infra.infra.diagnostics.evidence_inventory import ARCHIVED_RELEASE_REVISION  # noqa: E402
+from deepseek_infra.infra.diagnostics.native_s3_evidence import REQUIRED_CASES, valid_provider_report  # noqa: E402
 from deepseek_infra.infra.native_runtime import authority  # noqa: E402
 from scripts import native_runtime_evidence as evidence_validator  # noqa: E402
 
@@ -55,12 +57,7 @@ REQUIRED_PARITY_COUNTERS: tuple[str, ...] = (
     "browser_safety_refusal",
     "ssrf_policy_refusal",
 )
-REQUIRED_PROVIDER_STEPS: tuple[str, ...] = (
-    "rust_s3_provider",
-    "rust_authorized_storage_provider",
-    "rust_federation_two_fleet_provider",
-    "go_promoted_control_real_providers",
-)
+REQUIRED_PROVIDER_STEPS = tuple(REQUIRED_CASES)
 REQUIRED_PLATFORMS: tuple[str, ...] = (
     "linux_bundle",
     "windows_webview2",
@@ -480,17 +477,11 @@ def assemble_native_5_0_evidence(
         blockers=blockers,
     )
     if prov_doc is not None and prov_ref is not None:
-        steps_by_name = {
-            str(step.get("name")): int(step.get("exitCode", 1))
-            for step in prov_doc.get("steps", [])
-            if isinstance(step, dict)
-        }
-        failed_steps = [name for name in REQUIRED_PROVIDER_STEPS if steps_by_name.get(name) != 0]
-        if not _report_passed(prov_doc) or failed_steps:
+        if not valid_provider_report(prov_doc, require_case_results=exact_head != ARCHIVED_RELEASE_REVISION):
             blockers.append(
                 {
                     "code": "PROVIDER_RECOVERY_INCOMPLETE",
-                    "detail": f"Provider recovery failed or missing passed steps: {failed_steps}.",
+                    "detail": "Provider recovery failed or required test executions are missing.",
                 }
             )
         else:

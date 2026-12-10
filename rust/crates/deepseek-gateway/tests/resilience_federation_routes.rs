@@ -1,15 +1,16 @@
 //! `GET /api/workspace/resilience/federation` through the production router.
 //!
-//! The body is `build_federation_snapshot` with the route's fixed wire list.
-//! The call does not create a store.
+//! The body is pinned against the frozen 5.0.0 `federation-readiness-snapshot-v1`
+//! contract with the route's fixed wire list. The call does not create a store.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use deepseek_gateway::create_production_app;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
 const TEST_TOKEN: &str = "resilience-federation-route-token";
@@ -120,66 +121,19 @@ impl Fixture {
     }
 }
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("repo root")
-        .to_path_buf()
-}
-
-fn oracle(root: &std::path::Path, plan: &Value) -> Value {
-    let script = r#"
-import json, sys
-from deepseek_infra.infra.workspace.resilience_federation_readiness import (
-    build_federation_snapshot,
-    _snapshot_digest,
-)
-plan = json.loads(sys.stdin.read())
-builds = []
-for fleet_id in plan["builds"]:
-    try:
-        body = build_federation_snapshot(
-            fleet_id=fleet_id,
-            wire_compatibility=["object-set-v1", "receipt-v4", "commit-v4", "fastcdc-v3"],
-            available_failure_domains=[],
-            forecast_headroom=None,
-            cost_class="unknown",
-            readiness="UNKNOWN",
-        )
-        builds.append({"status": 200, "body": body})
-    except ValueError:
-        builds.append({"status": 500, "body": {"error": "Server error", "code": "internal"}})
-checks = [_snapshot_digest(body) == body.get("snapshotDigest") for body in plan["checks"]]
-print(json.dumps({"builds": builds, "checks": checks}))
-"#;
-    let mut child = std::process::Command::new("python")
-        .arg("-c")
-        .arg(script)
-        .current_dir(repo_root())
-        .env("DEEPSEEK_INFRA_ROOT", root)
-        .env("PYTHONUTF8", "1")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("python oracle");
-    {
-        use std::io::Write;
-        child
-            .stdin
-            .as_mut()
-            .expect("stdin")
-            .write_all(&serde_json::to_vec(plan).unwrap())
-            .unwrap();
-    }
-    let output = child.wait_with_output().expect("oracle wait");
-    assert!(
-        output.status.success(),
-        "oracle failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("oracle json")
+fn verify_snapshot_digest(body: &Value) -> bool {
+    let Some(object) = body.as_object() else {
+        return false;
+    };
+    let Some(recorded) = object.get("snapshotDigest").and_then(Value::as_str) else {
+        return false;
+    };
+    let unsigned: BTreeMap<_, _> = object
+        .iter()
+        .filter(|(key, _)| *key != "snapshotDigest")
+        .collect();
+    let encoded = serde_json::to_vec(&unsigned).expect("snapshot JSON");
+    format!("{:x}", Sha256::digest(&encoded)) == recorded
 }
 
 fn stable(value: &Value) -> Value {
@@ -221,63 +175,73 @@ async fn federation_snapshot_matches_the_pure_builder_without_creating_a_store()
         json!({"error": "Auth required", "code": "unauthorized"})
     );
 
-    let oracle_plan = json!({
-        "builds": ["local", "east-1", "0", "Local ", "东区", "   "],
-        "checks": []
-    });
-    let expected = oracle(root, &oracle_plan);
-    let builds = expected["builds"].as_array().expect("builds");
-
     let cases = [
-        ("/api/workspace/resilience/federation", 0usize),
-        ("/api/workspace/resilience/federation?fleetId=", 0),
-        ("/api/workspace/resilience/federation?other=1", 0),
-        ("/api/workspace/resilience/federation?fleetid=other", 0),
-        ("/api/workspace/resilience/federation?fleetId=east-1", 1),
+        ("/api/workspace/resilience/federation", "local"),
+        ("/api/workspace/resilience/federation?fleetId=", "local"),
+        ("/api/workspace/resilience/federation?other=1", "local"),
+        (
+            "/api/workspace/resilience/federation?fleetid=other",
+            "local",
+        ),
+        (
+            "/api/workspace/resilience/federation?fleetId=east-1",
+            "east-1",
+        ),
         (
             "/api/workspace/resilience/federation?fleetId=first&fleetId=second",
-            1,
+            "first",
         ),
-        ("/api/workspace/resilience/federation?fleetId=0", 2),
-        ("/api/workspace/resilience/federation?fleetId=Local%20", 3),
+        ("/api/workspace/resilience/federation?fleetId=0", "0"),
+        (
+            "/api/workspace/resilience/federation?fleetId=Local%20",
+            "Local ",
+        ),
         (
             "/api/workspace/resilience/federation?fleetId=%E4%B8%9C%E5%8C%BA",
-            4,
+            "东区",
         ),
-        ("/api/workspace/resilience/federation?fleetId=%20%20%20", 5),
+        (
+            "/api/workspace/resilience/federation?fleetId=%20%20%20",
+            "   ",
+        ),
     ];
-    // The second east-1 request is "first", not the oracle's "east-1".
-    // Rebuild that one against the oracle value the handler actually passes.
-    let first_oracle = oracle(root, &json!({"builds": ["first"], "checks": []}));
+    let frozen: Value =
+        serde_json::from_str(include_str!("fixtures/federation_snapshot_python_v5.json"))
+            .expect("archived federation fixture");
+    let expected_cases = frozen["cases"].as_object().expect("fixture cases");
+    assert_eq!(expected_cases.len(), 7);
     let mut http_bodies = Vec::new();
-    for (uri, index) in cases {
+    for (uri, fleet_id) in cases {
         let (status, body, _) = fixture.request("GET", uri, true).await;
-        let expected_body = if uri.contains("fleetId=first") {
-            &first_oracle["builds"][0]
-        } else {
-            &builds[index]
-        };
+        let expected = expected_cases
+            .get(fleet_id)
+            .expect("archived federation case");
+        let expected_body = &expected["body"];
         let expected_status =
-            StatusCode::from_u16(expected_body["status"].as_u64().unwrap() as u16).unwrap();
+            StatusCode::from_u16(expected["status"].as_u64().unwrap() as u16).unwrap();
         assert_eq!(
             status, expected_status,
             "uri={uri} body={body} expected={expected_body}"
         );
         if status == StatusCode::OK {
-            assert_eq!(stable(&body), stable(&expected_body["body"]), "uri={uri}");
+            assert_eq!(stable(&body), stable(expected_body), "uri={uri}");
             assert_timestamp(&body);
+            assert!(
+                verify_snapshot_digest(expected_body),
+                "archived fixture digest"
+            );
             http_bodies.push(body);
         } else {
-            assert_eq!(body, expected_body["body"], "uri={uri}");
+            assert_eq!(&body, expected_body, "uri={uri}");
         }
     }
 
-    let checked = oracle(root, &json!({"builds": [], "checks": http_bodies}));
-    let checks = checked["checks"].as_array().expect("checks");
-    assert!(
-        checks.iter().all(|item| item.as_bool() == Some(true)),
-        "checks={checks:?}"
-    );
+    for body in &http_bodies {
+        assert!(
+            verify_snapshot_digest(body),
+            "snapshotDigest mismatch: {body}"
+        );
+    }
 
     let (status, _, raw) = fixture
         .request("HEAD", "/api/workspace/resilience/federation", true)

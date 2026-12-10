@@ -135,7 +135,3 @@ def test_batch_a_python_oracle_envelopes_and_semantics(
     mcp_ext = client.get("/api/mcp/external/tools", headers=headers)
     assert mcp_ext.status_code == 200
     assert mcp_ext.json() == {"ok": True, "servers": [], "tools": []}
-
-    cap = client.get("/api/workspace/backup-capacity/summary", headers=headers)
-    assert cap.status_code == 200
-    assert cap.json() == {"overallStatus": "healthy", "targets": []}

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -26,11 +27,9 @@ if str(ROOT / "tests") not in sys.path:
     sys.path.insert(0, str(ROOT / "tests"))
 
 from real_storage_environment import ENDPOINT_NAMES, RealStorageEnvironment  # noqa: E402
+from deepseek_infra.infra.diagnostics.native_s3_evidence import REPORT_SCHEMA, REQUIRED_CASES, complete_provider_run  # noqa: E402
 from scripts.release_evidence import stamp_release_report  # noqa: E402
 from scripts.rust_build import cache_environment, run_guarded  # noqa: E402
-
-REPORT_SCHEMA = "native-s3-provider-recovery-e2e-v1"
-
 
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
@@ -51,10 +50,9 @@ def build_report(
     steps: list[dict[str, Any]],
 ) -> dict[str, Any]:
     """Assemble a stamped report from recorded real-provider test executions."""
-    all_passed = bool(steps) and all(int(step.get("exitCode", 1)) == 0 for step in steps)
     payload: dict[str, Any] = {
         "schema": REPORT_SCHEMA,
-        "ok": all_passed,
+        "ok": complete_provider_run(steps),
         "scope": (
             "isolated 5-MinIO provider qualification (3-MinIO storage/Go control + "
             "2-fleet/4-MinIO federation SIGKILL, credential rotation, and signed proofs)"
@@ -76,6 +74,29 @@ def build_report(
         "steps": steps,
     }
     return stamp_release_report(payload, root=ROOT)
+
+
+def _provider_step(name: str, process: subprocess.CompletedProcess[str], started: float, *, go: bool = False) -> dict[str, Any]:
+    print(process.stdout, end="", flush=True)
+    print(process.stderr, end="", file=sys.stderr, flush=True)
+    skip_detected = False
+    if go:
+        events = [json.loads(line) for line in process.stdout.splitlines()]
+        passed = [event["Test"] for event in events if event.get("Action") == "pass" and "Test" in event]
+        skip_detected = any(event.get("Action") == "skip" for event in events)
+    else:
+        passed = re.findall(r"^test (\S+) \.\.\. ok\s*$", process.stdout, flags=re.MULTILINE)
+        skip_detected = re.search(r"^test \S+ \.\.\. ignored\b", process.stdout, flags=re.MULTILINE) is not None
+    exit_code = process.returncode
+    if not exit_code and (skip_detected or not REQUIRED_CASES[name] <= set(passed) or len(set(passed)) != len(passed)):
+        print(f"{name}: required provider cases did not all execute and pass", file=sys.stderr, flush=True)
+        exit_code = 1
+    return {
+        "name": name,
+        "exitCode": exit_code,
+        "durationSeconds": round(time.monotonic() - started, 3),
+        "passedCases": sorted(passed),
+    }
 
 
 def _create_bucket(
@@ -138,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         "-run",
         "^(TestRustWorkerPromotedControlWritesAndRecoversRealProviders|TestRustWorkerControllerTakeoverAndSignerRotationRealProviders)$",
         "-count=1",
-        "-v",
+        "-json",
         "-timeout=15m",
         "./internal/worker",
     ]
@@ -260,6 +281,7 @@ def main(argv: list[str] | None = None) -> int:
             environment["DEEPSEEK_NATIVE_FED_FLEET_A_ENDPOINTS"] = ",".join(endpoints_a[:2])
             environment["DEEPSEEK_NATIVE_FED_FLEET_B_ENDPOINTS"] = ",".join(endpoints_b)
             environment["DEEPSEEK_NATIVE_FED_BUCKET"] = fed_bucket
+            environment["DEEPSEEK_REQUIRE_REAL_S3_TESTS"] = "1"
 
             # Prove native transport ignores ambient proxies, even without NO_PROXY.
             for variable in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
@@ -267,31 +289,28 @@ def main(argv: list[str] | None = None) -> int:
             environment["NO_PROXY"] = environment["no_proxy"] = ""
 
             rust_specs: list[tuple[str, list[str], int]] = [
-                ("rust_s3_provider", [*command1, "--", "--nocapture"], 300),
-                ("rust_authorized_storage_provider", [*command2, "--", "--nocapture"], 300),
-                ("rust_federation_two_fleet_provider", [*command4, "--", "--nocapture"], 480),
+                ("rust_s3_provider", command1, 300),
+                ("rust_authorized_storage_provider", command2, 300),
+                ("rust_federation_two_fleet_provider", command4, 480),
             ]
 
             for name, cmd, timeout_s in rust_specs:
                 started = time.monotonic()
-                proc = run_guarded(cmd, cwd=ROOT / "rust", env=environment, check=False, timeout=timeout_s)
-                duration = round(time.monotonic() - started, 3)
-                steps_log.append({"name": name, "exitCode": int(proc.returncode), "durationSeconds": duration})
-                if proc.returncode != 0:
-                    exit_code = int(proc.returncode)
+                proc = run_guarded(cmd, cwd=ROOT / "rust", env=environment, capture_output=True, text=True, timeout=timeout_s)
+                step = _provider_step(name, proc, started)
+                steps_log.append(step)
+                if step["exitCode"]:
+                    exit_code = step["exitCode"]
                     break
 
             if exit_code == 0:
                 environment["CGO_ENABLED"] = "1"
                 environment["GOTOOLCHAIN"] = "local"
                 started = time.monotonic()
-                proc = subprocess.run(command3, cwd=ROOT / "go", env=environment, check=False, timeout=1500)
-                duration = round(time.monotonic() - started, 3)
-                steps_log.append(
-                    {"name": "go_promoted_control_real_providers", "exitCode": int(proc.returncode), "durationSeconds": duration}
-                )
-                if proc.returncode != 0:
-                    exit_code = int(proc.returncode)
+                proc = subprocess.run(command3, cwd=ROOT / "go", env=environment, capture_output=True, text=True, timeout=1500)
+                step = _provider_step("go_promoted_control_real_providers", proc, started, go=True)
+                steps_log.append(step)
+                exit_code = step["exitCode"]
 
             if options.out is not None:
                 out_path = options.out if options.out.is_absolute() else ROOT / options.out

@@ -3,10 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fastapi.testclient import TestClient
 
 from deepseek_infra.core.config import settings
-from deepseek_infra.web.server import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUST_GATEWAY_SRC = REPO_ROOT / "rust/crates/deepseek-gateway/src"
@@ -40,23 +38,3 @@ def test_resilience_read_routes_registered_and_removed_from_inventory() -> None:
     assert ("get", "/api/workspace/resilience/journal") not in python_only
     assert ("get", "/api/workspace/resilience/capacity-forecast") not in python_only
     assert ("get", "/api/workspace/resilience/waves") not in python_only
-
-
-def test_resilience_read_python_oracle_empty_shapes(tmp_settings: Path) -> None:
-    client = TestClient(create_app(), base_url="http://127.0.0.1")
-    headers = _auth_headers()
-
-    journal = client.get("/api/workspace/resilience/journal", headers=headers)
-    assert journal.status_code == 200
-    assert journal.json() == []
-
-    cf = client.get("/api/workspace/resilience/capacity-forecast", headers=headers)
-    assert cf.status_code == 200
-    cf_body = cf.json()
-    assert cf_body["horizonDays"] == 90
-    assert cf_body["targets"] == []
-    assert cf_body["source"] == "durable-forecast-registry"
-
-    waves = client.get("/api/workspace/resilience/waves", headers=headers)
-    assert waves.status_code == 200
-    assert waves.json() == {"schedule": None, "waves": [], "actions": []}

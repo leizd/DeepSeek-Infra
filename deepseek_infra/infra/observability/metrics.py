@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from deepseek_infra.infra.observability.observability import metrics_snapshot
-from deepseek_infra.infra.workspace import backup_recovery_telemetry
+from deepseek_infra.infra.observability import recovery_telemetry
 
 
 def _line(name: str, value: float | int, help_text: str, metric_type: str = "counter") -> list[str]:
@@ -23,7 +23,7 @@ def _recovery_lines(snapshot: dict[str, Any]) -> list[str]:
         "# TYPE deepseek_recovery_jobs gauge",
     ]
     for phase, value in sorted(jobs.items()):
-        if phase in backup_recovery_telemetry.PHASES:
+        if phase in recovery_telemetry.PHASES:
             lines.append(f'deepseek_recovery_jobs{{phase="{phase}"}} {int(value)}')
     counter_metrics = {
         "transferBytes": ("deepseek_recovery_transferred_bytes_total", "Ciphertext bytes transferred by Recovery Jobs."),
@@ -47,7 +47,7 @@ def _recovery_lines(snapshot: dict[str, Any]) -> list[str]:
         "# TYPE deepseek_recovery_stage_duration_seconds histogram",
     ]
     for stage, raw in sorted(durations.items()):
-        if stage not in backup_recovery_telemetry.STAGES or not isinstance(raw, dict):
+        if stage not in recovery_telemetry.STAGES or not isinstance(raw, dict):
             continue
         buckets: dict[str, Any] = dict(raw["buckets"]) if isinstance(raw.get("buckets"), dict) else {}
         for bound, count in buckets.items():
@@ -60,7 +60,7 @@ def _recovery_lines(snapshot: dict[str, Any]) -> list[str]:
         "# TYPE deepseek_recovery_stage_throughput_bytes_per_second summary",
     ]
     for stage, raw in sorted(throughput.items()):
-        if stage not in backup_recovery_telemetry.STAGES or not isinstance(raw, dict):
+        if stage not in recovery_telemetry.STAGES or not isinstance(raw, dict):
             continue
         lines.append(
             f'deepseek_recovery_stage_throughput_bytes_per_second_sum{{stage="{stage}"}} '

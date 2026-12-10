@@ -1,74 +1,25 @@
+"""Static parity checks for the native S4a/S4b backup drain, continuity and rebalance routes.
+
+The Python oracle for these stores (``backup_drain``, ``backup_write_continuity``,
+``backup_replication``) was retired in Wave 2 and archived under the tag
+``archive/python-oracle-<VERSION>``. Native behaviour is pinned by the Rust unit and
+integration tests in ``rust/crates/deepseek-gateway`` plus the frozen vectors under
+``compat/native-runtime/``.
+
+What remains here is a source-level alignment check: the gateway declares the three
+Rust-owned store domains, registers the drain / continuity / rebalance write routes,
+and carries the ``NATIVE_*_WRITE_NOT_OWNED`` error codes that refuse writes unless
+``DEEPSEEK_RUNTIME_MODE=python_disabled``.
+"""
+
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-import pytest
-
-from deepseek_infra.infra.native_runtime.authority import (
-    RUST_DATA_DOMAINS,
-    PythonWriterMechanicallyDeniedError,
-)
-from deepseek_infra.infra.workspace import (
-    backup_drain,
-    backup_replication,
-    backup_write_continuity,
-)
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUST_GATEWAY_LIB = REPO_ROOT / "rust/crates/deepseek-gateway/src/lib.rs"
 OWNERSHIP_CONTRACT = REPO_ROOT / "release/native_runtime_ownership_v1.json"
-
-
-def test_python_s4b_writers_denied_under_python_disabled(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_settings: Path,
-) -> None:
-    for store_id in (
-        "backup_drain_store",
-        "backup_write_continuity_store",
-        "backup_replication_store",
-    ):
-        assert store_id in RUST_DATA_DOMAINS
-
-    monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", "python_disabled")
-
-    with pytest.raises(PythonWriterMechanicallyDeniedError, match="backup_drain_store"):
-        backup_drain.start_target_drain("target_missing", reason="test")
-
-    with pytest.raises(PythonWriterMechanicallyDeniedError, match="backup_drain_store"):
-        backup_drain.cancel_target_drain("target_missing", reason="test")
-
-    with pytest.raises(PythonWriterMechanicallyDeniedError, match="backup_write_continuity_store"):
-        backup_write_continuity.save_write_continuity_state("pol-1", {"policyId": "pol-1"})
-
-    with pytest.raises(PythonWriterMechanicallyDeniedError, match="backup_write_continuity_store"):
-        backup_write_continuity.promote_primary_target("pol-1", "target_x")
-
-    with pytest.raises(PythonWriterMechanicallyDeniedError, match="backup_replication_store"):
-        backup_replication._atomic_write(backup_replication.REBALANCE_DIR / "j.json", {"jobId": "j"})
-
-    assert not backup_drain.DRAIN_DIR.exists()
-    assert not backup_write_continuity.CONTINUITY_DIR.exists()
-    assert not backup_replication.REBALANCE_DIR.exists()
-
-
-def test_python_s4b_writers_allowed_under_python_and_go_modes(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_settings: Path,
-) -> None:
-    for mode in ("python_authoritative", "go_authoritative"):
-        monkeypatch.setenv("DEEPSEEK_RUNTIME_MODE", mode)
-        backup_write_continuity.save_write_continuity_state(
-            f"pol-{mode}",
-            {"schemaVersion": 1, "policyId": f"pol-{mode}", "failoverEpoch": 0},
-        )
-        assert (backup_write_continuity.CONTINUITY_DIR / f"pol-{mode}.json").is_file()
-        backup_replication._atomic_write(
-            backup_replication.REBALANCE_DIR / f"job-{mode}.json",
-            {"jobId": f"job-{mode}", "policyId": "pol-1", "phase": "pending"},
-        )
-        assert (backup_replication.REBALANCE_DIR / f"job-{mode}.json").is_file()
 
 
 def test_rust_s4a_s4b_routes_and_declared_domains_alignment() -> None:

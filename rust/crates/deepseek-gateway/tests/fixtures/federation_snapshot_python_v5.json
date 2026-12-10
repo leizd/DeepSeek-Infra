@@ -1,0 +1,144 @@
+{
+  "sourceCommit": "ebd3b5be296cc03719e2e28da290c56c6242f5e1",
+  "cases": {
+    "local": {
+      "status": 200,
+      "body": {
+        "snapshotSchema": "federation-readiness-snapshot-v1",
+        "fleetId": "local",
+        "wireCompatibility": [
+          "commit-v4",
+          "fastcdc-v3",
+          "object-set-v1",
+          "receipt-v4"
+        ],
+        "availableFailureDomains": [],
+        "forecastHeadroom": null,
+        "costClass": "unknown",
+        "readiness": "UNKNOWN",
+        "status": "OK",
+        "incompatibleWireVersions": [],
+        "missingRequiredWireVersions": [],
+        "generatedAt": "2026-12-08T00:00:00Z",
+        "snapshotDigest": "e0469460ac44194311201a12fb35703ddeda6ec4b1ca6b33c98cbf5335a35412"
+      }
+    },
+    "east-1": {
+      "status": 200,
+      "body": {
+        "snapshotSchema": "federation-readiness-snapshot-v1",
+        "fleetId": "east-1",
+        "wireCompatibility": [
+          "commit-v4",
+          "fastcdc-v3",
+          "object-set-v1",
+          "receipt-v4"
+        ],
+        "availableFailureDomains": [],
+        "forecastHeadroom": null,
+        "costClass": "unknown",
+        "readiness": "UNKNOWN",
+        "status": "OK",
+        "incompatibleWireVersions": [],
+        "missingRequiredWireVersions": [],
+        "generatedAt": "2026-12-08T00:00:00Z",
+        "snapshotDigest": "1314128a218b16d89d3658635831afd928b4b9de20256d0eaa8518e79245b551"
+      }
+    },
+    "first": {
+      "status": 200,
+      "body": {
+        "snapshotSchema": "federation-readiness-snapshot-v1",
+        "fleetId": "first",
+        "wireCompatibility": [
+          "commit-v4",
+          "fastcdc-v3",
+          "object-set-v1",
+          "receipt-v4"
+        ],
+        "availableFailureDomains": [],
+        "forecastHeadroom": null,
+        "costClass": "unknown",
+        "readiness": "UNKNOWN",
+        "status": "OK",
+        "incompatibleWireVersions": [],
+        "missingRequiredWireVersions": [],
+        "generatedAt": "2026-12-08T00:00:00Z",
+        "snapshotDigest": "cdabf128f335421375f0a71769f88f81f599bf0c3c50dad9a774a24d3915e731"
+      }
+    },
+    "0": {
+      "status": 200,
+      "body": {
+        "snapshotSchema": "federation-readiness-snapshot-v1",
+        "fleetId": "0",
+        "wireCompatibility": [
+          "commit-v4",
+          "fastcdc-v3",
+          "object-set-v1",
+          "receipt-v4"
+        ],
+        "availableFailureDomains": [],
+        "forecastHeadroom": null,
+        "costClass": "unknown",
+        "readiness": "UNKNOWN",
+        "status": "OK",
+        "incompatibleWireVersions": [],
+        "missingRequiredWireVersions": [],
+        "generatedAt": "2026-12-08T00:00:00Z",
+        "snapshotDigest": "93ca027ee33b9ad33e7736574dab0c8fcc64ffa633d95c4b227f890d858e5505"
+      }
+    },
+    "Local ": {
+      "status": 200,
+      "body": {
+        "snapshotSchema": "federation-readiness-snapshot-v1",
+        "fleetId": "Local",
+        "wireCompatibility": [
+          "commit-v4",
+          "fastcdc-v3",
+          "object-set-v1",
+          "receipt-v4"
+        ],
+        "availableFailureDomains": [],
+        "forecastHeadroom": null,
+        "costClass": "unknown",
+        "readiness": "UNKNOWN",
+        "status": "OK",
+        "incompatibleWireVersions": [],
+        "missingRequiredWireVersions": [],
+        "generatedAt": "2026-12-08T00:00:00Z",
+        "snapshotDigest": "9e5ef0dfbddc40ac14010204432ca94234a94d619e661919b24944598576e9e4"
+      }
+    },
+    "东区": {
+      "status": 200,
+      "body": {
+        "snapshotSchema": "federation-readiness-snapshot-v1",
+        "fleetId": "东区",
+        "wireCompatibility": [
+          "commit-v4",
+          "fastcdc-v3",
+          "object-set-v1",
+          "receipt-v4"
+        ],
+        "availableFailureDomains": [],
+        "forecastHeadroom": null,
+        "costClass": "unknown",
+        "readiness": "UNKNOWN",
+        "status": "OK",
+        "incompatibleWireVersions": [],
+        "missingRequiredWireVersions": [],
+        "generatedAt": "2026-12-08T00:00:00Z",
+        "snapshotDigest": "1a7e76a714fc913e2a45dfd857e76563ceedc4bfa2435b27c9d311184328787a"
+      }
+    },
+    "   ": {
+      "status": 500,
+      "body": {
+        "error": "Server error",
+        "code": "internal"
+      }
+    }
+  }
+}

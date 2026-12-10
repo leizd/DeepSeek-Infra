@@ -305,6 +305,7 @@ succeeds. For development setup and quality gates, see [AGENTS.md](../AGENTS.md)
 - `docs/evidence/rag-document-preparation-parity-v5.0.0.json`
 - `docs/evidence/rag-vector-binary-parity-v5.0.0.json`
 - `docs/evidence/rust-coverage-v5.0.0.json`
+- `docs/evidence/native-s3-provider-recovery-v5.0.0.json` (generated and verified by current CI)
 - `docs/evidence/rust-sidecar-performance-v5.0.0.json`
 - `docs/evidence/packed-delta-s3-v5.0.0.json`
 - `docs/evidence/object-set-s3-v5.0.0.json`

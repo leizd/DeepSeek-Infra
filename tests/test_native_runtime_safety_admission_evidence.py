@@ -4,7 +4,7 @@ import copy
 import json
 from pathlib import Path
 
-from deepseek_infra.infra.workspace import evidence_proof
+from deepseek_infra.infra.diagnostics import evidence_proof
 from scripts.native_runtime_contract import validate_corpus
 
 

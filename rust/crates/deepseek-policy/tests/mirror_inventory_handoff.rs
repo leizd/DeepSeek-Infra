@@ -61,7 +61,7 @@ impl Fixture {
         let result = Command::new(python)
             .current_dir(repo)
             .env("PYTHONUTF8", "1")
-            .args(["-c", "from pathlib import Path; import sys; from scripts.native_mirror_handoff import export_and_fence; export_and_fence(Path(sys.argv[1]), Path(sys.argv[2]), 'native-transfer-1', Path(sys.argv[3]))"])
+            .args(["scripts/archived_workspace_oracle.py", "from pathlib import Path; import sys; from scripts.native_mirror_handoff import export_and_fence; export_and_fence(Path(sys.argv[1]), Path(sys.argv[2]), 'native-transfer-1', Path(sys.argv[3]))"])
             .args([&source, &target, &manifest])
             .output()
             .unwrap();
@@ -197,7 +197,7 @@ fn real_offline_handback_preserves_age_consumers_and_native_writer_denial() {
         .current_dir(repo)
         .env("PYTHONUTF8", "1")
         .env("DEEPSEEK_RUNTIME_MODE", "python_authoritative")
-        .args(["-c", code])
+        .args(["scripts/archived_workspace_oracle.py", code])
         .args([&fixture.source, &fixture.target, &fixture.manifest])
         .output()
         .unwrap();

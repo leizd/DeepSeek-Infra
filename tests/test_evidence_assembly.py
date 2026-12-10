@@ -21,18 +21,31 @@ from deepseek_infra.infra.diagnostics.evidence_inventory import (
     evidence_specs,
 )
 from deepseek_infra.infra.diagnostics.evidence_manifest import sha256_of, validate_manifest_checksum
-from deepseek_infra.infra.workspace import backup_control, federation_runtime_proof
+from deepseek_infra.infra.diagnostics import evidence_proof, typed_proof_contracts
+from deepseek_infra.infra.diagnostics.native_s3_evidence import REPORT_SCHEMA, REQUIRED_CASES
 from scripts import generate_release_evidence
 from scripts.verify_release_package import verify_release_package
-from .test_backup_476_predictive_proof import _valid_proof
-from .test_backup_480_federated_dr_proof import _proof_fixture as _valid_federated_dr_proof
-from .test_backup_480_federated_replica_proof import _proof_fixture as _valid_federated_replica_proof
-from .test_backup_480_federation_trust_proof import _trust_proof_fixture as _valid_federation_trust_proof
-from .test_backup_480_federation_runtime_proof import _valid_proof as _valid_federation_runtime_proof
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
 REVISION = "a" * 40
+
+# Typed proofs are replayed from the frozen compat vectors (the Python engine that
+# produced them was retired in Wave 2; see typed_proof_contracts). Scenario -> vector.
+_FROZEN_PROOF_VECTORS = {
+    "real-two-fleet-four-minio-signed-federation-trust": ("v12", "federation_trust_proof_vector.json"),
+    "real-two-fleet-four-minio-signed-federation-replica": ("v10", "federated_replica_proof_vector.json"),
+    "real-two-fleet-four-minio-signed-federation-dr": ("v11", "federated_dr_proof_vector.json"),
+}
+_FROZEN_PREDICTIVE = ("v8", "predictive_planning_proof_vector.json")
+_FROZEN_RUNTIME = ("v5", "federation_runtime_proof_vector.json")
+
+
+def _frozen_proof(vector: tuple[str, str]) -> dict[str, object]:
+    path = ROOT / "compat" / "native-runtime" / vector[0] / "evidence" / vector[1]
+    proof: dict[str, object] = json.loads(path.read_text(encoding="utf-8"))["valid_proof"]
+    assert proof["proofDigest"]
+    return proof
 
 
 @pytest.fixture(autouse=True)
@@ -40,8 +53,22 @@ def _isolate_evidence_assembly_state(tmp_settings: Path) -> None:
     del tmp_settings
 
 
-def test_evidence_assembly_uses_isolated_control_state(tmp_path: Path) -> None:
-    assert backup_control.CONTROL_DB == tmp_path / ".backup-control" / "control.sqlite3"
+def test_typed_proof_scenarios_are_all_served_by_frozen_vectors() -> None:
+    """Every evidence scenario that requires a typed proof must map to a frozen vector,
+    so the assembly test never depends on a retired Python proof builder."""
+    from deepseek_infra.infra.diagnostics.evidence_inventory import FEDERATION_RUNTIME_REQUIRED_CHECKS
+
+    scenarios = {spec.scenario for spec in evidence_specs(required_only=False) if spec.payload_kind == "proof" and spec.required_checks}
+    assert scenarios == set(_FROZEN_PROOF_VECTORS) | {"real-three-minio-predictive-planning"}
+    for scenario, vector in _FROZEN_PROOF_VECTORS.items():
+        spec = next(s for s in evidence_specs(required_only=False) if s.scenario == scenario)
+        proof = _frozen_proof(vector)
+        for check_name in spec.required_checks:
+            if check_name in FEDERATION_RUNTIME_REQUIRED_CHECKS:
+                evidence = _frozen_proof(_FROZEN_RUNTIME)
+            else:
+                evidence = proof
+            assert evidence_proof.validate_check(check_name, {"status": "PASS", "evidence": evidence}) == [], (scenario, check_name)
 
 
 def _context() -> dict[str, object]:
@@ -77,47 +104,25 @@ def _payload(*, revision: str = REVISION, ci_revision: str = REVISION) -> dict[s
 def _producer_downloads(tmp_path: Path) -> tuple[Path, Path]:
     source = tmp_path / "source"
     downloads = tmp_path / "downloads"
-    replica_patcher = pytest.MonkeyPatch()
-    try:
-        replica_proof = _valid_federated_replica_proof(
-            tmp_path / "proof-fixtures" / "replica",
-            replica_patcher,
-        )["proof"]
-    finally:
-        replica_patcher.undo()
-    dr_patcher = pytest.MonkeyPatch()
-    try:
-        dr_proof = _valid_federated_dr_proof(tmp_path / "proof-fixtures" / "dr", dr_patcher)["proof"]
-    finally:
-        dr_patcher.undo()
-    federation_proofs = {
-        "real-two-fleet-four-minio-signed-federation-trust": _valid_federation_trust_proof(
-            tmp_path / "proof-fixtures" / "trust"
-        )["proof"],
-        "real-two-fleet-four-minio-signed-federation-replica": replica_proof,
-        "real-two-fleet-four-minio-signed-federation-dr": dr_proof,
-    }
-    for spec in evidence_specs():
+    federation_proofs = {scenario: _frozen_proof(vector) for scenario, vector in _FROZEN_PROOF_VECTORS.items()}
+    federation_runtime = _frozen_proof(_FROZEN_RUNTIME)
+    predictive = _frozen_proof(_FROZEN_PREDICTIVE)
+    for spec in evidence_specs(required_only=False):
         path = source / spec.path(VERSION)
         path.parent.mkdir(parents=True, exist_ok=True)
         if spec.payload_kind == "proof":
             if spec.required_checks:
-                typed = federation_proofs[spec.scenario] if spec.scenario is not None and spec.scenario in federation_proofs else _valid_proof()
-                checks = {
-                    name: {
-                        "status": "PASS",
-                        "evidence": (
-                            {"endpoints": ["http://minio-a", "http://minio-b", "http://minio-c"]}
-                            if name == "realThreeMinioPredictivePlanningE2E"
-                            else (
-                                _valid_federation_runtime_proof()
-                                if name in federation_runtime_proof.FEDERATION_RUNTIME_PROOF_CHECKS
-                                else typed
-                            )
-                        ),
-                    }
-                    for name in spec.required_checks
-                }
+                checks = {}
+                for name in spec.required_checks:
+                    if name in typed_proof_contracts.FEDERATION_RUNTIME_PROOF_CHECKS:
+                        evidence = federation_runtime
+                    elif spec.scenario in federation_proofs:
+                        evidence = federation_proofs[spec.scenario]
+                    elif name == "realThreeMinioPredictivePlanningE2E":
+                        evidence = {"endpoints": ["http://minio-a", "http://minio-b", "http://minio-c"]}
+                    else:
+                        evidence = predictive
+                    checks[name] = {"status": "PASS", "evidence": evidence}
             else:
                 checks = {"assemblyExactProof": {"status": "PASS", "evidence": {"source": "test"}}}
             payload: dict[str, object] = {
@@ -128,8 +133,12 @@ def _producer_downloads(tmp_path: Path) -> tuple[Path, Path]:
             }
         else:
             payload = _payload()
+            if spec.producer == "native-s3-transport":
+                payload.update(schema=REPORT_SCHEMA, ok=True, steps=[
+                    {"name": name, "exitCode": 0, "passedCases": sorted(cases)} for name, cases in REQUIRED_CASES.items()
+                ])
         path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
-    storage_specs = [spec for spec in evidence_specs() if spec.producer == "storage-control-plane-minio-e2e"]
+    storage_specs = [spec for spec in evidence_specs(required_only=False) if spec.producer == "storage-control-plane-minio-e2e"]
     proof_specs = [spec for spec in storage_specs if spec.payload_kind == "proof"]
     report_spec = next(spec for spec in storage_specs if spec.payload_kind == "report")
     report_path = source / report_spec.path(VERSION)
@@ -150,7 +159,7 @@ def _producer_downloads(tmp_path: Path) -> tuple[Path, Path]:
         spec.scenario: list(spec.required_checks or ("assemblyExactProof",)) for spec in proof_specs
     }
     report_path.write_text(json.dumps(report) + "\n", encoding="utf-8")
-    for producer in evidence_producers():
+    for producer in evidence_producers(required_only=False):
         prepare_producer_artifact(
             source,
             downloads / f"evidence-producer-{producer}",
@@ -362,8 +371,8 @@ def test_producer_descriptor_validation_reports_metadata_and_ownership_errors(tm
 def test_assembly_writes_detached_checksum_and_rejects_tampering(tmp_path: Path) -> None:
     output = _assembled(tmp_path)
     preflight = json.loads((output / f"preflight-v{VERSION}.json").read_text(encoding="utf-8"))
-    assert preflight["checks"]["assembledEvidenceIncludesExactAutonomousProof"] == "PASS"
-    assert preflight["checks"]["missingAutonomousProofFailsAssembly"] == "PASS"
+    assert preflight["checks"]["nativeS3ProviderExecutionsValidated"] == "PASS"
+    assert "assembledEvidenceIncludesExactAutonomousProof" not in preflight["checks"]
     manifest = output / "docs" / "evidence" / f"evidence-manifest-v{VERSION}.json"
     assert validate_manifest_checksum(manifest) == []
     manifest.write_text(manifest.read_text(encoding="utf-8") + " ", encoding="utf-8")

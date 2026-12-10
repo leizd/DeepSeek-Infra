@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from deepseek_infra.infra.workspace import evidence_proof
+from deepseek_infra.infra.diagnostics import evidence_proof
 from scripts.native_runtime_contract import validate_corpus
 
 
@@ -17,7 +17,7 @@ SOURCE_COMMIT = "a37735c68398fc8f795babaa269e2de6a5acd567"
 
 
 def test_wave_crash_validator_ast_matches_frozen_4_8_0() -> None:
-    current = ast.parse((ROOT / "deepseek_infra/infra/workspace/evidence_proof.py").read_text(encoding="utf-8"))
+    current = ast.parse((ROOT / "deepseek_infra/infra/diagnostics/evidence_proof.py").read_text(encoding="utf-8"))
     frozen = ast.parse(
         subprocess.check_output(
             ["git", "show", f"{SOURCE_COMMIT}:deepseek_infra/infra/workspace/evidence_proof.py"],

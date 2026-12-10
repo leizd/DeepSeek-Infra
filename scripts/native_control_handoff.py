@@ -20,7 +20,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any
 
-from deepseek_infra.infra.workspace import backup_control_authority
+from deepseek_infra.infra.native_runtime import legacy_control_checkpoint
 
 EXPORT_SCHEMA = "python-control-inventory-export-v1"
 TARGET_EXPORT_SCHEMA = "python-control-inventory-export-v2"
@@ -428,9 +428,9 @@ def _read_checkpoint(path: Path) -> dict[str, Any]:
         )
         if not isinstance(checkpoint, dict):
             raise HandoffError("checkpoint must be an object")
-        backup_control_authority.verify_authority_checkpoint_integrity(checkpoint)
+        legacy_control_checkpoint.verify_authority_checkpoint_integrity(checkpoint)
         return checkpoint
-    except (OSError, ValueError, TypeError, backup_control_authority.AppError) as exc:
+    except (OSError, ValueError, TypeError, legacy_control_checkpoint.AppError) as exc:
         raise HandoffError("invalid authority checkpoint") from exc
 
 
@@ -576,8 +576,8 @@ def _check_source(conn: sqlite3.Connection, checkpoint: dict[str, Any], domain: 
         raise HandoffError("unsettled source lifecycle intent")
     _, _, _, checkpoint_field, _ = _DOMAINS[domain]
     sanitize = (
-        backup_control_authority.sanitize_policy_for_authority
-        if domain == "policy" else backup_control_authority.sanitize_target_for_authority
+        legacy_control_checkpoint.sanitize_policy_for_authority
+        if domain == "policy" else legacy_control_checkpoint.sanitize_target_for_authority
     )
     raw_payloads = [
         json.loads(str(row["payload_json"]), object_pairs_hook=_strict_object, parse_constant=_reject_nonfinite)

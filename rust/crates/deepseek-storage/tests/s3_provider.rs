@@ -13,9 +13,14 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWrite;
 
 fn minio_configured() -> bool {
-    std::env::var("DEEPSEEK_NATIVE_S3_ENDPOINTS")
+    let configured = std::env::var("DEEPSEEK_NATIVE_S3_ENDPOINTS")
         .ok()
-        .is_some_and(|value| !value.trim().is_empty())
+        .is_some_and(|value| !value.trim().is_empty());
+    assert!(
+        configured || std::env::var("DEEPSEEK_REQUIRE_REAL_S3_TESTS").as_deref() != Ok("1"),
+        "required MinIO endpoints are missing"
+    );
+    configured
 }
 
 fn endpoints() -> Vec<String> {
@@ -634,6 +639,11 @@ async fn versioned_verified_read_keeps_the_exact_observed_bytes_after_overwrite(
         .ok()
         .map(|value| value.parse::<usize>().unwrap())
     else {
+        assert_ne!(
+            std::env::var("DEEPSEEK_REQUIRE_REAL_S3_TESTS").as_deref(),
+            Ok("1"),
+            "required versioned MinIO endpoint is missing"
+        );
         return;
     };
     let transport = store(&endpoints()[index]);

@@ -193,7 +193,10 @@ def _build_downloads(tmp_path: Path, *, head: str = "a" * 40, release: str = CUR
             "status": "PASS",
             "testedRevision": head,
             "sourceTreeDirty": False,
-            "steps": [{"name": step, "exitCode": 0} for step in assembler.REQUIRED_PROVIDER_STEPS],
+            "steps": [
+                {"name": name, "exitCode": 0, "passedCases": sorted(cases)}
+                for name, cases in assembler.REQUIRED_CASES.items()
+            ],
         },
     )
     _write_json(

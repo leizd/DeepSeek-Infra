@@ -54,7 +54,10 @@ def _make_evidence_suite(tmp_path: Path, *, head: str) -> dict[str, Path]:
             "status": "PASS",
             "testedRevision": head,
             "sourceTreeDirty": False,
-            "steps": [{"name": step, "exitCode": 0} for step in assembler.REQUIRED_PROVIDER_STEPS],
+            "steps": [
+                {"name": name, "exitCode": 0, "passedCases": sorted(cases)}
+                for name, cases in assembler.REQUIRED_CASES.items()
+            ],
         },
     )
     all_counters = {

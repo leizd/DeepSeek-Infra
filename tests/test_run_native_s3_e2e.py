@@ -4,15 +4,21 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from subprocess import CompletedProcess
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from scripts import run_native_s3_e2e as s3_e2e
+from deepseek_infra.infra.diagnostics.native_s3_evidence import REQUIRED_CASES, complete_provider_run, valid_provider_report
 
 
 def test_build_report_passes_only_when_all_steps_pass() -> None:
+    steps = [
+        {"name": name, "exitCode": 0, "durationSeconds": 1.2, "passedCases": sorted(cases)}
+        for name, cases in REQUIRED_CASES.items()
+    ]
     passed = s3_e2e.build_report(
         worker_sha256="a" * 64,
         worker_bytes=1024,
@@ -20,14 +26,17 @@ def test_build_report_passes_only_when_all_steps_pass() -> None:
         federation_node_bytes=2048,
         cargo_version="cargo 1.85.0",
         go_version="go version go1.27.1 linux/amd64",
-        steps=[
-            {"name": "rust_s3_provider", "exitCode": 0, "durationSeconds": 1.2},
-            {"name": "rust_federation_two_fleet_provider", "exitCode": 0, "durationSeconds": 3.4},
-        ],
+        steps=steps,
     )
     assert passed["schema"] == s3_e2e.REPORT_SCHEMA
     assert passed["ok"] is True
     assert passed["status"] == "PASS"
+    assert valid_provider_report(passed)
+    assert not valid_provider_report({**passed, "status": "FAIL"})
+    legacy_steps = [{"name": name, "exitCode": 0} for name in REQUIRED_CASES]
+    assert valid_provider_report({**passed, "steps": legacy_steps}, require_case_results=False)
+    assert not valid_provider_report({**passed, "steps": legacy_steps})
+    assert not valid_provider_report({**passed, "steps": [legacy_steps[0], *legacy_steps[:-1]]}, require_case_results=False)
     assert passed["binaries"]["deepseek-federation-node"]["sha256"] == "b" * 64
 
     failed = s3_e2e.build_report(
@@ -37,13 +46,29 @@ def test_build_report_passes_only_when_all_steps_pass() -> None:
         federation_node_bytes=2048,
         cargo_version="cargo 1.85.0",
         go_version="go version go1.27.1 linux/amd64",
-        steps=[
-            {"name": "rust_s3_provider", "exitCode": 0, "durationSeconds": 1.2},
-            {"name": "rust_federation_two_fleet_provider", "exitCode": 1, "durationSeconds": 0.5},
-        ],
+        steps=[{**steps[0], "exitCode": 1}, *steps[1:]],
     )
     assert failed["ok"] is False
     assert failed["status"] == "FAIL"
+    assert not complete_provider_run(None)
+    assert not complete_provider_run(steps[:-1])
+    assert not complete_provider_run([steps[0], *steps[:-1]])
+    assert not complete_provider_run([None, *steps[1:]])
+    assert not complete_provider_run([{**steps[0], "passedCases": ""}, *steps[1:]])
+    assert not complete_provider_run([{**steps[0], "passedCases": [1]}, *steps[1:]])
+    assert not complete_provider_run([{**steps[0], "passedCases": []}, *steps[1:]])
+    assert not complete_provider_run([{**steps[0], "passedCases": ["f", "f"]}, *steps[1:]])
+
+
+def test_go_success_requires_named_tests_and_rejects_skips() -> None:
+    suite = "go_promoted_control_real_providers"
+    events = [json.dumps({"Action": "pass", "Test": name}) for name in REQUIRED_CASES[suite]]
+    process = CompletedProcess([], 0, "\n".join(events), "")
+    assert s3_e2e._provider_step(suite, process, 0, go=True)["exitCode"] == 0
+    process.stdout = "\n".join([*events, '{"Action":"skip","Test":"child"}'])
+    assert s3_e2e._provider_step(suite, process, 0, go=True)["exitCode"] == 1
+    process.stdout = '{"Action":"pass","Package":"worker"}'
+    assert s3_e2e._provider_step(suite, process, 0, go=True)["exitCode"] == 1
 
 
 def test_main_provisions_five_buckets_writes_report_and_fails_closed(
@@ -92,12 +117,15 @@ def test_main_provisions_five_buckets_writes_report_and_fails_closed(
     executed_envs: list[dict[str, str]] = []
     executed_cmds: list[list[str]] = []
 
-    def fake_run_guarded(cmd: list[str], *, cwd: Path, env: dict[str, str], check: bool, timeout: int) -> Any:
-        _ = cwd, check, timeout
-        if "--nocapture" in cmd:
+    def fake_run_guarded(cmd: list[str], *, cwd: Path, env: dict[str, str], timeout: int, **kwargs: Any) -> Any:
+        _ = cwd, timeout
+        stdout = ""
+        if kwargs.get("capture_output"):
             executed_envs.append(dict(env))
             executed_cmds.append(list(cmd))
-        return SimpleNamespace(returncode=0, stdout="")
+            suite = f"rust_{cmd[-1]}"
+            stdout = "\n".join(f"test {name} ... ok" for name in REQUIRED_CASES[suite])
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
 
     real_subproc_run = s3_e2e.subprocess.run
 
@@ -113,7 +141,7 @@ def test_main_provisions_five_buckets_writes_report_and_fails_closed(
         if cmd[:2] == ["go", "test"]:
             executed_envs.append(dict(kwargs["env"]))
             executed_cmds.append(list(cmd))
-            return SimpleNamespace(returncode=2, stdout="")
+            return SimpleNamespace(returncode=2, stdout="", stderr="")
         raise AssertionError(f"unexpected subprocess command: {cmd}")
 
     monkeypatch.setattr(s3_e2e, "cache_environment", lambda root, toolchain="current": {"PATH": "x"})

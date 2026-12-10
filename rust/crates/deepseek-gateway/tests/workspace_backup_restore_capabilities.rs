@@ -1,16 +1,12 @@
 //! `GET /api/workspace/backups/capabilities` through the production router.
 //!
-//! The original body mixes constants with two capability probes: the optional
-//! backup-crypto helper and the external stateless-MCP contributor. The oracle
-//! runs with a crypto-helper stub file (so Python also advertises encryption) and
-//! with the same stateless-MCP HTTP endpoint as the native edge; the external
-//! probe is exercised both unset (unavailable) and against a real local HTTP
-//! endpoint (available).
+//! Pinned against the frozen 5.0.0 contract in both stateless-MCP contributor
+//! probe states (unavailable when `STATELESS_MCP_BACKUP_URL` is unset, and
+//! available against a real local HTTP endpoint).
 
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -197,14 +193,6 @@ impl Drop for StatelessMcpServer {
     }
 }
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("repo root")
-        .to_path_buf()
-}
-
 fn tree(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
     walk(root, root, &mut found);
@@ -234,110 +222,64 @@ struct Case {
     name: &'static str,
     method: &'static str,
     token: bool,
+    expected_status: u16,
+    expected_body: &'static str,
+    expected_allow: &'static str,
+    expected_acam: &'static str,
 }
+
+const EXPECTED_CAPABILITIES_UNAVAILABLE: &str = concat!(
+    r#"{"ok":true,"schemaVersion":"deepseek-workspace-backup.v1","purpose":"restorable-backup","#,
+    r#""encrypted":true,"encryptedBackupAvailable":true,"formats":["age-v1"],"#,
+    r#""protectionModes":["none","passphrase","age-recipient"],"integrityVerified":true,"#,
+    r#""modes":["full","project"],"restoreModes":["merge","project-copy","replace-empty"],"#,
+    r#""coveragePolicies":["strict","best-effort"],"#,
+    r#""includedByDefault":["projects","project-files","artifacts","memory","media","custom-skills-and-packs","automations","reminders"],"#,
+    r#""optionalHistory":["agent-checkpoints","a2a-tasks","traces-and-run-history"],"#,
+    r#""restoreProjection":{"projects":{"granularity":"project"},"project-files":{"granularity":"contributor"},"artifacts":{"granularity":"contributor"},"memory":{"granularity":"contributor"},"media":{"granularity":"contributor"},"custom-skills-and-packs":{"granularity":"contributor"},"automations":{"granularity":"contributor"},"reminders":{"granularity":"contributor"},"agent-checkpoints":{"granularity":"contributor"},"a2a-tasks":{"granularity":"contributor"},"traces-and-run-history":{"granularity":"contributor"},"frontend":{"granularity":"contributor"},"stateless-mcp":{"granularity":"contributor"}},"#,
+    r#""externalContributors":[{"id":"stateless-mcp","available":false,"schemaVersion":1,"reason":"service unavailable"}],"#,
+    r#""alwaysExcluded":[".auth-token",".env","active tasks","api-key","api_key","auth-token","bearer-token","credentials","credentials.json","rebuildable indexes","runtime locks","tavily-key"],"#,
+    r#""limits":{"maxPackageBytes":2000000000,"maxExpandedBytes":5000000000,"maxEntries":10000,"maxPathLength":240}}"#
+);
 
 const CASES: &[Case] = &[
     Case {
         name: "get",
         method: "GET",
         token: true,
+        expected_status: 200,
+        expected_body: EXPECTED_CAPABILITIES_UNAVAILABLE,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "put-method-not-allowed",
         method: "PUT",
         token: true,
+        expected_status: 405,
+        expected_body: r#"{"detail":"Method Not Allowed"}"#,
+        expected_allow: "OPTIONS",
+        expected_acam: "",
     },
     Case {
         name: "options-global",
         method: "OPTIONS",
         token: true,
+        expected_status: 204,
+        expected_body: "",
+        expected_allow: "",
+        expected_acam: "GET, POST, PATCH, DELETE, OPTIONS",
     },
     Case {
         name: "no-token",
         method: "GET",
         token: false,
+        expected_status: 401,
+        expected_body: r#"{"error":"Auth required","code":"unauthorized"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
 ];
-
-fn write_crypto_helper(directory: &Path) -> PathBuf {
-    let helper = directory.join("backup-crypto");
-    std::fs::write(&helper, b"#!/bin/sh\nexit 0\n").expect("helper");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut permissions = std::fs::metadata(&helper).expect("metadata").permissions();
-        permissions.set_mode(0o755);
-        std::fs::set_permissions(&helper, permissions).expect("chmod");
-    }
-    helper
-}
-
-fn oracle(root: &Path, helper: &Path, stateless_url: Option<&str>, cases: &[Case]) -> Vec<Value> {
-    let script = r#"
-import json, sys
-from fastapi.testclient import TestClient
-from deepseek_infra.web.server import create_app
-data = json.load(sys.stdin)
-client = TestClient(create_app(), base_url="http://127.0.0.1", raise_server_exceptions=False)
-results = []
-for case in data["cases"]:
-    headers = {"Host": "127.0.0.1"}
-    if case["token"]:
-        headers["Authorization"] = "Bearer " + data["token"]
-    try:
-        response = client.request(case["method"], "/api/workspace/backups/capabilities", headers=headers)
-        results.append({"name": case["name"], "status": response.status_code, "body": response.text,
-                        "allow": response.headers.get("allow", ""),
-                        "acam": response.headers.get("access-control-allow-methods", "")})
-    except Exception as error:
-        results.append({"name": case["name"], "status": 599, "body": type(error).__name__, "allow": "", "acam": ""})
-client.close()
-print(json.dumps(results))
-"#;
-    let payload = json!({
-        "token": TEST_TOKEN,
-        "cases": cases.iter().map(|case| json!({
-            "name": case.name,
-            "method": case.method,
-            "token": case.token,
-        })).collect::<Vec<_>>(),
-    });
-    let mut command = Command::new("python");
-    command
-        .arg("-c")
-        .arg(script)
-        .current_dir(repo_root())
-        .env("DEEPSEEK_INFRA_ROOT", root)
-        .env("AUTH_TOKEN", TEST_TOKEN)
-        .env("DEEPSEEK_BACKUP_CRYPTO_HELPER", helper);
-    match stateless_url {
-        Some(url) => {
-            command.env("STATELESS_MCP_BACKUP_URL", url);
-        }
-        None => {
-            command.env_remove("STATELESS_MCP_BACKUP_URL");
-        }
-    }
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("python");
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(payload.to_string().as_bytes())
-        .expect("write oracle input");
-    let output = child.wait_with_output().expect("oracle");
-    assert!(
-        output.status.success(),
-        "oracle failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    serde_json::from_slice(&output.stdout).expect("oracle json")
-}
 
 fn parse_body(bytes: &[u8]) -> Value {
     if bytes.is_empty() {
@@ -351,36 +293,26 @@ fn parse_body(bytes: &[u8]) -> Value {
 async fn backup_restore_capabilities_match_the_oracle_in_both_probe_states() {
     let _lock = EnvLock::acquire();
     let fixture = Fixture::new();
-    let crypto_home = tempfile::tempdir().expect("crypto helper");
-    let helper = write_crypto_helper(crypto_home.path());
     let root = fixture.root.path().to_path_buf();
 
-    // Probe state 1: no stateless-MCP endpoint configured; both sides answer the
+    // Probe state 1: no stateless-MCP endpoint configured; answers the
     // "service unavailable" contributor shape.
-    let expected = oracle(&root, &helper, None, CASES);
     let baseline = tree(&root);
-    for (case, want) in CASES.iter().zip(expected.iter()) {
-        assert_eq!(want["name"].as_str(), Some(case.name), "oracle order");
+    for case in CASES {
         let (status, body, allow, acam) = fixture.request(case.method, case.token).await;
-        assert_eq!(
-            status.as_u16(),
-            want["status"].as_u64().expect("oracle status") as u16,
-            "{}",
-            case.name
-        );
-        let want_body: Value =
-            serde_json::from_str(want["body"].as_str().unwrap_or_default()).unwrap_or(Value::Null);
+        assert_eq!(status.as_u16(), case.expected_status, "{}", case.name);
+        let want_body: Value = serde_json::from_str(case.expected_body).unwrap_or(Value::Null);
         assert_eq!(parse_body(&body), want_body, "{}", case.name);
         assert_eq!(
             allow.as_deref().unwrap_or(""),
-            want["allow"].as_str().unwrap_or(""),
+            case.expected_allow,
             "{}: allow",
             case.name
         );
         if case.method == "OPTIONS" {
             assert_eq!(
                 acam.as_deref().unwrap_or(""),
-                want["acam"].as_str().unwrap_or(""),
+                case.expected_acam,
                 "{}: access-control-allow-methods",
                 case.name
             );
@@ -392,16 +324,16 @@ async fn backup_restore_capabilities_match_the_oracle_in_both_probe_states() {
         "the capability probe created or removed files"
     );
 
-    // Probe state 2: a real external contributor endpoint is configured for both
-    // sides; the contributor must report available.
+    // Probe state 2: a real external contributor endpoint is configured;
+    // the contributor must report available.
     let server = StatelessMcpServer::start();
     let url = server.url();
-    let _env = EnvGuard::set(&[("STATELESS_MCP_BACKUP_URL", url.clone())]);
-    let expected_available = oracle(&root, &helper, Some(&url), &CASES[..1]);
-    let want_available = &expected_available[0];
-    let want_body: Value =
-        serde_json::from_str(want_available["body"].as_str().unwrap_or_default())
-            .unwrap_or(Value::Null);
+    let _env = EnvGuard::set(&[("STATELESS_MCP_BACKUP_URL", url)]);
+    let mut want_body: Value =
+        serde_json::from_str(EXPECTED_CAPABILITIES_UNAVAILABLE).expect("golden json");
+    want_body["externalContributors"] = json!([
+        {"id": "stateless-mcp", "available": true, "schemaVersion": 1}
+    ]);
     let (status, native_body, _, _) = fixture.request("GET", true).await;
     assert_eq!(status, StatusCode::OK);
     let native = parse_body(&native_body);

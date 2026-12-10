@@ -110,16 +110,16 @@ WantedBy=multi-user.target
 - 模板：[.env.example](../.env.example)（核心变量带注释）；完整清单见 README「环境变量」。
 - 数据目录：`DEEPSEEK_INFRA_ROOT`（优先，`DEEPSEEK_MOBILE_ROOT` 向后兼容；容器内默认 `/data`；裸机默认仓库根目录）。各子目录含义见 README「本地数据与隐私」。
 - 外接 MCP server（v2.2.1）：默认关闭。启用时设置 `MCP_CLIENT_ENABLED=1` 与 `MCP_CLIENT_SERVERS='[{"name":"docs","url":"http://127.0.0.1:9001/mcp"}]'`，只连接可信地址；上线前用 `GET /api/mcp/external/tools` 核对 bridged tools、风险等级和审批要求。v2.2.2 起，Agent 和 `/mcp tools/call` 两条入口都会在外部 MCP executor 内部再次执行 ToolPolicy。
-- 升级：换新镜像 tag 重新 `up -d` 即可；数据目录内的 SQLite schema 由各模块幂等迁移，跨小版本升级无需手工步骤。升级前推荐用“备份与恢复”界面或 `python scripts/backup_workspace.py --out workspace.dsibackup` 生成并校验可移植备份。
+- 升级：换新镜像 tag 重新 `up -d` 即可；数据目录内的 SQLite schema 由各模块幂等迁移，跨小版本升级无需手工步骤。升级前在“备份与恢复”界面生成并校验可移植备份。
 
 ### 4.4.2 加密备份、外部覆盖与崩溃恢复策略
 
 - **在线备份（推荐）**：优先使用 age 保护的 `.dsibackup.age`。运行时在跨进程 Mutation Gate 下记录 Contributor generation，流式复制后再次核对；ZIP 直接进入 Rust helper 的加密流，不发布最终明文包。SQLite 使用 backup API，逐文件校验，并排除 `.env`、`.auth-token`、API Key、缓存、PID 与锁。
-- **恢复**：先运行 `python scripts/restore_workspace.py workspace.dsibackup --inspect`。浏览器参与的包必须通过 UI 的协调式 Prepare / Frontend Prepared / Commit / Complete 流程；服务端不会再用旧单调用 API 提前提交浏览器恢复。无浏览器状态的 CLI 包仍可 `--apply --mode merge`。
+- **恢复**：在“备份与恢复”界面选择归档并检查预览。含浏览器状态的归档通过 Prepare / Frontend Prepared / Commit / Complete 流程恢复。旧 Python CLI 的重放步骤见 [归档说明](../scripts/archive/README.md)。
 - **崩溃恢复**：`.restore-staging/<restoreId>/transaction.json` 记录 Contributor 准备、目录交换和 rollback 路径，`.workspace-restore-fence.json` 阻止普通写入，`.workspace-mutation.lock` 在 Web、CLI 和后台 Worker 间互斥。服务启动时会扫描未完成 Journal；`recovery-required` 记录和对应 Safety Backup 不得自动删除。
 - **冷备**：必须先完全停止服务，再复制整个 `/data` 卷。直接复制运行中的卷可能得到跨 SQLite / JSON 时间点不一致的内容。
 - **外部覆盖**：配置 `STATELESS_MCP_BACKUP_URL=http://127.0.0.1:8011`、`STATELESS_MCP_BACKUP_TOKEN`，并在 Stateless MCP 实例设置相同的 `MCP_INTERNAL_BACKUP_TOKEN`。`strict` 在服务不可达时失败；`best-effort` 会在 Manifest 明确记录遗漏。
-- **Helper**：源码环境运行 `python scripts/build_backup_crypto.py`；发布 ZIP 与 PyInstaller 构建会自动携带 `bin/backup-crypto[.exe]` 和 `bin/deepseek-backup[.exe]`。缺失 `backup-crypto` 时 API 明确禁用加密，不会回退为明文；缺失 `deepseek-backup` 时 Chunk 扫描安全回退到 Python。
+- **原生备份引擎**：5.0 发行包使用 Rust 实现的备份加密、分块和恢复。部署时使用同一版本的原生发行包。
 - **流式恢复**：Remote Restore 先 `from-target`、再 `fetch`，写入临时 Secret 后调用 `materialize`；服务端以 1 MiB 窗口重建 Chain，并把验证后的 Tree 接入协调式 Restore。不要复制或手工修改 `.restore-staging` 中的 Session/Journal。
 - **并发预算**：Incremental Policy 可设置 `scanWorkers`（默认 `min(4, CPU)`）与 `maxInFlightBytes`（默认 64 MiB）。S3 multipart 新上传默认 4 Worker、16 MiB Part、64 MiB 在途；重启后以耐久 Journal + `ListParts` 对账，不应手工清理活动 Upload ID。
 - 旧 `.dsibackup` 仍可恢复，但应按完整工作区敏感数据保管。分享用 Export 已脱敏或裁剪，不能用于 Restore。

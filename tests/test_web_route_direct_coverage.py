@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -14,7 +13,7 @@ from fastapi import APIRouter, Request
 from fastapi.routing import APIRoute
 
 from deepseek_infra.core.errors import AppError
-from deepseek_infra.web.routes import a2a, backup_governance, chat, edge, mcp, memory, rag, skills
+from deepseek_infra.web.routes import a2a, chat, edge, mcp, memory, rag, skills
 
 
 def _request(payload: dict[str, Any] | None = None, *, query: str = "") -> Request:
@@ -127,40 +126,6 @@ def test_a2a_rpc_directly_covers_stream_and_non_stream(monkeypatch: pytest.Monke
     assert _call(endpoint, {"stream": True}).media_type == "text/event-stream"
 
 
-def test_governance_remote_and_target_routes_execute_directly(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(backup_governance, "require_api_auth", lambda _request: None)
-    monkeypatch.setattr(backup_governance.backup_targets, "init_s3_target", lambda **kwargs: {"kind": "s3", **kwargs})
-    monkeypatch.setattr(backup_governance.backup_targets, "reinitialize_target", lambda path, label="": {"path": str(path), "label": label})
-    monkeypatch.setattr(backup_governance.backup_remote_restore, "restore_from_target", lambda **kwargs: {"complete": True, **kwargs})
-    monkeypatch.setattr(backup_governance.backup_remote_restore, "create_restore_from_target", lambda **kwargs: {"complete": False, **kwargs})
-    monkeypatch.setattr(backup_governance.backup_remote_restore, "fetch_restore_session", lambda restore_id, **kwargs: {"restoreId": restore_id, **kwargs})
-    monkeypatch.setattr(backup_governance.backup_remote_restore, "materialize_federated_restore", lambda restore_id, **kwargs: {"restoreId": restore_id, **kwargs})
-    router = backup_governance.create_backup_governance_router()
-
-    create_target = _endpoint(router, "/api/workspace/backup-targets")
-    s3 = _json(
-        _call(
-            create_target,
-            {"kind": "s3", "bucket": "bucket", "quotaBytes": 4096, "credentialProvider": {"kind": "env"}},
-        )
-    )
-    assert s3["kind"] == "s3" and s3["bucket"] == "bucket" and s3["quota_bytes"] == 4096
-    with pytest.raises(AppError, match="WebDAV"):
-        _call(create_target, {"kind": "webdav"})
-
-    register = _endpoint(router, "/api/workspace/backup-targets/register-new")
-    assert _json(_call(register, {"path": str(tmp_path), "label": "new"}))["label"] == "new"
-
-    restore = _endpoint(router, "/api/workspace/restores/from-target")
-    assert _json(_call(restore, {"targetId": "t", "backupId": "b", "complete": True}))["complete"] is True
-    assert _json(_call(restore, {"targetId": "t", "backupId": "b"}))["complete"] is False
-    fetch = _endpoint(router, "/api/workspace/restores/{restore_id}/fetch")
-    assert _json(_call(fetch, {"maxBytes": 123}, restore_id="r"))["max_bytes"] == 123
-    materialize = _endpoint(router, "/api/workspace/restores/{restore_id}/materialize")
-    result = _json(_call(materialize, {"mode": "replace", "previousEpoch": "old", "targetEpoch": "new"}, restore_id="r"))
-    assert result["target_epoch"] == "new"
-
-
 def test_skills_thread_sensitive_actions_are_direct(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(skills, "require_api_auth", lambda _request: None)
     monkeypatch.setattr(skills, "_run_skill", lambda deps, payload, skill_id: {"ok": True, "skillId": skill_id})
@@ -192,34 +157,6 @@ def test_skills_thread_sensitive_actions_are_direct(monkeypatch: pytest.MonkeyPa
     assert _json(_call(endpoint, {"action": "eval_report", "version": skills.APP_VERSION}))["report"]["version"] == skills.APP_VERSION
     assert _json(_call(endpoint, {"action": "security_review", "skillId": "s1"}))["review"]["skillId"] == "s1"
     assert _json(_call(endpoint, {"action": "security_review_pack", "packId": "p1"}))["review"]["packId"] == "p1"
-
-
-def test_backup_governance_continuity_and_promotion_direct(monkeypatch: pytest.MonkeyPatch) -> None:
-    from deepseek_infra.infra.workspace import backup_write_continuity
-    monkeypatch.setattr(backup_governance, "require_api_auth", lambda _request: None)
-    monkeypatch.setattr(
-        backup_write_continuity,
-        "promote_primary_target",
-        lambda policy_id, target_id, **kw: {"status": "promoted", "targetId": target_id, "policyId": policy_id},
-    )
-    monkeypatch.setattr(
-        backup_write_continuity,
-        "get_write_continuity_state",
-        lambda policy_id: {"policyId": policy_id, "state": "healthy"},
-    )
-    router = backup_governance.create_backup_governance_router()
-
-    # GET /api/workspace/backup-policies/{policy_id}/continuity
-    continuity_ep = _endpoint(router, "/api/workspace/backup-policies/{policy_id}/continuity", method="GET")
-    assert _json(_call(continuity_ep, policy_id="pol_1"))["policyId"] == "pol_1"
-
-    # POST /api/workspace/backup-policies/{policy_id}/promote-primary
-    promote_ep = _endpoint(router, "/api/workspace/backup-policies/{policy_id}/promote-primary", method="POST")
-    with pytest.raises(AppError, match="targetId is required"):
-        _call(promote_ep, {}, policy_id="pol_1")
-
-    res = _json(_call(promote_ep, {"targetId": "target_01", "expectedPolicyRevision": 1, "expectedFailoverEpoch": 0}, policy_id="pol_1"))
-    assert res["status"] == "promoted"
 
 
 def test_chat_and_mcp_direct_routes(monkeypatch: pytest.MonkeyPatch) -> None:

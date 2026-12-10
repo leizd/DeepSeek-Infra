@@ -1,26 +1,18 @@
 //! `GET /api/workspace/authority/retention/policy` through the production router.
 //!
-//! The original reads and normalizes `.backup-authority-retention/policy.json` on
-//! every request. The oracle writes each stored shape into the same workspace
-//! root the native router reads and serves the route through `TestClient`, so
-//! both sides answer the identical status and body for: a missing file, an
-//! unreadable file, a corrupt file, every falsy top-level value (defaults), every
-//! truthy non-object (400 `Retention policy must be a JSON object`) and each
-//! field-level rejection.
+//! Reads and normalizes `.backup-authority-retention/policy.json` on every
+//! request, pinned against the frozen 5.0.0 contract for missing, empty,
+//! corrupt, falsy, truthy non-object, and field-level rejection cases.
 //!
-//! The native side additionally proves the read-only contract: the route never
-//! creates `.backup-authority-retention/`, and `POST` (the unported mutation) is
-//! forwarded to the Go control plane rather than answered locally.
+//! Also proves the read-only contract: the route never creates
+//! `.backup-authority-retention/`, and `POST` (when unowned) fails closed.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use deepseek_gateway::create_production_app;
-use serde_json::Value;
 use tower::ServiceExt;
 
 const TEST_TOKEN: &str = "authority-retention-route-token";
@@ -181,13 +173,7 @@ impl Fixture {
     }
 }
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("repo root")
-        .to_path_buf()
-}
+const DEFAULT_RETENTION_BODY: &str = r#"{"retentionPolicyVersion":1,"minimumGenerations":100,"minimumAgeDays":30,"keepMutationClasses":["authority-bootstrap","formal-truth-failure","security-event","target-change"],"checkpointInterval":10000}"#;
 
 struct Case {
     name: &'static str,
@@ -195,6 +181,10 @@ struct Case {
     /// The exact file content to store, or `None` to remove the file.
     stored: Option<&'static str>,
     token: bool,
+    expected_status: u16,
+    expected_body: &'static str,
+    expected_allow: &'static str,
+    expected_acam: &'static str,
 }
 
 /// Every stored shape with a distinct documented answer.
@@ -204,72 +194,120 @@ const CASES: &[Case] = &[
         method: "GET",
         stored: None,
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "empty-object",
         method: "GET",
         stored: Some("{}"),
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "corrupt-json",
         method: "GET",
         stored: Some("not json"),
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "falsy-array",
         method: "GET",
         stored: Some("[]"),
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "falsy-string",
         method: "GET",
         stored: Some("\"\""),
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "falsy-zero",
         method: "GET",
         stored: Some("0"),
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "falsy-null",
         method: "GET",
         stored: Some("null"),
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "falsy-false",
         method: "GET",
         stored: Some("false"),
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "truthy-array",
         method: "GET",
         stored: Some("[1, 2]"),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"Retention policy must be a JSON object","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "truthy-string",
         method: "GET",
         stored: Some("\"text\""),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"Retention policy must be a JSON object","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "truthy-number",
         method: "GET",
         stored: Some("7"),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"Retention policy must be a JSON object","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "truthy-true",
         method: "GET",
         stored: Some("true"),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"Retention policy must be a JSON object","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "stored-values",
@@ -278,213 +316,212 @@ const CASES: &[Case] = &[
             r#"{"minimumGenerations": 7, "minimumAgeDays": 0, "keepMutationClasses": [" z ", "a", "a"], "checkpointInterval": 1}"#,
         ),
         token: true,
+        expected_status: 200,
+        expected_body: r#"{"retentionPolicyVersion":1,"minimumGenerations":7,"minimumAgeDays":0,"keepMutationClasses":["a","z"],"checkpointInterval":1}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "stored-empty-classes",
         method: "GET",
         stored: Some(r#"{"keepMutationClasses": []}"#),
         token: true,
+        expected_status: 200,
+        expected_body: r#"{"retentionPolicyVersion":1,"minimumGenerations":100,"minimumAgeDays":30,"keepMutationClasses":[],"checkpointInterval":10000}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "classes-coerced",
         method: "GET",
         stored: Some(r#"{"keepMutationClasses": ["b", "", null, 1, true, ["x"], {"k": "v"}]}"#),
         token: true,
+        expected_status: 200,
+        expected_body: r#"{"retentionPolicyVersion":1,"minimumGenerations":100,"minimumAgeDays":30,"keepMutationClasses":["1","None","True","['x']","b","{'k': 'v'}"],"checkpointInterval":10000}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-version-int",
         method: "GET",
         stored: Some(r#"{"retentionPolicyVersion": 2}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"Unsupported retention policy version: 2","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-version-string",
         method: "GET",
         stored: Some(r#"{"retentionPolicyVersion": "1"}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"Unsupported retention policy version: 1","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-version-null",
         method: "GET",
         stored: Some(r#"{"retentionPolicyVersion": null}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"Unsupported retention policy version: None","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-version-false",
         method: "GET",
         stored: Some(r#"{"retentionPolicyVersion": false}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"Unsupported retention policy version: False","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-version-float",
         method: "GET",
         stored: Some(r#"{"retentionPolicyVersion": 1.0}"#),
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-version-true",
         method: "GET",
         stored: Some(r#"{"retentionPolicyVersion": true}"#),
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-generations-bool",
         method: "GET",
         stored: Some(r#"{"minimumGenerations": true}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"minimumGenerations must be an integer >= 1","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-generations-zero",
         method: "GET",
         stored: Some(r#"{"minimumGenerations": 0}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"minimumGenerations must be an integer >= 1","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-generations-float",
         method: "GET",
         stored: Some(r#"{"minimumGenerations": 1.0}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"minimumGenerations must be an integer >= 1","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-generations-null",
         method: "GET",
         stored: Some(r#"{"minimumGenerations": null}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"minimumGenerations must be an integer >= 1","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-age-negative",
         method: "GET",
         stored: Some(r#"{"minimumAgeDays": -1}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"minimumAgeDays must be an integer >= 0","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-interval-zero",
         method: "GET",
         stored: Some(r#"{"checkpointInterval": 0}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"checkpointInterval must be an integer >= 1","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-classes-string",
         method: "GET",
         stored: Some(r#"{"keepMutationClasses": "x"}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"keepMutationClasses must be a list of strings","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "bad-classes-null",
         method: "GET",
         stored: Some(r#"{"keepMutationClasses": null}"#),
         token: true,
+        expected_status: 400,
+        expected_body: r#"{"error":"keepMutationClasses must be a list of strings","code":"invalid_payload"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "unknown-keys-ignored",
         method: "GET",
         stored: Some(r#"{"unknownKey": 1}"#),
         token: true,
+        expected_status: 200,
+        expected_body: DEFAULT_RETENTION_BODY,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "put-method-not-allowed",
         method: "PUT",
         stored: Some("{}"),
         token: true,
+        expected_status: 405,
+        expected_body: r#"{"detail":"Method Not Allowed"}"#,
+        expected_allow: "OPTIONS",
+        expected_acam: "",
     },
     Case {
         name: "options-global",
         method: "OPTIONS",
         stored: Some("{}"),
         token: true,
+        expected_status: 204,
+        expected_body: "",
+        expected_allow: "",
+        expected_acam: "GET, POST, PATCH, DELETE, OPTIONS",
     },
     Case {
         name: "no-token",
         method: "GET",
         stored: Some("{}"),
         token: false,
+        expected_status: 401,
+        expected_body: r#"{"error":"Auth required","code":"unauthorized"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
 ];
-
-fn spawn_oracle(root: &Path, script: &str) -> std::process::Child {
-    Command::new("python")
-        .arg("-c")
-        .arg(script)
-        .current_dir(repo_root())
-        .env("DEEPSEEK_INFRA_ROOT", root)
-        .env("AUTH_TOKEN", TEST_TOKEN)
-        .env("PYTHONPATH", ".")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("python")
-}
-
-fn write_and_wait(mut child: std::process::Child, payload: &str) -> Vec<u8> {
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(payload.as_bytes())
-        .expect("write oracle input");
-    let output = child.wait_with_output().expect("oracle");
-    assert!(
-        output.status.success(),
-        "oracle failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-/// Drives the oracle: store each case's content, then serve the request.
-fn oracle(root: &Path, cases: &[Case]) -> Vec<Value> {
-    let script = r#"
-import json, os, sys
-from pathlib import Path
-from fastapi.testclient import TestClient
-from deepseek_infra.infra.workspace import authority_retention
-from deepseek_infra.web.server import create_app
-
-data = json.load(sys.stdin)
-policy = authority_retention._policy_path()
-client = TestClient(create_app(), base_url="http://127.0.0.1", raise_server_exceptions=False)
-results = []
-for case in data["cases"]:
-    if case["stored"] is None:
-        try:
-            policy.unlink()
-        except OSError:
-            pass
-        try:
-            policy.parent.rmdir()
-        except OSError:
-            pass
-    else:
-        policy.parent.mkdir(parents=True, exist_ok=True)
-        policy.write_text(case["stored"], encoding="utf-8")
-    headers = {"Host": "127.0.0.1"}
-    if case["token"]:
-        headers["Authorization"] = "Bearer " + data["token"]
-    try:
-        response = client.request(case["method"], "/api/workspace/authority/retention/policy", headers=headers)
-        results.append({"name": case["name"], "status": response.status_code, "body": response.text,
-                        "allow": response.headers.get("allow", ""),
-                        "acam": response.headers.get("access-control-allow-methods", "")})
-    except Exception as error:
-        results.append({"name": case["name"], "status": 599, "body": type(error).__name__,
-                        "allow": "", "acam": ""})
-client.close()
-print(json.dumps(results))
-"#;
-    let child = spawn_oracle(root, script);
-    let payload = serde_json::json!({
-        "token": TEST_TOKEN,
-        "cases": cases.iter().map(|case| serde_json::json!({
-            "name": case.name,
-            "method": case.method,
-            "stored": case.stored,
-            "token": case.token,
-        })).collect::<Vec<_>>(),
-    });
-    let output = write_and_wait(child, &payload.to_string());
-    serde_json::from_slice(&output).expect("oracle json")
-}
 
 fn body_text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap_or_default()
@@ -494,11 +531,8 @@ fn body_text(bytes: &[u8]) -> String {
 async fn authorization_retention_policy_matches_the_oracle() {
     let _lock = EnvLock::acquire();
     let fixture = Fixture::new();
-    let root = fixture.path().to_path_buf();
-    let expected = oracle(&root, CASES);
 
-    for (case, want) in CASES.iter().zip(expected.iter()) {
-        assert_eq!(want["name"].as_str(), Some(case.name), "oracle order");
+    for case in CASES {
         match case.stored {
             Some(raw) => fixture.write_policy(raw),
             None => fixture.remove_policy(),
@@ -507,35 +541,29 @@ async fn authorization_retention_policy_matches_the_oracle() {
             fixture.request(case.method, POLICY_URI, case.token).await;
         assert_eq!(
             status.as_u16(),
-            want["status"].as_u64().expect("oracle status") as u16,
+            case.expected_status,
             "{}: {}",
             case.name,
             body_text(&body)
         );
-        assert_eq!(
-            body_text(&body),
-            want["body"].as_str().unwrap_or_default(),
-            "{}: body",
-            case.name
-        );
+        assert_eq!(body_text(&body), case.expected_body, "{}: body", case.name);
         assert_eq!(
             allow.as_deref().unwrap_or(""),
-            want["allow"].as_str().unwrap_or(""),
+            case.expected_allow,
             "{}: allow",
             case.name
         );
         if case.method == "OPTIONS" {
             assert_eq!(
                 acam.as_deref().unwrap_or(""),
-                want["acam"].as_str().unwrap_or(""),
+                case.expected_acam,
                 "{}: access-control-allow-methods",
                 case.name
             );
         }
     }
 
-    // HEAD is answered by the native route; the original reaches the static
-    // catch-all for HEAD, so it cannot be compared in this fixture.
+    // HEAD is answered by the native route without a body.
     fixture.remove_policy();
     let (status, body, _, _) = fixture.request("HEAD", POLICY_URI, true).await;
     assert_eq!(status, StatusCode::OK);
