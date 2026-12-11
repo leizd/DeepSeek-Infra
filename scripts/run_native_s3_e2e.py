@@ -23,10 +23,8 @@ from botocore.config import Config
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-if str(ROOT / "tests") not in sys.path:
-    sys.path.insert(0, str(ROOT / "tests"))
 
-from real_storage_environment import ENDPOINT_NAMES, RealStorageEnvironment  # noqa: E402
+from scripts.real_storage_environment import ENDPOINT_NAMES, RealStorageEnvironment  # noqa: E402
 from deepseek_infra.infra.diagnostics.native_s3_evidence import REPORT_SCHEMA, REQUIRED_CASES, complete_provider_run  # noqa: E402
 from scripts.release_evidence import stamp_release_report  # noqa: E402
 from scripts.rust_build import cache_environment, run_guarded  # noqa: E402

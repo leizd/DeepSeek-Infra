@@ -95,6 +95,14 @@ FEDERATION_RUNTIME_REQUIRED_CHECKS = (
 )
 
 
+WAVE2_EVIDENCE_REVISIONS = frozenset({
+    "e2359f878dd85161a9e879a944ef99ccfa8ed05a",
+    "7f85d5e39e60e5500e88adc9f27ff1a37041f26f",
+    "dcd5ebb832c292826de83fdc49228e1b3ee66085",
+})
+RETIRED_PRODUCERS = frozenset({"release-readiness", "frontend-browser", "hybrid-runtime-e2e"})
+RETIRED_EVALS = frozenset({"skills", "media", "browser", "automation"})
+
 ARCHIVED_RELEASE_REVISION = "ebd3b5be296cc03719e2e28da290c56c6242f5e1"
 ARCHIVED_PYTHON_PRODUCERS = frozenset({
     "packed-delta-s3-e2e",
@@ -105,7 +113,7 @@ ARCHIVED_PYTHON_PRODUCERS = frozenset({
 })
 
 
-EVIDENCE_SPECS = (
+HISTORICAL_EVIDENCE_SPECS = (
     EvidenceSpec("docs/evidence/headless-mcp-bridge.json", "release-readiness", "candidate"),
     EvidenceSpec("docs/evidence/a2a-external-peer.json", "release-readiness", "candidate"),
     EvidenceSpec("docs/evidence/ga-v{version}.json", "release-readiness", "candidate"),
@@ -239,10 +247,23 @@ EVIDENCE_SPECS = (
 )
 
 
+
+NATIVE_DOCKER_SPEC = EvidenceSpec("docs/evidence/native-docker-v{version}.json", "docker", "exact-merge")
+EVIDENCE_SPECS = (*HISTORICAL_EVIDENCE_SPECS, NATIVE_DOCKER_SPEC)
+
+
+def _active(spec: EvidenceSpec) -> bool:
+    return (
+        spec.required_for_ga
+        and spec.producer not in RETIRED_PRODUCERS
+        and not any(spec.path_template == f"evals/reports/{name}-v{{version}}.json" for name in RETIRED_EVALS)
+    )
+
+
 def evidence_specs(*, required_only: bool = True) -> tuple[EvidenceSpec, ...]:
     if not required_only:
         return EVIDENCE_SPECS
-    return tuple(spec for spec in EVIDENCE_SPECS if spec.required_for_ga)
+    return tuple(spec for spec in EVIDENCE_SPECS if _active(spec))
 
 
 def evidence_specs_for_producer(producer: str, *, required_only: bool = True) -> tuple[EvidenceSpec, ...]:
@@ -252,13 +273,18 @@ def evidence_specs_for_producer(producer: str, *, required_only: bool = True) ->
 def evidence_paths(
     version: str, *, required_only: bool = True, tested_revision: str | None = None,
 ) -> tuple[str, ...]:
-    if required_only and version == "5.0.0" and tested_revision == ARCHIVED_RELEASE_REVISION:
+    if required_only and (version, tested_revision) in {
+        ("5.0.0", ARCHIVED_RELEASE_REVISION),
+        ("4.8.0", "7c0713ccb09484587ca0a3c15dde3847a2af5186"),
+    }:
         return tuple(
             spec.path(version)
-            for spec in EVIDENCE_SPECS
+            for spec in HISTORICAL_EVIDENCE_SPECS
             if spec.producer in ARCHIVED_PYTHON_PRODUCERS
             or (spec.required_for_ga and spec.producer != "native-s3-transport")
         )
+    if required_only and version == "5.0.0" and tested_revision in WAVE2_EVIDENCE_REVISIONS:
+        return tuple(spec.path(version) for spec in HISTORICAL_EVIDENCE_SPECS if spec.required_for_ga)
     return tuple(spec.path(version) for spec in evidence_specs(required_only=required_only))
 
 

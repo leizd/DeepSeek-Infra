@@ -9,17 +9,13 @@ those vectors was retired in Wave 2 (the engine source is preserved at the
 ``archive/python-oracle-<VERSION>`` tag). This module therefore no longer replays the
 Python oracle. It only protects what is language independent: every versioned
 manifest is registered exactly once, the manifest sha256 digests match the bytes
-on disk (``validate_corpus``/``validate_corpora``), the digests are stable across
-CRLF checkouts, and the one Python oracle that still exists (MCP protocol
-preparation) keeps replaying its canonical fixture.
+on disk and remain stable across CRLF checkouts.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from deepseek_infra.infra.mcp.protocol_preparation import prepare_mcp_protocol_json
-from scripts import check_mcp_protocol_parity as mcp_parity
 from scripts.native_runtime_contract import CORPUS_MANIFESTS, sha256_file, validate_corpus, validate_corpora
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -106,9 +102,3 @@ def json_loads(path: Path) -> dict[str, object]:
     data = json.loads(path.read_text(encoding="utf-8"))
     assert isinstance(data, dict)
     return data
-
-
-def test_python_mcp_oracle_still_replays_canonical_fixture() -> None:
-    case = next(item for item in mcp_parity.load_fixture() if item["name"] == "ping_integer_id")
-    result = prepare_mcp_protocol_json(mcp_parity.raw_case(case))
-    assert mcp_parity._matches_expectation(result, case["expect"])

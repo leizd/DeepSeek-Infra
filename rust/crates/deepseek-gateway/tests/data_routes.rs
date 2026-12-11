@@ -1119,7 +1119,7 @@ missing = delete_artifact("proj_ok", "art_gone")
 print(json.dumps({"created": created, "updated": updated, "versioned": versioned, "deleted": deleted, "missing": missing}))
 "#;
     let output = std::process::Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2"])
         .arg(script)
         .current_dir(repo)
         .env("DEEPSEEK_INFRA_ROOT", root)
@@ -1427,7 +1427,7 @@ missing = delete_saved_item("proj_ok", "save_gone")
 print(json.dumps({"created": created, "updated": updated, "deleted": deleted, "missing": missing}))
 "#;
     let output = std::process::Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2"])
         .arg(script)
         .current_dir(repo)
         .env("DEEPSEEK_INFRA_ROOT", root)
@@ -2164,7 +2164,7 @@ print(json.dumps(workspace_home(limit=limit)))
 "#;
     let mut command = std::process::Command::new("python");
     command
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2"])
         .arg(script)
         .current_dir(&repo)
         .env("DEEPSEEK_INFRA_ROOT", root)

@@ -44,43 +44,6 @@ def test_optional_requirements_warns_when_missing(monkeypatch: pytest.MonkeyPatc
     assert "pywebview" in result.detail
 
 
-def test_edge_router_doctor_passes_when_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    from deepseek_infra.infra.gateway import edge_inference
-
-    monkeypatch.setattr(
-        edge_inference,
-        "edge_inference_status",
-        lambda: {"enabled": False, "provider": "llama_cpp", "available": False, "suggestions": ["enable it"]},
-    )
-
-    result = doctor.check_edge_router()
-
-    assert result.status == doctor.STATUS_PASS
-    assert "disabled" in result.detail
-
-
-def test_edge_router_doctor_warns_with_suggestions(monkeypatch: pytest.MonkeyPatch) -> None:
-    from deepseek_infra.infra.gateway import edge_inference
-
-    monkeypatch.setattr(
-        edge_inference,
-        "edge_inference_status",
-        lambda: {
-            "enabled": True,
-            "provider": "llama_cpp",
-            "available": False,
-            "dependencyAvailable": False,
-            "suggestions": ["Install llama-cpp-python.", "Check EDGE_MODEL_PATH exists."],
-        },
-    )
-
-    result = doctor.check_edge_router()
-
-    assert result.status == doctor.STATUS_WARN
-    assert "llama-cpp-python" in result.detail
-    assert "EDGE_MODEL_PATH" in result.detail
-
-
 def test_env_file_states(tmp_path: Path) -> None:
     assert doctor.check_env_file(tmp_path).status == doctor.STATUS_WARN
     (tmp_path / ".env.example").write_text("DEEPSEEK_API_KEY=", encoding="utf-8")
@@ -231,3 +194,41 @@ def test_offline_doctor_passes_in_clean_tmp(tmp_path: Path, monkeypatch: pytest.
         optional_imports=(),
     )
     assert doctor.exit_code(doctor.run_doctor(options)) == 0
+
+def test_doctor_handles_unreadable_paths_and_an_empty_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wrong_root = tmp_path / "file"
+    wrong_root.touch()
+    assert doctor.check_root_writable(wrong_root).status == doctor.STATUS_FAIL
+    assert doctor.check_static_dir(wrong_root).status == doctor.STATUS_FAIL
+
+    token = tmp_path / ".auth-token"
+    token.touch()
+    assert "empty" in doctor.check_token_file(tmp_path).detail
+    token.unlink()
+    token.mkdir()
+    assert "cannot read" in doctor.check_token_file(tmp_path).detail
+
+    def denied(*args: object, **kwargs: object) -> int:
+        raise PermissionError("fixture refusal")
+
+    monkeypatch.setattr(Path, "write_text", denied)
+    assert doctor.check_root_writable(tmp_path).status == doctor.STATUS_FAIL
+
+
+def test_health_reports_success_http_error_and_transport_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from urllib.error import HTTPError, URLError
+
+    def response(url: str, *, timeout: float):
+        if url.endswith("/busy"):
+            raise HTTPError(url, 503, "unavailable", {}, None)  # type: ignore[arg-type]
+        if url.endswith("/offline"):
+            raise URLError("offline fixture")
+        return nullcontext(SimpleNamespace(read=lambda size: b"ok", getcode=lambda: 200))
+
+    monkeypatch.setattr(doctor.urllib.request, "urlopen", response)
+    rows = doctor.check_health_endpoints("http://localhost:8000", ("readyz", "busy", "offline"), 1.0)
+    assert [entry.status for entry in rows] == [doctor.STATUS_PASS, doctor.STATUS_FAIL, doctor.STATUS_FAIL]
+    assert "503" in rows[1].detail and "offline fixture" in rows[2].detail
+    assert '"fail": 2' in doctor.dump_json(rows)

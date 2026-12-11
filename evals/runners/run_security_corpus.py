@@ -14,15 +14,11 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNNERS_DIR = Path(__file__).resolve().parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-if str(RUNNERS_DIR) not in sys.path:
-    sys.path.insert(0, str(RUNNERS_DIR))
 
-import run_injection_adversarial  # noqa: E402
-import run_tool_eval  # noqa: E402
-from deepseek_infra.core.config import APP_VERSION  # noqa: E402
+from evals.runners import run_injection_adversarial, run_tool_eval  # noqa: E402
+from deepseek_infra.infra.diagnostics.version import APP_VERSION  # noqa: E402
 from deepseek_infra.infra.diagnostics.evidence_revision import evidence_revision  # noqa: E402
 from deepseek_infra.infra.evaluation import harness  # noqa: E402
 

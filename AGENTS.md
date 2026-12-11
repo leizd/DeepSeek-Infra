@@ -16,10 +16,8 @@ Executable config (CI, `pyproject.toml`, requirements) is the source of truth; t
   - `frontend/` — React + TypeScript + Vite build served exclusively at `/`. Generated assets are emitted into the gitignored `static/ui/`; build with `npm run build --prefix frontend` and never hand-edit that output. Startup and packaging require `static/ui/index.html`.
   - `android/` — Android Studio project packaging the four native Go/Rust binaries (`libdeepseek_{launch,control,worker,gateway}.so`) for `arm64-v8a` and `x86_64` with zero Python and ML Kit platform OCR.
   - `stateless-mcp/` — standalone TypeScript + Redis MCP task plane on its own Compose stack.
-- **Offline Compatibility Oracle & Tooling Only (`deepseek_infra/`):** `deepseek_infra/` (`core/`, `web/`, `infra/*`) is a **non-production offline reference/eval/migration surface** (2 reference domains: `offline_eval_oracle`, `migration_release_tooling`). Retired Python production entrypoints (`app.py`, `launch.py`, `deepseek_infra/launcher/`, `desktop_app.py`, `android_entry.py`, `federation_app.py`, `backup_worker.py`, `scripts/build_exe.py`, `DeepSeekInfra.spec`, `DeepSeekMobile.spec`) are removed and mechanically forbidden from reintroduction by `scripts/production_runtime_inventory.py --check`. Never wire `deepseek_infra/` back into production startup, containers, desktop/Android packages, or runtime fallback paths. See `docs/plans/5.0-python-debloating-plan.md` for staged pruning.
-  - **The Python backup / DR / resilience / federation engine is gone (Wave 2).** `deepseek_infra/infra/workspace/` keeps only `artifacts`, `exports`, `home`, `mutation_gate`, `projects`, `provenance`, `saved_items`, `schema`. There is **no** Python `backup_*`, `resilience_*`, `federation_*`, `federated_*` or `backups` module, no `/api/workspace/backups|restores|backup-mirrors` route in the web oracle, and no `writerEntryPoints` in `release/native_runtime_ownership_v1.json` (Python writers were the thing they gated). Do not reintroduce any of them; store ownership is enforced by Rust (`409 NATIVE_*_WRITE_NOT_OWNED`) and verified by `scripts/native_store_writer_gate.py --check`.
-  - **Frozen cross-language vectors are the parity oracle.** `compat/native-runtime/vNN/**/*.json` are sha256-pinned golden cases produced once from the 4.8.0 Python engine (archive tag `archive/python-oracle-v<VERSION>`) and replayed by Rust frozen tests (`deepseek-transfer`, `deepseek-proof`, `deepseek-federation`). Python pins their manifests and shapes in `tests/test_native_runtime_frozen_vectors.py` and `tests/test_typed_proof_contracts.py`; the typed-proof validators live in `deepseek_infra/infra/diagnostics/typed_proof_contracts.py` (schema, `*_CHECKS`, canonical `proofDigest`). Production Ed25519 verification stays in Rust. Historical proof replay uses the pinned offline source.
-  - The legacy engine and fixture generators are retained by `archive/python-oracle-v5.0.0`. Current migration verifiers use the pinned archive only for isolated offline fixtures and record both source revisions.
+- **Offline Python toolkit.** `evals/` and `deepseek_infra/infra/evaluation/` own scoring and the RAG, security, and Agent reference implementations. `scripts/` and `deepseek_infra/infra/diagnostics/` own evidence, release, and device checks. `scripts/control_plane_shadow.py` and `scripts/native_codegen.py` own cross-language contract checks. `scripts/production_runtime_inventory.py --check` enforces the source budget and rejects retired production entries.
+  - **Frozen vectors.** Rust and Go consume the checked-in compatibility corpora. Historical Python expectations and compatibility verifiers are pinned by the [archive instructions](scripts/archive/README.md). Docker and device jobs execute current native artifacts and report the tested revision.
 
 ## Key Specifications & Machine Contracts
 
@@ -45,7 +43,7 @@ These rules are machine-enforced and fail-closed:
    - Python writers are mechanically denied in production (`PythonWriterMechanicallyDeniedError`) and may only execute in isolated offline compatibility tests.
    - **Never share SQLite writes** between Python, Go, and Rust.
 2. **Mechanical Writer Denial**:
-   - `deepseek_infra/infra/native_runtime/authority.py` defines `GO_CONTROL_DOMAINS` (denied in Python when `GO_AUTHORITATIVE` or `PYTHON_DISABLED`) and `RUST_DATA_DOMAINS` (denied in Python when `PYTHON_DISABLED`). Unauthorized Python writes raise `PythonWriterMechanicallyDeniedError`; conversely, Rust native store routes refuse writes with `409 NATIVE_*_WRITE_NOT_OWNED` unless `DEEPSEEK_RUNTIME_MODE=python_disabled`.
+   - `deepseek_infra/infra/diagnostics/authority.py` defines `GO_CONTROL_DOMAINS` (denied in Python when `GO_AUTHORITATIVE` or `PYTHON_DISABLED`) and `RUST_DATA_DOMAINS` (denied in Python when `PYTHON_DISABLED`). Unauthorized Python writes raise `PythonWriterMechanicallyDeniedError`; conversely, Rust native store routes refuse writes with `409 NATIVE_*_WRITE_NOT_OWNED` unless `DEEPSEEK_RUNTIME_MODE=python_disabled`.
    - Go `/internal/*` control routes require a loopback bearer (`DEEPSEEKD_INTERNAL_BEARER`); without `DEEPSEEKD_CONTROL_AUTHORITY` and a valid `control-authority-v1` domain cutover record, mutations fail closed (`ErrMutationDenied` / `CUTOVER_NOT_AUTHORIZED`).
    - Rust worker mutations fail closed with `MUTATION_DENIED` without valid authority.
 3. **`actionId + executionEpoch` Bound End-to-End**:
@@ -69,7 +67,7 @@ ruff check .
 mypy .
 pytest -m "not integration and not slow" -p no:cacheprovider
 # Run a single test file:
-pytest tests/test_mcp.py -v -p no:cacheprovider
+pytest tests/test_eval_harness.py -v -p no:cacheprovider
 ```
 
 ### Native Verification
@@ -151,7 +149,7 @@ node --check static/vendor/katex/katex.min.js
 ### Offline Eval Gates (no API key)
 
 ```bash
-PYTHONHASHSEED=0 python evals/runners/run_rag_eval.py   # hash seed is REQUIRED for reproducible BM25 ties
+PYTHONHASHSEED=0 python evals/runners/run_rag_eval.py   # fixed hash seed for reproducible BM25 ties
 python evals/runners/run_tool_eval.py                    # exits 1 on any policy misjudgment — hard CI gate
 python evals/runners/run_injection_adversarial.py --strict --no-report  # hard CI gate (exits 1 on unmet thresholds)
 python evals/runners/run_security_corpus.py --strict      # versioned security corpus hard CI gate
@@ -173,12 +171,9 @@ detect-secrets scan --baseline .secrets.baseline           # ALWAYS pass --basel
 
 ## Test-Writing Gotchas
 
-- The `tmp_settings` fixture in `tests/conftest.py` is **the** mechanism for isolating local state: it monkeypatches module-level path constants (`config`, `files`, `memory`, `local_rag`, `observability`, `scheduler`, `a2a`, `tools`, …) onto a `tmp_path`. Use it; do not let tests touch the real repo-root dot-dirs. Because paths are module attributes, a new module reading a data dir must also be patched in `conftest.py` or tests will write to real locations.
-- `fake_deepseek` / `mock_urlopen` fixtures stub the upstream DeepSeek API and `urllib` — prefer these over hitting the network.
-
-## Dependency Gotcha
-
-- The multipart parser dependency is **`multipart`** (`>=1.3,<2`), **not** `python-multipart`. If both are installed, uploads break with an explicit error — reinstall per `requirements.txt`.
+Use pytest temporary directories for test reports and fixture state. The strict offline
+evals use versioned local corpora. The historical replay dependencies are listed in
+`requirements-archive.txt`. The main toolkit uses `requirements-dev.txt` for tests and static checks.
 
 ## Runtime Data Dirs (never commit)
 

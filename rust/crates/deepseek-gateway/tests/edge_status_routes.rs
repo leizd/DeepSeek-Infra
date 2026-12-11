@@ -29,6 +29,7 @@ const EDGE_KEYS: &[&str] = &[
     "EDGE_TEMPERATURE",
     "EDGE_TOP_P",
     "PYTHONPATH",
+    "DEEPSEEK_ORACLE_TEST_MODULES",
 ];
 
 static ENV_BUSY: AtomicBool = AtomicBool::new(false);
@@ -80,6 +81,7 @@ impl Drop for EnvGuard {
 
 struct Fixture {
     root: tempfile::TempDir,
+    oracle_root: tempfile::TempDir,
     _static_root: tempfile::TempDir,
     _env: EnvGuard,
     app: axum::Router,
@@ -87,6 +89,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("workspace");
+        let oracle_root = tempfile::tempdir().expect("oracle workspace");
         let static_root = tempfile::tempdir().expect("static");
         std::fs::create_dir_all(static_root.path().join("ui")).unwrap();
         std::fs::write(static_root.path().join("ui/index.html"), "<main>ui</main>").unwrap();
@@ -107,6 +110,7 @@ impl Fixture {
         let app = create_production_app(static_root.path()).expect("app");
         Self {
             root,
+            oracle_root,
             _static_root: static_root,
             _env: env,
             app,
@@ -203,7 +207,7 @@ from deepseek_infra.infra.gateway.edge_inference import edge_inference_status
 print(json.dumps({"status": 200, "body": {"ok": True, "edgeInference": edge_inference_status()}}))
 "#;
     let output = Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2"])
         .arg(script)
         .current_dir(repo_root())
         .env("DEEPSEEK_INFRA_ROOT", root)
@@ -231,7 +235,14 @@ fn suggestions(body: &Value) -> Vec<String> {
 
 async fn assert_oracle(fixture: &Fixture, label: &str) -> Value {
     let (status, body, _, _) = fixture.request("GET", "/api/edge/status", true).await;
-    let expected = oracle(fixture.root.path());
+    let oracle_root = fixture.oracle_root.path();
+    let before = tree(oracle_root);
+    let expected = oracle(oracle_root);
+    assert_eq!(
+        tree(oracle_root),
+        before,
+        "{label}: oracle changed its workspace"
+    );
     assert_eq!(
         status.as_u16(),
         expected["status"].as_u64().unwrap() as u16,
@@ -262,7 +273,7 @@ async fn edge_status_matches_the_oracle_without_creating_a_store() {
     let gguf_dir = models.path().join("dir-Q3_K.gguf");
     std::fs::create_dir(&gguf_dir).unwrap();
     let missing = models.path().join("missing-Q5_0.gguf");
-    let modules = tempfile::tempdir().expect("modules");
+    let modules = tempfile::tempdir_in(fixture.oracle_root.path()).expect("modules");
     std::fs::create_dir(modules.path().join("llama_cpp")).unwrap();
 
     let (status, unauthenticated, _, _) = fixture.request("GET", "/api/edge/status", false).await;
@@ -513,6 +524,7 @@ async fn edge_status_matches_the_oracle_without_creating_a_store() {
         ("EDGE_INFERENCE_PROVIDER", "llama_cpp"),
         ("EDGE_MODEL_PATH", &forward(&gguf)),
         ("PYTHONPATH", &forward(modules.path())),
+        ("DEEPSEEK_ORACLE_TEST_MODULES", &forward(modules.path())),
     ]);
     let planted = assert_oracle(&fixture, "pythonpath llama_cpp").await;
     assert_eq!(planted["edgeInference"]["dependencyAvailable"], json!(true));

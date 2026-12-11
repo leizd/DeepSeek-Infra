@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from deepseek_infra.core.config import APP_VERSION
+from deepseek_infra.infra.diagnostics.version import APP_VERSION
 from deepseek_infra.infra.diagnostics.evidence_revision import evidence_revision
 
 

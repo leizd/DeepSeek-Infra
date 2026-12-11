@@ -8,6 +8,19 @@
 
 Release v4.4.13 — **Projected Recovery & Production Remote Restore**。本版让远端恢复冻结为明确的 Contributor/Project 投影：`selectionDigest` 跨重试不可变，跨文件 `parent-range` 依赖进入只读 Support 集，Metadata 平面完整校验而 Payload 平面选择性物化；未选中 Contributor 不被改动。API/UI 如实上报 `networkSelective: false`（Whole-Age Object）。真实 MinIO + 真实 Age Helper + Executor + Slot Commit + Receipt/Catalog + Federated Complete 全链路成为 CI 门禁。根 `VERSION` 仍是版本事实源；正式 PASS 只来自对应提交的 CI 与 exact-merge Evidence。
 
+## 当前原生候选验证
+
+主 CI 汇编同一提交的原生容器、浏览器、包、真实 S3、离线评测与协议报告。
+发布前校验分离的 SHA-256 清单和包内证据字节。下载汇编产物后，可以在候选
+工作树核对版本和提交。
+
+```powershell
+python scripts/check_release_version.py --strict-branch --require-release-note
+python scripts/preflight_release.py --ga --provenance-strict --expected-revision (git rev-parse HEAD) --json
+```
+
+下列历史流程及其原始检查程序可在 [归档工作区](../scripts/archive/README.md) 重放。
+
 ## 1. Release Preflight — 版本一致性体检
 
 发版前确认版本号在所有该出现的地方都同步，eval 报告是当前版本，且发布脚本仍排除本地缓存 / 日志 / 密钥：

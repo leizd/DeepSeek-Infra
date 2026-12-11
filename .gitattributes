@@ -22,3 +22,5 @@ graphify-out/graph.json merge=graphify
 /deepseek_infra/infra/workspace/schema.py text eol=lf
 /deepseek_infra/web/http_utils.py text eol=lf
 /deepseek_infra/web/routes/media.py text eol=lf
+compat/native-runtime/retired-python-http-v5.json text eol=lf
+compat/native-runtime/gateway-probes-v5.json text eol=lf

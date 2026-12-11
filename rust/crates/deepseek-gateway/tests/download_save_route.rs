@@ -350,11 +350,11 @@ print(json.dumps(results))
         })).collect::<Vec<_>>(),
     });
     let mut child = Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2", "--stdin"])
         .arg(script)
         .current_dir(repo_root())
         .env("DEEPSEEK_INFRA_ROOT", root)
-        .env("HOME", home)
+        .env("DEEPSEEK_ORACLE_TEST_HOME", home)
         .env("AUTH_TOKEN", TEST_TOKEN)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

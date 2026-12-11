@@ -58,7 +58,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from deepseek_infra.infra.native_runtime.authority import (  # noqa: E402
+from deepseek_infra.infra.diagnostics.authority import (  # noqa: E402
     PythonRuntimeDisabledError,
     PythonWriterMechanicallyDeniedError,
     assert_production_python_allowed,

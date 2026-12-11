@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from deepseek_infra.infra.native_runtime import authority
+from deepseek_infra.infra.diagnostics import authority
 from scripts import assemble_native_5_0_evidence as assembler
 from scripts import collect_native_cloud_evidence as collector
 from scripts import native_runtime_evidence as validator

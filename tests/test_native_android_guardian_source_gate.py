@@ -4,7 +4,7 @@ import shutil
 
 import pytest
 
-from scripts.check_zero_python_runtime import check_process_tree_isolation
+from scripts.check_native_process_tree import check_process_tree_isolation
 
 SOURCE = Path(__file__).resolve().parents[1]
 

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from deepseek_infra.core.config import APP_VERSION  # noqa: E402
+from deepseek_infra.infra.diagnostics.version import APP_VERSION  # noqa: E402
 from deepseek_infra.infra.diagnostics.evidence_revision import capture_source_context  # noqa: E402
 
 GENERATOR = "scripts/capture_evidence_context.py"

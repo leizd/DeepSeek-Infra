@@ -16,14 +16,14 @@ from deepseek_infra.infra.diagnostics.evidence_assembly import (
 from deepseek_infra.infra.diagnostics.evidence_inventory import (
     evidence_paths,
     evidence_paths_for_producer,
-    evidence_producers,
     evidence_spec_by_path,
     evidence_specs,
 )
 from deepseek_infra.infra.diagnostics.evidence_manifest import sha256_of, validate_manifest_checksum
-from deepseek_infra.infra.diagnostics import evidence_proof, typed_proof_contracts
+from deepseek_infra.infra.diagnostics import evidence_proof
+from deepseek_infra.infra.diagnostics.authority import RUST_DATA_DOMAINS
+from deepseek_infra.infra.diagnostics.native_docker_evidence import REQUIRED_GO_CONTROL_DOMAINS, REQUIRED_PARITY_COUNTERS, ZERO_METRICS
 from deepseek_infra.infra.diagnostics.native_s3_evidence import REPORT_SCHEMA, REQUIRED_CASES
-from scripts import generate_release_evidence
 from scripts.verify_release_package import verify_release_package
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,7 +37,6 @@ _FROZEN_PROOF_VECTORS = {
     "real-two-fleet-four-minio-signed-federation-replica": ("v10", "federated_replica_proof_vector.json"),
     "real-two-fleet-four-minio-signed-federation-dr": ("v11", "federated_dr_proof_vector.json"),
 }
-_FROZEN_PREDICTIVE = ("v8", "predictive_planning_proof_vector.json")
 _FROZEN_RUNTIME = ("v5", "federation_runtime_proof_vector.json")
 
 
@@ -46,11 +45,6 @@ def _frozen_proof(vector: tuple[str, str]) -> dict[str, object]:
     proof: dict[str, object] = json.loads(path.read_text(encoding="utf-8"))["valid_proof"]
     assert proof["proofDigest"]
     return proof
-
-
-@pytest.fixture(autouse=True)
-def _isolate_evidence_assembly_state(tmp_settings: Path) -> None:
-    del tmp_settings
 
 
 def test_typed_proof_scenarios_are_all_served_by_frozen_vectors() -> None:
@@ -63,12 +57,11 @@ def test_typed_proof_scenarios_are_all_served_by_frozen_vectors() -> None:
     for scenario, vector in _FROZEN_PROOF_VECTORS.items():
         spec = next(s for s in evidence_specs(required_only=False) if s.scenario == scenario)
         proof = _frozen_proof(vector)
-        for check_name in spec.required_checks:
-            if check_name in FEDERATION_RUNTIME_REQUIRED_CHECKS:
-                evidence = _frozen_proof(_FROZEN_RUNTIME)
-            else:
-                evidence = proof
-            assert evidence_proof.validate_check(check_name, {"status": "PASS", "evidence": evidence}) == [], (scenario, check_name)
+        checks = {
+            check: {"status": "PASS", "evidence": _frozen_proof(_FROZEN_RUNTIME) if check in FEDERATION_RUNTIME_REQUIRED_CHECKS else proof}
+            for check in spec.required_checks
+        }
+        assert all(not errors for errors in evidence_proof.validate_checks(checks).values()), scenario
 
 
 def _context() -> dict[str, object]:
@@ -101,65 +94,92 @@ def _payload(*, revision: str = REVISION, ci_revision: str = REVISION) -> dict[s
     }
 
 
+def _docker_payload() -> dict[str, object]:
+    runtime = {"testedRevision": REVISION, "sourceTreeDirty": False}
+    witness = {"testedRevision": REVISION, "sourceTreeDirty": False, "workflowRunId": "123"}
+    positive = {
+        "status": "PASS", "PythonAndNodeRuntimeExecutablesAbsent": True, "reactEntryAndScriptsServed": True,
+        "browser": {"rendered": True, "settingsInteraction": True, "pageErrors": []},
+    }
+    measurements = {
+        name: {
+            "value": 0, "samples": 1, "workload_operations": 10,
+            "evidence": {"pythonProcessesObserved": [], "succeeded": {counter: 1 for counter in REQUIRED_PARITY_COUNTERS}},
+        } for name in ZERO_METRICS
+    }
+    return {
+        **_payload(),
+        "schema": "native-docker-release-evidence-v1",
+        "reports": {
+            "image": {"sourceCommit": REVISION, "sourceTreeDirty": False, "status": "PASS", "runId": "123",
+                      "cases": {"positive": positive, "legacy-seed": {"status": "PASS"}, "missing-bundle": {"status": "PASS"}}},
+            "package": {**runtime, "status": "PASS", "zeroPythonBundleVerified": True,
+                        "zeroPythonArchiveVerified": True, "boot": {"booted": True}},
+            "zeroInvariants": {**runtime, "topologyMode": "full_stack", "authorityMode": "python_disabled", "measurements": measurements},
+            "goCutover": {"schema": "native-control-domain-cutover-v1", "sourceContext": witness, "status": "PASS",
+                          "domains": {"policy": {}},
+                          "additionalControlDomains": {"status": "PASS", "domains": {d: {} for d in REQUIRED_GO_CONTROL_DOMAINS}}},
+            "rustCutover": {"schema": "native-rust-store-cutover-v1", "sourceContext": witness, "status": "PASS",
+                            "domains": {d: {} for d in RUST_DATA_DOMAINS}, "mechanicalDenialsVerified": len(RUST_DATA_DOMAINS)},
+        },
+    }
+
+
+@pytest.mark.parametrize("hole", [
+    "browser", "samples", "parity", "go", "rust", "revision",
+    "schema", "inventory", "image", "python", "workload", "mode", "run", "boot",
+])
+def test_native_docker_payload_fails_closed(tmp_path: Path, hole: str) -> None:
+    payload = _docker_payload()
+    reports = payload["reports"]
+    assert isinstance(reports, dict)
+    if hole == "browser":
+        reports["image"]["cases"]["positive"].pop("browser")
+    elif hole == "samples":
+        reports["zeroInvariants"]["measurements"]["pythonProductionHttpRequests"]["samples"] = 0
+    elif hole == "parity":
+        reports["zeroInvariants"]["measurements"]["pythonProductionHttpRequests"]["evidence"]["succeeded"].clear()
+    elif hole == "go":
+        reports["goCutover"]["additionalControlDomains"]["domains"].clear()
+    elif hole == "rust":
+        reports["rustCutover"]["mechanicalDenialsVerified"] = 0
+    elif hole == "revision":
+        reports["package"]["testedRevision"] = "stale"
+    elif hole == "schema":
+        payload["schema"] = "unrecognized"
+    elif hole == "inventory":
+        reports.pop("package")
+    elif hole == "image":
+        reports["image"]["cases"].pop("legacy-seed")
+    elif hole == "python":
+        reports["zeroInvariants"]["measurements"]["pythonProductionHttpRequests"]["evidence"]["pythonProcessesObserved"] = ["python"]
+    elif hole == "workload":
+        reports["zeroInvariants"]["measurements"]["pythonProductionHttpRequests"]["workload_operations"] = 0
+    elif hole == "mode":
+        reports["zeroInvariants"]["authorityMode"] = "shadow"
+    elif hole == "run":
+        reports["goCutover"]["sourceContext"] = {**reports["goCutover"]["sourceContext"], "workflowRunId": "old"}
+    else:
+        reports["package"]["boot"]["booted"] = False
+    path = tmp_path / "native-docker.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    spec = next(spec for spec in evidence_specs() if spec.producer == "docker")
+    assert validate_evidence_payload(path, spec, version=VERSION, context=_context(), github_sha=REVISION)
+
+
 def _producer_downloads(tmp_path: Path) -> tuple[Path, Path]:
     source = tmp_path / "source"
     downloads = tmp_path / "downloads"
-    federation_proofs = {scenario: _frozen_proof(vector) for scenario, vector in _FROZEN_PROOF_VECTORS.items()}
-    federation_runtime = _frozen_proof(_FROZEN_RUNTIME)
-    predictive = _frozen_proof(_FROZEN_PREDICTIVE)
-    for spec in evidence_specs(required_only=False):
+    for spec in evidence_specs():
         path = source / spec.path(VERSION)
         path.parent.mkdir(parents=True, exist_ok=True)
-        if spec.payload_kind == "proof":
-            if spec.required_checks:
-                checks = {}
-                for name in spec.required_checks:
-                    if name in typed_proof_contracts.FEDERATION_RUNTIME_PROOF_CHECKS:
-                        evidence = federation_runtime
-                    elif spec.scenario in federation_proofs:
-                        evidence = federation_proofs[spec.scenario]
-                    elif name == "realThreeMinioPredictivePlanningE2E":
-                        evidence = {"endpoints": ["http://minio-a", "http://minio-b", "http://minio-c"]}
-                    else:
-                        evidence = predictive
-                    checks[name] = {"status": "PASS", "evidence": evidence}
-            else:
-                checks = {"assemblyExactProof": {"status": "PASS", "evidence": {"source": "test"}}}
-            payload: dict[str, object] = {
-                "schema": "evidence-proof-v2",
-                "scenario": spec.scenario,
-                "checks": checks,
-                "meta": {"producer": spec.producer},
-            }
-        else:
-            payload = _payload()
-            if spec.producer == "native-s3-transport":
-                payload.update(schema=REPORT_SCHEMA, ok=True, steps=[
-                    {"name": name, "exitCode": 0, "passedCases": sorted(cases)} for name, cases in REQUIRED_CASES.items()
-                ])
+        payload = _docker_payload() if spec.producer == "docker" else _payload()
+        if spec.producer == "native-s3-transport":
+            payload.update(schema=REPORT_SCHEMA, ok=True, steps=[
+                {"name": name, "exitCode": 0, "passedCases": sorted(cases)} for name, cases in REQUIRED_CASES.items()
+            ])
         path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
-    storage_specs = [spec for spec in evidence_specs(required_only=False) if spec.producer == "storage-control-plane-minio-e2e"]
-    proof_specs = [spec for spec in storage_specs if spec.payload_kind == "proof"]
-    report_spec = next(spec for spec in storage_specs if spec.payload_kind == "report")
-    report_path = source / report_spec.path(VERSION)
-    report = _payload()
-    proof_artifacts = {
-        spec.scenario: {
-            "path": spec.path(VERSION),
-            "sha256": sha256_of(source / spec.path(VERSION)),
-            "bytes": (source / spec.path(VERSION)).stat().st_size,
-            "scenario": spec.scenario,
-        }
-        for spec in proof_specs
-    }
-    report["proofArtifacts"] = proof_artifacts
-    autonomous = next(spec for spec in proof_specs if spec.scenario == "real-three-minio-autonomous-remediation")
-    report["proofArtifact"] = proof_artifacts[autonomous.scenario]
-    report["requiredProofChecks"] = {
-        spec.scenario: list(spec.required_checks or ("assemblyExactProof",)) for spec in proof_specs
-    }
-    report_path.write_text(json.dumps(report) + "\n", encoding="utf-8")
-    for producer in evidence_producers(required_only=False):
+    for producer in dict.fromkeys(spec.producer for spec in evidence_specs()):
         prepare_producer_artifact(
             source,
             downloads / f"evidence-producer-{producer}",
@@ -198,21 +218,6 @@ def test_inventory_exposes_optional_evidence_without_promoting_it_to_ga() -> Non
     assert evidence_spec_by_path(VERSION, required_only=False)[optional_path].tier == "optional"
 
 
-def test_generator_has_no_post_hoc_provenance_stamping(tmp_path: Path) -> None:
-    assert not hasattr(generate_release_evidence, "stamp_generated_evidence")
-    owned = tuple(spec.path(VERSION) for spec in evidence_specs() if spec.producer == "release-readiness")
-    for path_name in owned:
-        path = tmp_path / path_name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(_payload()) + "\n", encoding="utf-8")
-    rel = next(path for path in owned if path.startswith("docs/evidence/ga-"))
-    stale = tmp_path / rel
-    stale.write_text(json.dumps({"version": VERSION, "status": "PASS"}), encoding="utf-8")
-    with pytest.raises(ValueError, match="invalid Evidence"):
-        generate_release_evidence.validate_generated_evidence(tmp_path, VERSION, _context())
-    assert "testedRevision" not in json.loads(stale.read_text(encoding="utf-8"))
-
-
 def test_producer_must_write_its_own_provenance(tmp_path: Path) -> None:
     spec = next(spec for spec in evidence_specs() if spec.producer == "frontend")
     path = tmp_path / spec.path(VERSION)
@@ -238,7 +243,7 @@ def test_assembly_rejects_missing_producer_and_artifact_collision(tmp_path: Path
         assemble_evidence(downloads, tmp_path / "missing-output", version=VERSION, context=_context(), github_sha=REVISION)
     renamed.rename(missing_dir)
 
-    foreign = next(spec for spec in evidence_specs() if spec.producer == "frontend-browser")
+    foreign = next(spec for spec in evidence_specs() if spec.producer == "rust-coverage")
     target = downloads / "evidence-producer-frontend" / foreign.path(VERSION)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(json.dumps(_payload()), encoding="utf-8")
@@ -246,36 +251,12 @@ def test_assembly_rejects_missing_producer_and_artifact_collision(tmp_path: Path
         assemble_evidence(downloads, tmp_path / "collision-output", version=VERSION, context=_context(), github_sha=REVISION)
 
 
-def test_storage_control_producer_rejects_missing_or_tampered_exact_proof(tmp_path: Path) -> None:
-    _, downloads = _producer_downloads(tmp_path / "missing")
-    producer = "storage-control-plane-minio-e2e"
-    directory = downloads / f"evidence-producer-{producer}"
-    proof_rel = f"docs/evidence/storage-control-plane-predictive-proof-v{VERSION}.json"
-    (directory / proof_rel).unlink()
-    _, missing_errors = _validate_producer_directory(
-        directory,
-        producer=producer,
-        version=VERSION,
-        context=_context(),
-        github_sha=REVISION,
-    )
-    assert any("producer artifact ownership mismatch" in error for error in missing_errors)
-    assert any("producer exact proof pair missing" in error for error in missing_errors)
-
-    _, tampered_downloads = _producer_downloads(tmp_path / "tampered")
-    tampered_directory = tampered_downloads / f"evidence-producer-{producer}"
-    report_path = tampered_directory / f"docs/evidence/storage-control-plane-minio-v{VERSION}.json"
-    report = json.loads(report_path.read_text(encoding="utf-8"))
-    report["proofArtifacts"]["real-three-minio-predictive-planning"]["sha256"] = "0" * 64
-    report_path.write_text(json.dumps(report) + "\n", encoding="utf-8")
-    _, tampered_errors = _validate_producer_directory(
-        tampered_directory,
-        producer=producer,
-        version=VERSION,
-        context=_context(),
-        github_sha=REVISION,
-    )
-    assert any("producer report proof checksum mismatch" in error for error in tampered_errors)
+def test_archived_producers_are_not_staged_as_current_evidence(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="unknown or empty Evidence producer"):
+        prepare_producer_artifact(
+            tmp_path, tmp_path / "staged", producer="storage-control-plane-minio-e2e", version=VERSION,
+            context=_context(), github_sha=REVISION,
+        )
 
 
 def test_assembly_rejects_revision_and_ci_mismatch(tmp_path: Path) -> None:
@@ -467,3 +448,23 @@ def test_release_package_rejects_release_manifest_inventory_drift(tmp_path: Path
     errors = verify_release_package(archive, release_path, output, version=VERSION, expected_revision=REVISION)
 
     assert "release manifest Evidence inventory mismatch" in errors
+
+def test_current_assembly_rejects_invalid_request_context(tmp_path: Path) -> None:
+    output = tmp_path / "out"
+    output.mkdir()
+    with pytest.raises(ValueError, match="output already exists"):
+        assemble_evidence(tmp_path, output, version=VERSION, context=_context(), github_sha=REVISION)
+    output.rmdir()
+    with pytest.raises(ValueError, match="requires GITHUB_SHA"):
+        assemble_evidence(tmp_path, output, version=VERSION, context=_context(), github_sha="unknown")
+    with pytest.raises(ValueError, match="schema-v2"):
+        assemble_evidence(tmp_path, output, version=VERSION, context={**_context(), "schemaVersion": 1}, github_sha=REVISION)
+    assert not output.exists()
+
+
+def test_historical_release_inventories_match_recorded_paths() -> None:
+    fixture = ROOT / "release/native-runtime-evidence-5.0/evidence-manifest-7c0713cc.json"
+    stored = json.loads(fixture.read_text(encoding="utf-8"))
+    assert evidence_paths(stored["version"], tested_revision=stored["testedRevision"]) == tuple(
+        row["path"] for row in stored["artifacts"]
+    )

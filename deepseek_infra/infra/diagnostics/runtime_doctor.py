@@ -34,21 +34,10 @@ STATUS_FAIL = "fail"
 
 LABEL = {STATUS_PASS: "PASS", STATUS_WARN: "WARNING", STATUS_FAIL: "FAIL"}
 
-REQUIRED_IMPORTS: tuple[tuple[str, str], ...] = (
-    ("fastapi", "fastapi"),
-    ("uvicorn", "uvicorn"),
-    ("multipart", "multipart"),
-    ("defusedxml", "defusedxml"),
-    ("openpyxl", "openpyxl"),
-    ("pypdf", "pypdf"),
-    ("PyMuPDF", "fitz"),
-    ("python-pptx", "pptx"),
-    ("python-docx", "docx"),
-    ("reportlab", "reportlab"),
-)
+REQUIRED_IMPORTS: tuple[tuple[str, str], ...] = ()
 OPTIONAL_IMPORTS: tuple[tuple[str, str], ...] = (
-    ("customtkinter", "customtkinter"),
-    ("pywebview", "webview"),
+    ("playwright", "playwright"),
+    ("protobuf", "google.protobuf"),
 )
 DEFAULT_DATA_DIRS: tuple[str, ...] = (
     ".traces",
@@ -139,31 +128,6 @@ def check_optional_requirements(specs: tuple[tuple[str, str], ...]) -> CheckResu
     return CheckResult("optional_requirements", STATUS_PASS, f"{len(specs)} optional packages importable", {"count": len(specs)})
 
 
-def check_edge_router() -> CheckResult:
-    from deepseek_infra.infra.gateway.edge_inference import edge_inference_status
-
-    status = edge_inference_status()
-    provider = str(status.get("provider") or "llama_cpp")
-    suggestions = [str(item) for item in status.get("suggestions") or [] if str(item).strip()]
-    if not status.get("enabled"):
-        return CheckResult(
-            "edge_router",
-            STATUS_PASS,
-            "Edge Router disabled (optional); set EDGE_INFERENCE_ENABLED=1 to enable local routing",
-            status,
-        )
-    if status.get("available"):
-        quantization = str(status.get("quantization") or "unknown")
-        return CheckResult(
-            "edge_router",
-            STATUS_PASS,
-            f"Edge Router available via {provider} (quantization={quantization})",
-            status,
-        )
-    detail = "; ".join(suggestions) if suggestions else "Edge Router enabled but unavailable; inspect edgeInference status"
-    return CheckResult("edge_router", STATUS_WARN, detail, status)
-
-
 def check_env_file(root: Path) -> CheckResult:
     env_path = root / ".env"
     if env_path.exists():
@@ -241,7 +205,7 @@ def check_token_file(root: Path) -> CheckResult:
     if not token_path.exists():
         return CheckResult("auth_token", STATUS_WARN, ".auth-token missing; server will generate one on first start", {"path": str(token_path), "present": False})
     try:
-        value = token_path.read_text(encoding="utf-8").splitlines()[0].strip()
+        value = token_path.read_text(encoding="utf-8").partition("\n")[0].strip()
     except OSError as exc:
         return CheckResult("auth_token", STATUS_WARN, f"cannot read .auth-token: {exc}", {"path": str(token_path), "present": True})
     if not value:
@@ -277,7 +241,6 @@ def run_doctor(options: DoctorOptions) -> list[CheckResult]:
         check_python_version(options.min_python),
         check_requirements(options.required_imports),
         check_optional_requirements(options.optional_imports),
-        check_edge_router(),
         check_env_file(options.root),
         check_api_key(),
         check_root_writable(options.root),

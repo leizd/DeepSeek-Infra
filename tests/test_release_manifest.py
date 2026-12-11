@@ -90,7 +90,7 @@ def test_build_manifest_has_required_fields(tmp_path: Path) -> None:
     )
     assert tuple(manifest["evidence"]) == expected_evidence
     assert manifest["evidenceManifest"] == {}
-    assert manifest["gaEvidence"] == f"docs/evidence/ga-v{CURRENT_VERSION}.json"
+    assert manifest["gaEvidence"] == f"docs/evidence/native-docker-v{CURRENT_VERSION}.json"
     assert manifest["qualityGates"]["mcpProtocolParity"] == "PASS"
     assert manifest["qualityGates"]["ragDocumentPreparationParity"] == "PASS"
     assert manifest["qualityGates"]["rustSidecarPerformance"] == "PASS"
@@ -191,7 +191,7 @@ def test_release_script_emits_manifest_and_checksum(tmp_path: Path) -> None:
     assert release_manifest.verify_checksum(artifact, recorded) is True
     assert checksum.read_text(encoding="utf-8").startswith(recorded)
     assert "evidence" in data
-    assert "docs/evidence/headless-mcp-bridge.json" in data["evidence"]
+    assert "docs/evidence/native-docker-v5.0.0.json" in data["evidence"]
 
 
 def test_release_script_dry_run_writes_nothing(tmp_path: Path) -> None:

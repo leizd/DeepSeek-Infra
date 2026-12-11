@@ -1,0 +1,1045 @@
+{
+  "sourceRevision": "dcd5ebb832c292826de83fdc49228e1b3ee66085",
+  "routes": [
+    {
+      "method": "post",
+      "path": "/api/semantic-cache",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/share-target",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/auth/logout",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/download-save",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/file-text",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/file-chunk",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/file-reader",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/file-page-text",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/fetch-url",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/compress-context",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/reminders",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/reminders/due",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "get",
+      "path": "/healthz",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "get",
+      "path": "/readyz",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "get",
+      "path": "/metrics",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/agent-runs",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/agent-runs/{run_id}/plan",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/agent-runs/{run_id}/cancel",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/agent-runs/{run_id}/resume",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/agent-runs/{run_id}/rerun",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/agent-runs/{run_id}",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/agent-runs/{run_id}/events",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/agent-runs/{run_id}/stream",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "post",
+      "path": "/share-target",
+      "file": "deepseek_infra/web/server.py"
+    },
+    {
+      "method": "get",
+      "path": "/.well-known/agent-card.json",
+      "file": "deepseek_infra/web/routes/a2a.py"
+    },
+    {
+      "method": "get",
+      "path": "/a2a/agents",
+      "file": "deepseek_infra/web/routes/a2a.py"
+    },
+    {
+      "method": "post",
+      "path": "/a2a",
+      "file": "deepseek_infra/web/routes/a2a.py"
+    },
+    {
+      "method": "post",
+      "path": "/a2a/agents/{agent_id}",
+      "file": "deepseek_infra/web/routes/a2a.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/automation",
+      "file": "deepseek_infra/web/routes/automation.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/automation",
+      "file": "deepseek_infra/web/routes/automation.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/automation/templates",
+      "file": "deepseek_infra/web/routes/automation.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/automation/templates/{template_id}",
+      "file": "deepseek_infra/web/routes/automation.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/automation/{automation_id}",
+      "file": "deepseek_infra/web/routes/automation.py"
+    },
+    {
+      "method": "patch",
+      "path": "/api/automation/{automation_id}",
+      "file": "deepseek_infra/web/routes/automation.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/automation/{automation_id}",
+      "file": "deepseek_infra/web/routes/automation.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/automation/{automation_id}/run",
+      "file": "deepseek_infra/web/routes/automation.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/automation/{automation_id}/runs",
+      "file": "deepseek_infra/web/routes/automation.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/title",
+      "file": "deepseek_infra/web/routes/chat.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/conversations/search",
+      "file": "deepseek_infra/web/routes/chat.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/chat",
+      "file": "deepseek_infra/web/routes/chat.py"
+    },
+    {
+      "method": "post",
+      "path": "/v1/chat/completions",
+      "file": "deepseek_infra/web/routes/chat.py"
+    },
+    {
+      "method": "get",
+      "path": "/v1/models",
+      "file": "deepseek_infra/web/routes/chat.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/download",
+      "file": "deepseek_infra/web/routes/downloads.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/edge/reload",
+      "file": "deepseek_infra/web/routes/edge.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/edge/route-preview",
+      "file": "deepseek_infra/web/routes/edge.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/file-source",
+      "file": "deepseek_infra/web/routes/files.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/file-page-image",
+      "file": "deepseek_infra/web/routes/files.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/file-page-layout",
+      "file": "deepseek_infra/web/routes/files.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/file-page-search",
+      "file": "deepseek_infra/web/routes/files.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/mcp/external/tools",
+      "file": "deepseek_infra/web/routes/mcp.py"
+    },
+    {
+      "method": "post",
+      "path": "/mcp",
+      "file": "deepseek_infra/web/routes/mcp.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/media",
+      "file": "deepseek_infra/web/routes/media.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/media",
+      "file": "deepseek_infra/web/routes/media.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/media/{media_id}",
+      "file": "deepseek_infra/web/routes/media.py"
+    },
+    {
+      "method": "patch",
+      "path": "/api/media/{media_id}",
+      "file": "deepseek_infra/web/routes/media.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/media/{media_id}/process",
+      "file": "deepseek_infra/web/routes/media.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/media/{media_id}/segments",
+      "file": "deepseek_infra/web/routes/media.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/media/{media_id}",
+      "file": "deepseek_infra/web/routes/media.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/memory",
+      "file": "deepseek_infra/web/routes/memory.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/memory",
+      "file": "deepseek_infra/web/routes/memory.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/memory/{memory_id}",
+      "file": "deepseek_infra/web/routes/memory.py"
+    },
+    {
+      "method": "patch",
+      "path": "/api/memory/{memory_id}",
+      "file": "deepseek_infra/web/routes/memory.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/memory/search",
+      "file": "deepseek_infra/web/routes/memory.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/memory/conflicts",
+      "file": "deepseek_infra/web/routes/memory.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/rag/reindex",
+      "file": "deepseek_infra/web/routes/rag.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/rag/verify-citation",
+      "file": "deepseek_infra/web/routes/rag.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/rag/eval",
+      "file": "deepseek_infra/web/routes/rag.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/skills",
+      "file": "deepseek_infra/web/routes/skills.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/skills/{skill_id}/run",
+      "file": "deepseek_infra/web/routes/skills.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/config",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/rag/status",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/budget",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/tool-policy",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/scheduler",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/mcp",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/taint",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/semantic-cache/status",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/gateway/status",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/edge/status",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/rust/status",
+      "file": "deepseek_infra/web/routes/status.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/projects",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/project-files",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/home",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/projects",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/projects",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/projects/{project_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/projects/{project_id}/skills",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "patch",
+      "path": "/api/workspace/projects/{project_id}/skills",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/projects/{project_id}/skill-packs/{pack_id}/install",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/projects/{project_id}/skill-runs",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/projects/{project_id}/skill-analytics",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/projects/{project_id}/provenance",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "patch",
+      "path": "/api/workspace/projects/{project_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/workspace/projects/{project_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/projects/{project_id}/conversations",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/projects/{project_id}/conversations",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/projects/{project_id}/saved-items",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/projects/{project_id}/saved-items",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "patch",
+      "path": "/api/workspace/projects/{project_id}/saved-items/{saved_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/workspace/projects/{project_id}/saved-items/{saved_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/projects/{project_id}/artifacts",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/projects/{project_id}/artifacts",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "patch",
+      "path": "/api/workspace/projects/{project_id}/artifacts/{artifact_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/workspace/projects/{project_id}/artifacts/{artifact_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/artifacts/{artifact_id}/preview",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/artifacts/{artifact_id}/download",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/exports",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/exports/{export_id}/download",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-policies",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-policies",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "patch",
+      "path": "/api/workspace/backup-policies/{policy_id}",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/workspace/backup-policies/{policy_id}",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-policies/{policy_id}/promote-primary",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-policies/{policy_id}/continuity",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-policies/{policy_id}/run",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-targets",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-targets",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-targets/register-new",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-targets/{target_id}/probe",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/workspace/backup-targets/{target_id}",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-targets/{target_id}/adopt",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-targets/{target_id}/drain",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-targets/{target_id}/activate",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-rebalances",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-rebalances",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-runs",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/disaster-recovery/status",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/disaster-recovery/audit",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/disaster-recovery/audit/{audit_id}/resume",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/disaster-recovery/plan",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/disaster-recovery/replication",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/disaster-recovery/failover/{restore_id}",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/disaster-recovery/drills",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/disaster-recovery/drills/schedule/{policy_id}",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/disaster-recovery/drills/{restore_id}",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-catalog",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-catalog/{backup_id}/pin",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/workspace/backup-catalog/{backup_id}/pin",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/retention/preview",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/retention/apply",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backups/{backup_id}/scrub",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backups/{backup_id}/verify-unlock",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/from-target/preview",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/from-target",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/fetch",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/preflight",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/materialize",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-target-capabilities",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-targets/{target_id}/drain/cancel",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-targets/{target_id}/drain",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backup-retirements",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-retirements/{job_id}",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-retirements",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-capacity/summary",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-transfer-budget",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/authority/history-snapshot",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/authority/retention/policy",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/authority/retention/policy",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/authority/retention/explain",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/authority/retention/plan",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/authority/retention/compact",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/disaster-recovery/drills/run",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/disaster-recovery/slo",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/resilience/snapshot",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/resilience/readiness",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/resilience/assess",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/resilience/plan",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/resilience/coordination-plan",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/resilience/coordination-plan",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/resilience/execute",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/resilience/simulate",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/resilience/explain",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/resilience/journal",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/resilience/forecast",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/resilience/optimizer",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/resilience/waves",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/resilience/waves/admit",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/resilience/waves/run",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/resilience/capacity-forecast",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/resilience/whatif",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/resilience/federation",
+      "file": "deepseek_infra/web/routes/backup_governance.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-mirrors",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backup-mirrors/{profile_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "put",
+      "path": "/api/workspace/backup-mirrors/{profile_id}/frontend",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backups/capabilities",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backups",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backups/recovery-identities",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "put",
+      "path": "/api/workspace/backups/{backup_id}/secret",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "put",
+      "path": "/api/workspace/backups/{backup_id}/frontend-state",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/backups/{backup_id}/finalize",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backups/{backup_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/backups/{backup_id}/download",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/workspace/backups/{backup_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/inspect",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/restores",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/cleanup",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "put",
+      "path": "/api/workspace/restores/{restore_id}/secret",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/unlock",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "get",
+      "path": "/api/workspace/restores/{restore_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "delete",
+      "path": "/api/workspace/restores/{restore_id}",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/prepare",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "put",
+      "path": "/api/workspace/restores/{restore_id}/frontend-prepared",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/commit",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/complete",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/abort",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/pause",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/resume",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    },
+    {
+      "method": "post",
+      "path": "/api/workspace/restores/{restore_id}/apply",
+      "file": "deepseek_infra/web/routes/workspace.py"
+    }
+  ]
+}

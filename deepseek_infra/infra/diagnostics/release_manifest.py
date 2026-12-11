@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from deepseek_infra.core.config import APP_VERSION
+from deepseek_infra.infra.diagnostics.version import APP_VERSION
 from deepseek_infra.infra.diagnostics.evidence_inventory import evidence_paths
 
 SCHEMA_VERSION = "release-manifest.v3"
@@ -108,7 +108,10 @@ def build_manifest(
     evidence_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     evidence_paths = list(evidence) if evidence is not None else list(DEFAULT_EVIDENCE_PATHS)
-    ga_evidence = next((path for path in evidence_paths if path.startswith("docs/evidence/ga-v")), f"docs/evidence/ga-v{version}.json")
+    ga_evidence = next(
+        (path for path in evidence_paths if path.startswith(("docs/evidence/native-docker-v", "docs/evidence/ga-v"))),
+        "",
+    )
     gates = dict(quality_gates) if quality_gates is not None else dict(DEFAULT_QUALITY_GATES)
     gates["coverage"] = coverage_gate
     return {

@@ -213,7 +213,7 @@ for case in plan:
 print(json.dumps(results))
 "#;
     let mut child = std::process::Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2", "--stdin"])
         .arg(script)
         .current_dir(repo_root())
         .env("DEEPSEEK_INFRA_ROOT", root)
@@ -818,7 +818,7 @@ for case in plan:
 print(json.dumps(results))
 "#;
     let mut child = std::process::Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2", "--stdin"])
         .arg(script)
         .current_dir(repo_root())
         .env("DEEPSEEK_INFRA_ROOT", root)

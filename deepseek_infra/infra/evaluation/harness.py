@@ -13,7 +13,7 @@ Design constraints (mirroring the rest of ``infra``):
 
 * **Pure.** No I/O, no globals, no network. Every metric is a function of its inputs,
   so the same scorer runs in CI on recorded predictions and live in a runner. The one
-  external call is :func:`budget_manager.cost_from_usage` for USD cost (itself pure).
+  external call is :func:`token_cost.cost_from_usage` for USD cost (itself pure).
 * **Composable.** Live retrieval (RAG Recall@K) is delegated to
   ``local_rag.evaluate_recall`` in the runner; this module never imports the sqlite
   RAG layer, so it stays light and import-cheap.
@@ -31,7 +31,7 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any
 
-from deepseek_infra.infra.gateway.budget_manager import cost_from_usage
+from deepseek_infra.infra.evaluation.token_cost import cost_from_usage
 
 # --- Dataset loading ------------------------------------------------------------
 
@@ -200,7 +200,7 @@ def latency_benchmark(latencies_ms: list[float]) -> dict[str, Any]:
 
 
 def cost_benchmark(usages: list[tuple[dict[str, Any], str]]) -> dict[str, Any]:
-    """Average token + USD cost over ``(usage, model)`` pairs (USD via budget_manager)."""
+    """Average token + USD cost over ``(usage, model)`` pairs (USD at the frozen baseline prices)."""
     if not usages:
         return {"count": 0, "avgPromptTokens": 0.0, "avgCompletionTokens": 0.0, "avgTokens": 0.0, "avgCostUsd": 0.0, "totalCostUsd": 0.0}
     prompt_tokens: list[int] = []

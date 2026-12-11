@@ -16,6 +16,7 @@ machine-readable summary.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -23,13 +24,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from deepseek_infra.core.config import settings  # noqa: E402
 from deepseek_infra.infra.diagnostics import runtime_doctor as doctor  # noqa: E402
 
 
 def build_options(args: argparse.Namespace) -> doctor.DoctorOptions:
-    root = args.root.resolve() if args.root else settings.root
-    static_dir = settings.static_dir
+    root = (args.root or Path(os.environ.get("DEEPSEEK_INFRA_ROOT", str(REPO_ROOT)))).resolve()
+    static_dir = REPO_ROOT / "static"
     return doctor.DoctorOptions(
         root=root,
         static_dir=static_dir,
@@ -47,8 +47,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--with-server", action="store_true", help="Probe /healthz /readyz /metrics against --base-url.")
     parser.add_argument("--base-url", default="http://127.0.0.1:8000", help="Base URL for live health probes.")
     parser.add_argument("--token", default="", help="Local auth token (unused by the unauth health probes; accepted for symmetry).")
-    parser.add_argument("--host", default=settings.default_host, help="Host for the port-availability check.")
-    parser.add_argument("--port", type=int, default=settings.default_port, help="Port for the port-availability check.")
+    parser.add_argument("--host", default='127.0.0.1', help="Host for the port-availability check.")
+    parser.add_argument("--port", type=int, default=8000, help="Port for the port-availability check.")
     parser.add_argument("--root", type=Path, default=None, help="Data root to check. Defaults to the configured runtime root.")
     parser.add_argument("--json", action="store_true", help="Emit a machine-readable JSON summary.")
     return parser.parse_args(argv)

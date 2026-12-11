@@ -199,7 +199,7 @@ from deepseek_infra.infra.mcp.server import mcp_status
 print(json.dumps({"status": 200, "body": {"ok": True, "mcp": mcp_status()}}))
 "#;
     let output = Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2"])
         .arg(script)
         .current_dir(repo_root())
         .env("DEEPSEEK_INFRA_ROOT", root)

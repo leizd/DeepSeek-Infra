@@ -251,103 +251,28 @@ Rust Gateway sidecar（3.0.3 起）已迁移为独立文档：RAG 向量排序�
 
 ## 快速开始
 
-### 方式 1（推荐）：本地桌面应用窗口
-
-1. 安装一次 Python 依赖：
-   ```powershell
-   python -m pip install -r requirements.txt
-   ```
-2. **Windows** 直接双击 `launch.bat`，**macOS / Linux** 双击或执行 `./launch.sh`，会打开 DeepSeek Infra 本地应用窗口。
-3. 在应用右上角设置里填写 DeepSeek API Key（必填）和 Tavily API Key（可选）；也可以先通过环境变量提供 Key。
-
-桌面应用会自动使用带 `desktop=1` 的本地 token 入口完成认证，双击后不需要手动复制 token 链接；如果改用浏览器访问命令行服务，仍使用终端打印的 `?token=...` 地址。需要手动选择端口、局域网模式或查看服务日志时，运行 `python launch.py --gui` 或 `DeepSeekInfra.exe --gui`（旧名 `DeepSeekMobile.exe` 继续兼容）打开旧 GUI 启动器。
-
-### 方式 2：手机本机直接运行
-
-Android 手机上可以用 Termux 或 Pydroid 这类 Python 环境直接跑后端，然后在同一台手机的浏览器里打开本机地址：
-
-```bash
-python -m pip install -r requirements-mobile.txt
-python launch_mobile.py
-```
-
-也可以运行 `python launch.py --mobile`。手机启动器不会导入桌面 GUI 依赖，默认监听 `127.0.0.1:8000`，启动后会打印 `Open on this phone` 地址；如果环境里有 `termux-open-url`，会尝试自动打开浏览器。需要让同一局域网其它设备访问这台手机时，加 `--lan` 监听 `0.0.0.0`。
-
-常用参数：
-
-```bash
-python launch_mobile.py --api-key "你的 DeepSeek API Key" --tavily-api-key "你的 Tavily API Key（可选）"
-python launch_mobile.py --port 8010 --no-open
-python launch_mobile.py --lan
-```
-
-### 方式 3：命令行启动（兼容旧用法）
+### Docker / Compose
 
 ```powershell
-cd D:\deepseek
-python -m pip install -r requirements.txt
-$env:DEEPSEEK_API_KEY="你的 DeepSeek API Key"
-$env:TAVILY_API_KEY="你的 Tavily API Key（可选，用于联网搜索）"
-python app.py
+Copy-Item .env.example .env
+docker compose up -d --build
+Invoke-RestMethod http://127.0.0.1:8000/healthz
 ```
 
-macOS / Linux：
+浏览器打开 `http://127.0.0.1:8000/` 即可访问原生工作区。默认容器运行
+Rust gateway、Rust worker 和 Go 控制面，工作区持久化到 `/data`。
+[部署说明](docs/DEPLOYMENT.md)
 
-```bash
-cd /path/to/deepseek
-python -m pip install -r requirements.txt
-export DEEPSEEK_API_KEY="你的 DeepSeek API Key"
-export TAVILY_API_KEY="你的 Tavily API Key（可选，用于联网搜索）"
-python app.py
-```
+### 桌面与 Android
 
-也可以不设置环境变量，在页面右上角设置里临时填写 API Key。启动后终端会打印两个地址：`Computer`（电脑本机访问）和 `Phone`（手机访问，需与电脑在同一 Wi-Fi 或局域网）。
+桌面发行包由原生启动器启动进程树。Android 项目为两种 ABI 打包原生二进制，
+通过内置 WebView 打开本机工作区。
+[原生启动规格](docs/specs/5.0-native-rust-go-runtime.md) · [APK 构建与安装](docs/APK.md)
 
-默认情况下所有 `/api/*` 请求都需要本地访问令牌，请使用终端打印的带 `?token=...` 的地址打开应用，浏览器会自动保存认证 Cookie；桌面本地应用窗口会自动用 `?token=...&desktop=1` 完成首屏认证。默认 token 会写入本地 `.auth-token` 并在重启后复用。
+### 独立无状态 MCP
 
-### 方式 4：打包成单个 exe 分发
-
-需要把项目分发给完全没装 Python 的电脑时：
-
-```powershell
-python -m pip install -r requirements.txt
-python -m pip install -r requirements-build.txt
-python scripts/build_exe.py
-```
-
-会在 `dist/` 输出单个 `DeepSeekInfra.exe`（旧名 `DeepSeekMobile.exe` 以副本保留兼容；macOS / Linux 同）。双击默认打开本地应用窗口；运行期间产生的 `.auth-token` / `.file-cache` / `.memory` 等数据会写到 exe 同目录。旧启动器可通过 `DeepSeekInfra.exe --gui` 打开。
-
-### 方式 5：打包成 Android APK
-
-仓库内的 `android/` Android Studio 工程可把现有 Python 后端和 Web 前端打进 APK。APK 启动后会在应用私有目录运行 Python 服务，并用内置 WebView 打开 `127.0.0.1` 本机地址，手机上无需再安装 Termux 或 Pydroid。
-
-```bash
-cd android
-gradle :app:assembleDebug
-```
-
-输出位置：`android/app/build/outputs/apk/debug/app-debug.apk`。详细环境、签名和安装说明见 [docs/APK.md](docs/APK.md)。
-
-### 方式 6：Docker / Compose 部署
-
-```bash
-cp .env.example .env   # 填写 DEEPSEEK_API_KEY 等
-docker compose up -d
-curl http://127.0.0.1:8000/healthz
-```
-
-镜像为 python:3.12-slim、非 root 运行、内置 `/healthz` HEALTHCHECK；全部运行时数据持久化在一个 `/data` 卷。详见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)（含裸机 / systemd / 反向代理与安全边界）。
-
-默认命令仍然只启动 Python。可选 Rust sidecar 使用 `docker-compose.rust.yml`，详见 [Rust Hybrid Runtime Runbook](docs/RUST_HYBRID_RUNTIME_RUNBOOK.md)。
-
-独立无状态 MCP 双实例栈使用单独的 Compose 文件；PowerShell 下先设置随机 token，再启动：
-
-```powershell
-$env:MCP_AUTH_TOKEN = '<replace-with-a-long-random-token>'
-docker compose -f docker-compose.stateless-mcp.yml up -d --build
-```
-
-负载均衡入口为 `http://127.0.0.1:8010/mcp`，Collector Prometheus exporter 为 `http://127.0.0.1:9464/metrics`。Redis AOF 位于独立命名卷，不属于默认 `/data` 卷；部署、故障演练和备份边界见 [docs/STATELESS_MCP.md](docs/STATELESS_MCP.md)。
+该栈使用独立的 Compose 文件。部署、备份和故障演练请参阅
+[无状态 MCP](docs/STATELESS_MCP.md)。
 
 ## 环境变量
 
@@ -386,19 +311,17 @@ docker compose -f docker-compose.stateless-mcp.yml up -d --build
 
 ## 安装与依赖
 
-`requirements.txt` 包含后端运行与文件解析所需的依赖，主要有：
+原生构建和验收由 Rust、Go、Node 和 Android 工具链执行。离线评测、发布证据及协议
+工具在源码工作区运行。安装开发依赖后，可运行下列检查。
 
-- `openpyxl`：读取 `.xlsx`；`pypdf` / `PyMuPDF`：读取 PDF 文字与逐页渲染。
-- `python-pptx`：生成 `.pptx`；`reportlab`：生成带内置中文字体的 PDF。
-- `multipart`：流式解析 `multipart/form-data` 上传；`defusedxml`：安全解析 `.docx` / `.xlsx` 内部 XML。
-- `customtkinter`：桌面 GUI 启动器依赖；手机本机运行改用 `requirements-mobile.txt`，无需安装这一项。
-- `pywebview`：桌面端本地应用窗口依赖，用系统 WebView 显示本机界面。
+```powershell
+python -m pip install -r requirements-dev.txt
+python evals/runners/run_offline_eval_suite.py --include-agent --strict
+python scripts/native_runtime_contract.py --check
+pytest --cov --cov-fail-under=95
+```
 
-> 注意：正式依赖是 `multipart>=1.3,<2`。如果环境里同时装了占用同名命名空间的 `python-multipart`，上传接口会返回明确的依赖错误；请按 `requirements.txt` 重新安装。
-
-可选依赖按需安装：`requirements-ocr.txt`（本地 OCR）、`requirements-rag.txt`（`sqlite-vec` / ONNX 本地 embedding）、`requirements-edge.txt`（`llama-cpp-python` 端侧推理）、`requirements-build.txt`（PyInstaller 打包）。
-
-图片 OCR 优先用 `DEEPSEEK_API_KEY` 调 DeepSeek API 转写；API Key 缺失或识别不可用时，桌面端才回退本地 Tesseract / Windows OCR。扫描 PDF 需要 Poppler / `pdftoppm` 在 `PATH` 中；Android APK 用 ML Kit 作为本机兜底。
+历史 Python 服务及相关测试的重放方法见 [归档说明](scripts/archive/README.md)。
 
 ## 本地数据与隐私
 
@@ -452,7 +375,7 @@ The roadmap now lives in a standalone document: [ROADMAP.en.md](ROADMAP.en.md).
 - [docs/EDGE_ROUTER_RUNBOOK.md](docs/EDGE_ROUTER_RUNBOOK.md) — Edge Router / Ollama / GGUF 本地验收步骤。
 - [docs/integrations/claude-desktop.md](docs/integrations/claude-desktop.md) / [docs/integrations/cursor.md](docs/integrations/cursor.md) — MCP 客户端配置片段与排障步骤。
 - [evals/README.md](evals/README.md) — 评测 harness；[docs/EVAL_REPORTS.md](docs/EVAL_REPORTS.md) — 离线评测报告与回归基线；[docs/AGENT_EVAL.md](docs/AGENT_EVAL.md) — Agent 录制回放规范；[benchmarks/README.md](benchmarks/README.md) — 基准说明。
-- [docs/RUNTIME_DOCTOR.md](docs/RUNTIME_DOCTOR.md) — 运行时体检（`scripts/doctor.py`）；[docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md) — 发版前体检与发布产物证明（`scripts/preflight_release.py` / `scripts/smoke_release.py` / release manifest）；[docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) — 发版 checklist。
+- [docs/RUNTIME_DOCTOR.md](docs/RUNTIME_DOCTOR.md) — 运行时体检（`scripts/doctor.py`）；[docs/RELEASE_READINESS.md](docs/RELEASE_READINESS.md) — 发版前体检与发布产物证明（`scripts/preflight_release.py` / release manifest）；[docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md) — 发版 checklist。
 
 - [docs/GETTING_STARTED.md](docs/GETTING_STARTED.md) - 3.0 quick start.
 - [docs/MEMORY.md](docs/MEMORY.md) - scoped Memory schema, policy and APIs.

@@ -8,6 +8,8 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+from pytest import MonkeyPatch
+
 from scripts import native_bundle, verify_native_package_bundle
 
 
@@ -93,17 +95,7 @@ class VerifyNativePackageBundleTests(unittest.TestCase):
                 raise AssertionError(f"Unexpected request: {method} {url}")
 
             with (
-                mock.patch.dict(
-                    os.environ,
-                    {
-                        "DEEPSEEK_INFRA_ROOT": "C:/stale-root",
-                        "DEEPSEEK_NATIVE_BIN": "C:/stale-bin",
-                        "DEEPSEEK_INFRA_STATIC_DIR": "C:/stale-static",
-                        "DEEPSEEK_INFRA_BUNDLE_ROOT": "C:/stale-bundle",
-                        "PYTHONPATH": "C:/stale-python",
-                    },
-                    clear=False,
-                ),
+                MonkeyPatch.context() as environment,
                 mock.patch.object(
                     verify_native_package_bundle,
                     "_load_source_context",
@@ -112,6 +104,11 @@ class VerifyNativePackageBundleTests(unittest.TestCase):
                 mock.patch.object(verify_native_package_bundle.subprocess, "Popen", side_effect=fake_popen),
                 mock.patch.object(verify_native_package_bundle, "_http_request", side_effect=fake_http),
             ):
+                environment.setenv("DEEPSEEK_INFRA_ROOT", "C:/stale-root")
+                environment.setenv("DEEPSEEK_NATIVE_BIN", "C:/stale-bin")
+                environment.setenv("DEEPSEEK_INFRA_STATIC_DIR", "C:/stale-static")
+                environment.setenv("DEEPSEEK_INFRA_BUNDLE_ROOT", "C:/stale-bundle")
+                environment.setenv("PYTHONPATH", "C:/stale-python")
                 exit_code = verify_native_package_bundle.main(
                     [
                         "--root",
