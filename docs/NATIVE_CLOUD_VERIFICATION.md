@@ -11,7 +11,14 @@ Go 与 Docker 使用已有的 `.github/workflows/ci.yml`。它包含 Go 格式�
 race、默认与 Android 变体的原有 95% 覆盖率门槛，以及实际 Go/Rust 进程边界。
 Docker 作业验证原生发行包、Compose、实际容器和零 Python 全栈。`native-s3-transport` 单独运行真实 MinIO，并为当前提交保留实际通过的用例清单。
 历史 Python 五实例作业可以从 [归档标签](../scripts/archive/README.md) 手动重放。
-Rust 使用已有的 `rust-cloud.yml`，保留完整工作区检查和原有 80% 覆盖率门槛。
+`rust-cloud.yml` 在五个 runner 上并行验证完整 Rust 工作区、80% 行覆盖率、
+原生启动与媒体读取、媒体写入，以及原生发布包与 Agent 进程。媒体读取在同一
+runner 上跟随默认原生启动验收，复用 Go 构建缓存。各进程作业使用自己的临时
+目录、端口和构建输出。
+
+`Rust checks` 等所有作业通过后，核对报告的提交和运行编号，并生成
+`rust-cloud-checks-<SHA>`。覆盖率仍由 `rust-cloud-coverage-<SHA>` 提供。
+可在各作业的 `rust-cloud-check-<作业>-<SHA>` 产物中查看失败日志和存储用量。
 
 `scripts/replay_native_checks.py verify_native_default_bootstrap` 另外验证实际生产启动器从空数据目录启动，
 通过公共 Agent API 暂停确认计划、重启整条启动链，再完成依赖任务和综合回答。
