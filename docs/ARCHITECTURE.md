@@ -4,17 +4,104 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
-
 适用版本：v5.0.0。
 
-DeepSeek Infra 是一个本地优先的 **Agentic AI Infra 平台**：5.0.0 GA 起全部生产与客户端运行域（82/82，`current_production_authority: "rust_go"`）由原生 **Rust 数据/安全/边缘面**（`deepseek-gateway` / `deepseek-worker`）与 **Go 控制面**（`cmd/deepseekd`，`CGO_ENABLED=0`）承载，配合 React + TypeScript + Vite 前端（`static/ui/`），实现生产运行与正式发行包**零 Python 解释器、零 Python 服务、零 Python 回退**。Python 代码（`deepseek_infra/`）仅用于离线兼容验证、评测与迁移工具。
+DeepSeek Infra 的生产运行时由 Rust 数据面和 Go 控制面共同承载，React + TypeScript 提供客户端界面。所有权清单的 `current_production_authority` 为 `"rust_go"`。82 个生产与客户端域分别归 Rust（60）、Go（21）和 TypeScript（1）。生产运行时和发行包含零 Python 解释器。发布验收以 [5.0 证据清单](../release/native_runtime_5_0_evidence_v1.json) 为准。
 
-## 5.0.0 原生 Rust/Go 运行时权威架构（GA）
+![DeepSeek Infra 5.0 原生架构，含客户端、Rust 网关、Go 控制面、Rust worker、独立 MCP、签名联邦和离线 Python 工具](assets/architecture.zh-CN.svg)
 
-- **公开入口与数据面（Rust，15 Crates）**：`deepseek-gateway` 承载公开 HTTP/SSE（`:8000`）、MCP JSON-RPC、RAG、媒体与 40 个持久数据域（`DEEPSEEK_RUNTIME_MODE=python_disabled` 串行化写入）；`deepseek-worker`（`:50052` gRPC）承载受控存储、零拷贝传输、FastCDC v3 / Age 加密、签名验证与联邦 Ed25519 私钥托管（私钥永不离开 Rust）。
-- **控制面（Go，`CGO_ENABLED=0`）**：`cmd/deepseekd` 独占控制面 SQLite（`go-control/`）并承载 21 个控制域（`:8090` 权威控制、`:8092` A2A 控制 RPC），所有状态变更贯穿 `actionId + executionEpoch` 围栏，未知远端结果保持 `EFFECT_UNKNOWN`。
-- **单表单写与机械拒写**：每张持久表在任一时刻只允许单一权威写入者；跨进程边界全部使用版本化 Protobuf/gRPC（`proto/*/v1`），禁止 cgo 或跨语言共享 SQLite 写入。
-- **跨平台无 Python 发行包**：覆盖 Linux 容器/发行包、Windows WebView2、macOS Intel (`amd64`) & Apple Silicon (`arm64`)、Android 模拟器（API 24–34）及 Android `arm64-v8a` 真机；详见 `release/native_runtime_5_0_evidence_v1.json`（`DELIVERED`）与 [ADR-0049](adr/ADR-0049-native-runtime-ownership-inversion.md)。
+[英文架构图](assets/architecture.svg) · [可编辑 Mermaid 源文件](assets/architecture.mmd)
+
+## 请求与执行
+
+| 入口或链路 | 职责与协议 |
+| --- | --- |
+| 客户端 → `deepseek-gateway` | Rust 网关通常在 `:8000` 提供 HTTP/SSE，根路径 `/` 服务 `static/ui/` 中的 React 界面。公开端点包括 `/api`、OpenAI 兼容 `/v1`、`/mcp` 和 `/a2a`。网关负责身份校验、模型路由、RAG、工作区、媒体与浏览器入口。 |
+| `deepseek-gateway` → `deepseekd` | 网关经带 Bearer 认证的内部 HTTP 转交对应控制请求（`:8090`）。托管部署还通过 mTLS gRPC 提供内部控制 RPC（`:8091`）和 A2A 控制 RPC（`:8092`）。Go 控制面以 `CGO_ENABLED=0` 构建，负责调度、租约、执行授权和灾备编排。 |
+| `deepseekd` → `deepseek-worker` | 控制面用版本化 Protobuf/gRPC 调用 Rust worker（默认回环 `:50052`）。Worker 校验签名授权及 `actionId + executionEpoch`，执行受控 Agent 节点、备份、对象传输与修复。远端执行结果无法确认时进入 `EFFECT_UNKNOWN`。 |
+
+## 持久状态与外部服务
+
+- **Rust 网关**独占工作区的 40 个 Rust 持久数据域。**Go 控制面**独占 `go-control/` 下的 SQLite 控制状态与 21 个控制域。**Rust worker**维护执行相关的授权及执行日志。每张持久表由其所属进程独占写入。[所有权清单](../release/native_runtime_ownership_v1.json)
+- 模型推理由网关接入 DeepSeek、兼容 API 或本地 Ollama。远端备份和恢复由原生存储链路访问 S3 / MinIO。跨 Fleet 灾备可部署独立的 Rust 联邦节点 \`deepseek-federation-node\`，由节点保管 Ed25519 密钥、确认远端信任并完成验签。[签名联邦与灾备](runbooks/SIGNED_FEDERATION_DR.md)
+- 独立的 `deepseek-stateless-mcp` 提供可横向扩展的 MCP 服务，Redis 保存任务状态及幂等索引。主网关的 `/mcp` 提供工作区工具面。[独立 MCP 服务](STATELESS_MCP.md)
+
+## 部署与离线工具
+
+- **Linux / Docker、Windows、macOS、Android**共用原生组件。标准交付由 Go 的 `deepseek-launch` 监督网关、控制面和 worker。原生 Compose 也可分服务独立部署。Android 将四个原生程序打包进 APK，移动端 WebView 展示同一界面，ML Kit 提供平台 OCR。[标准镜像](../Dockerfile) · [分服务部署](../docker-compose.native.yml) · [Android 启动](../android/app/src/main/java/com/deepseek/mobile/NativeRuntime.java)
+- **离线 Python**负责安全、RAG 和 Agent 评测（`evals/` 与 `deepseek_infra/infra/evaluation/`），以及发布证据、诊断和真机验收（`scripts/` 与 `deepseek_infra/infra/diagnostics/`）。`scripts/control_plane_shadow.py` 和 `scripts/native_codegen.py` 用于冻结契约对照与代码生成。[离线评测](../evals/) · [控制面对照](../scripts/control_plane_shadow.py) · [原生代码生成](../scripts/native_codegen.py)
+
+[5.0 运行时规范](specs/5.0-native-rust-go-runtime.md) · [ADR-0049 运行时所有权反转](adr/ADR-0049-native-runtime-ownership-inversion.md)
+
+<details>
+<summary>Mermaid 架构图</summary>
+
+```mermaid
+---
+config:
+  flowchart:
+    nodeSpacing: 28
+    rankSpacing: 32
+---
+flowchart TB
+    clients["Web / PWA · 桌面 · Android · 协议客户端"]
+    launch["Linux / Docker · Windows · macOS · Android<br/>deepseek-launch · 原生进程监督"]
+
+    subgraph native["原生生产运行时"]
+        gateway["deepseek-gateway · Rust · :8000<br/>HTTP / SSE · React UI · 模型 / RAG / 工作区<br/>/ · /api · /v1 · /mcp · /a2a"]
+        control["deepseekd · Go · CGO_ENABLED=0<br/>:8090 内部 HTTP · :8091 控制 RPC · :8092 A2A RPC<br/>调度、租约、灾备编排"]
+        worker["deepseek-worker · Rust · :50052<br/>Agent 节点 · 存储操作 · 备份与修复<br/>签名授权 · actionId + executionEpoch"]
+        workspace[("工作区状态<br/>40 个 Rust 持久数据域")]
+        control_state[("go-control/ · SQLite<br/>21 个 Go 控制域")]
+        worker_state[("Worker 状态<br/>授权与执行日志")]
+
+        gateway -->|"HTTP / Bearer · gRPC / mTLS"| control
+        control -->|"gRPC / Protobuf v1"| worker
+        gateway -->|"独占写入"| workspace
+        control -->|"独占写入"| control_state
+        worker -->|"独占写入"| worker_state
+    end
+
+    clients -->|"公开 HTTP / SSE"| gateway
+    launch -.-> native
+    gateway --> models["模型服务<br/>DeepSeek / 兼容 API / Ollama"]
+    worker --> objects["远端对象存储<br/>S3 / MinIO"]
+
+    subgraph independent_services["独立部署服务"]
+        direction LR
+        stateless["无状态 MCP<br/>deepseek-stateless-mcp · Rust"]
+        redis[("Redis · 持久任务与幂等索引")]
+        stateless --> redis
+        federation["签名联邦与灾备<br/>deepseek-federation-node · Rust"]
+    end
+
+    subgraph offline_python["Python 离线工具"]
+        direction LR
+        evaluations["安全、RAG 与 Agent 评测<br/>evals/ · infra/evaluation/"]
+        diagnostics["发布证据、诊断与真机验收<br/>scripts/ · infra/diagnostics/"]
+        fixtures["冻结契约 · JSON 黄金用例 · Protobuf 代码生成"]
+    end
+
+    %% 不可见连线使独立部署与离线工具排列在生产链路下方。
+    native ~~~ independent_services
+    independent_services ~~~ offline_python
+
+    classDef rust fill:#fff5e9,stroke:#bc8a66,color:#402817
+    classDef go fill:#eaf8f6,stroke:#7aaaa7,color:#163e40
+    classDef edge fill:#f3f7fc,stroke:#8fa7c1,color:#17283f
+    class gateway,worker,workspace,worker_state,stateless,federation rust
+    class control,control_state go
+    class clients,launch,models,objects,redis,evaluations,diagnostics,fixtures edge
+```
+
+</details>
+
+## 历史参考
+
+<details>
+<summary>展开 v4.x 混合架构与功能演进</summary>
+
+v3.x–v4.x 的可选 Rust Sidecar、`DEEPSEEK_RUST_*` 开关和混合运行时流程记录在下文及 [旁车历史文档](RUST_GATEWAY_SIDECAR.md)。
 
 ## 4.8.0 签名联邦与跨 Fleet 灾难恢复（已纳入 5.0.0 原生实现）
 
@@ -516,7 +603,7 @@ flowchart LR
 
 ## 分层架构
 
-![DeepSeek Infra 架构总览](assets/architecture.svg)
+[v4.x 架构总览图（历史版本）](https://github.com/leizd/DeepSeek-Infra/blob/04e96057796cf390ab9816251b1d7f4cf0bea0da/docs/assets/architecture.svg)
 
 ```
 Client Layer    Web UI/PWA · Desktop WebView · Android APK · OpenAI SDK /v1 · MCP /mcp · A2A /a2a
@@ -784,3 +871,5 @@ PDF 原样阅读用 `/api/file-page-image` 把每页渲染成 PNG 逐页堆叠�
 - 静态资源返回 `Cache-Control: no-cache`，目录列表被禁用。
 - 访问带 `?token=...` 的根路径会设置持久认证 Cookie 并重定向到 `/`；桌面 WebView 使用 `?token=...&desktop=1` 时，服务端会在校验 token 后直接返回首页并同时写入 Cookie，避免内嵌 WebView 跟随跳转时丢失 Cookie。
 - PWA 缓存版本和旧缓存淘汰只由 `frontend/public/sw-root.js` 的 activate 阶段维护；它还会清理退役前端的旧缓存前缀，并拒绝为退役路由提供离线 SPA 回退。
+
+</details>

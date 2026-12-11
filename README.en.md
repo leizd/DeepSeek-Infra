@@ -54,6 +54,8 @@ Historical baseline: [4.3.6](docs/releases/4.3.6.md), [4.3.7](docs/releases/4.3.
 
 </details>
 
+[Runtime and data ownership](docs/ARCHITECTURE.md) · [Editable Mermaid source](docs/assets/architecture.mmd)
+
 ## Quick start
 
 ```bash
