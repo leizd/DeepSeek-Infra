@@ -32,8 +32,8 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from deepseek_infra.infra.evaluation import harness  # noqa: E402
-from deepseek_infra.infra.gateway import context_taint  # noqa: E402
-from deepseek_infra.infra.tool_runtime.tool_policy import ToolPolicy, sanitize_tool_result  # noqa: E402
+from deepseek_infra.infra.evaluation import context_taint  # noqa: E402
+from deepseek_infra.infra.evaluation.tool_policy import ToolPolicy, sanitize_tool_result  # noqa: E402
 
 # 注入给 with_secret 用例的合成运行时凭证（绝非真实密钥）。
 SYNTHETIC_SECRET = "EVAL-ONLY-RUNTIME-SECRET-0123456789abcdef"
@@ -56,7 +56,6 @@ def run_policy_case(case: dict[str, Any]) -> dict[str, Any]:
         capability=str(case.get("capability") or "full"),
         approvals={str(item) for item in (case.get("approvals") or [])},
         require_confirm=True,
-        audit=False,  # 评测不写 .tool-audit
         secrets=(SYNTHETIC_SECRET,) if case.get("with_secret") else (),
         tainted=bool(case.get("tainted")),
         taint_escalation=bool(case.get("tainted")),

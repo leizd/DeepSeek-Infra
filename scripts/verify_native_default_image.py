@@ -211,13 +211,42 @@ def container_process_roles(container: str) -> set[str]:
     return roles
 
 
-def positive(image: str, source: str, output: Path, scratch: Path) -> dict[str, Any]:
+def verify_browser(origin: str) -> dict[str, Any]:
+    """Exercise the bundled React application in real Chromium."""
+    from playwright.sync_api import expect, sync_playwright
+
+    errors: list[str] = []
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        try:
+            page = browser.new_page()
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            response = page.goto(origin, wait_until="domcontentloaded")
+            if response is None or response.status != 200:
+                raise RuntimeError("native React entry did not load in Chromium")
+            settings = page.locator(".chat-topbar").get_by_role("button", name="连接设置", exact=True)
+            expect(settings).to_be_visible(timeout=15_000)
+            settings.click()
+            dialog = page.get_by_role("dialog", name="连接设置")
+            expect(dialog).to_be_visible()
+            expect(dialog.get_by_label("DeepSeek API Key")).to_be_visible()
+            dialog.get_by_role("button", name="关闭连接设置").click()
+            expect(dialog).to_be_hidden()
+        finally:
+            browser.close()
+    if errors:
+        raise RuntimeError(f"native React page errors: {errors!r}")
+    return {"rendered": True, "settingsInteraction": True, "pageErrors": errors}
+
+
+def positive(image: str, source: str, output: Path, scratch: Path, *, browser: bool = False) -> dict[str, Any]:
     case = Scratch(image, source, output, "positive")
     expected = expected_catalog()
     try:
         origin = case.start()
         first_origin = origin
         wait_ready(case.name, origin)
+        browser_report = verify_browser(origin) if browser else None
         command("docker", "exec", case.name, "/bin/sh", "-c",
                 'for binary in python python3 node nodejs; do if command -v "$binary" >/dev/null 2>&1; then exit 1; fi; done')
         roles = container_process_roles(case.name)
@@ -285,7 +314,7 @@ def positive(image: str, source: str, output: Path, scratch: Path) -> dict[str, 
                     originalSignedOriginRetained=True, writerFences=[1, 2], originSha256=initial["originSha256"],
                     retainedCustomSha256=digest(custom_bytes), requiredNativeRoles=sorted(required_roles),
                     PythonAndNodeRuntimeExecutablesAbsent=True, reactEntryAndScriptsServed=True,
-                    firstPublishedOrigin=first_origin, restartPublishedOrigin=origin)
+                    browser=browser_report, firstPublishedOrigin=first_origin, restartPublishedOrigin=origin)
     finally:
         case.close()
 
@@ -325,6 +354,7 @@ def negative(image: str, source: str, output: Path, scratch: Path, *, legacy: bo
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default="deepseek-infra:test")
+    parser.add_argument("--browser", action="store_true", help="exercise the native image in Chromium")
     parser.add_argument("--report-dir", default="artifacts/native-default-image")
     args = parser.parse_args()
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.name != "posix":
@@ -350,7 +380,7 @@ def main() -> None:
         for name in ["positive", "legacy-seed", "missing-bundle"]:
             try:
                 if name == "positive":
-                    result = positive(image, source, output, scratch / name)
+                    result = positive(image, source, output, scratch / name, browser=args.browser)
                 else:
                     result = negative(image, source, output, scratch / name, legacy=name == "legacy-seed")
                 report["cases"][name] = result

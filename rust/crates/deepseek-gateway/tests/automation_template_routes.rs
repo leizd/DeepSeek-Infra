@@ -199,7 +199,7 @@ fn oracle_templates() -> Value {
         .expect("repo root")
         .to_path_buf();
     let output = std::process::Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2"])
         .arg(
             "import json; from deepseek_infra.infra.automation.registry import list_templates; \
              print(json.dumps({'ok': True, 'templates': list_templates()}, ensure_ascii=False))",
@@ -336,7 +336,7 @@ for case in plan:
 print(json.dumps(results))
 "#;
     let mut child = std::process::Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2", "--stdin"])
         .arg(script)
         .current_dir(repo_root())
         .env("DEEPSEEK_INFRA_ROOT", root)

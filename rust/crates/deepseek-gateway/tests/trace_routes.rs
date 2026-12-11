@@ -274,7 +274,7 @@ client.close()
 print(json.dumps({"traceId": trace_id, "results": results}))
 "#;
     let child = Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2"])
         .arg(script)
         .current_dir(repo_root())
         .env("DEEPSEEK_INFRA_ROOT", root)

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """RAG regression eval: real (offline) retrieval against the repo's own docs.
 
-Indexes each ``expected_source`` doc into an *isolated* local RAG index (hash
-embeddings + BM25, no network, no API key), runs every golden question through
-``local_rag.search_files_index``, and scores RAG Recall@K, Citation Accuracy,
+Indexes each expected source document in memory with hash embeddings and BM25.
+Runs every golden question offline and scores RAG Recall@K, Citation Accuracy,
 Keyword Coverage and retrieval latency with the pure ``evaluation.harness`` library.
 
 Usage::
@@ -11,18 +10,15 @@ Usage::
     python evals/runners/run_rag_eval.py
     python evals/runners/run_rag_eval.py --golden evals/golden/rag_questions.jsonl --k 5 --json
 
-The index is built in a throwaway temp dir, so your real ``.local-rag`` is never
-touched. Reports are written to ``evals/reports/`` unless ``--no-report`` is given.
+Reports are written to ``evals/reports/`` unless ``--no-report`` is given.
 """
 
 from __future__ import annotations
 
 import argparse
 import os
-import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -31,8 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from deepseek_infra.infra.evaluation import harness  # noqa: E402
-from deepseek_infra.infra.rag import local_rag  # noqa: E402
+from deepseek_infra.infra.evaluation import harness, rag  # noqa: E402
 
 CHUNK_CHAR_BUDGET = 800
 
@@ -73,27 +68,27 @@ def chunk_document(text: str) -> list[dict[str, Any]]:
     return [chunk for chunk in chunks if chunk["text"]]
 
 
-def index_documents(sources: list[str], docs_root: Path) -> dict[str, int]:
-    """Index each source file under its repo-relative path as the source id."""
-    indexed: dict[str, int] = {}
+def index_documents(sources: list[str], docs_root: Path) -> list[rag.DocumentChunk]:
+    """Index the corpus documents under their repository-relative IDs."""
+    docs_root = docs_root.resolve()
+    indexed: list[rag.DocumentChunk] = []
     for source in sources:
-        path = docs_root / source
-        if not path.exists():
+        path = (docs_root / source).resolve()
+        if not path.is_relative_to(docs_root):
+            raise ValueError(f"golden source is outside the document root: {source}")
+        if not path.is_file():
             print(f"warning: golden source not found: {source}", file=sys.stderr)
             continue
-        payload = {
-            "id": source,
-            "name": Path(source).name,
-            "kind": "text",
-            "chunks": chunk_document(path.read_text(encoding="utf-8")),
-        }
-        indexed[source] = local_rag.index_file_payload(payload)
+        indexed.extend(
+            rag.DocumentChunk(source, chunk["index"], chunk["text"])
+            for chunk in chunk_document(path.read_text(encoding="utf-8"))
+        )
     return indexed
 
 
 def evaluate(golden: list[dict[str, Any]], *, k: int, docs_root: Path) -> harness.EvalReport:
     sources = sorted({str(row.get("expected_source") or "") for row in golden if row.get("expected_source")})
-    index_documents(sources, docs_root)
+    chunks = index_documents(sources, docs_root)
 
     rows: list[dict[str, Any]] = []
     for case in golden:
@@ -103,7 +98,7 @@ def evaluate(golden: list[dict[str, Any]], *, k: int, docs_root: Path) -> harnes
         if not question:
             continue
         started = time.perf_counter()
-        results = local_rag.search_files_index(question, limit=k)
+        results = rag.search(question, chunks, limit=k)
         latency_ms = (time.perf_counter() - started) * 1000.0
         ranked = [result.source_id for result in results]
         hit, rank = harness.recall_hit(ranked, {expected_source}, k)
@@ -147,15 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     golden = harness.load_jsonl(args.golden)
-    index_dir = Path(tempfile.mkdtemp(prefix="rag-eval-"))
-    # Redirect the local RAG index at a throwaway dir so the real .local-rag is untouched.
-    local_rag.LOCAL_RAG_ENABLED = True
-    local_rag.LOCAL_RAG_DIR = index_dir
-    local_rag.LOCAL_RAG_DB = index_dir / "rag.sqlite3"
-    try:
-        report = evaluate(golden, k=max(1, int(args.k)), docs_root=Path(args.docs_root))
-    finally:
-        shutil.rmtree(index_dir, ignore_errors=True)
+    report = evaluate(golden, k=max(1, int(args.k)), docs_root=Path(args.docs_root))
 
     if args.json:
         import json

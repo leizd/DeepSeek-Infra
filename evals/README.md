@@ -78,10 +78,10 @@ python evals/runners/compare_eval_baseline.py --strict --baseline evals/baseline
 # Agent 录制回放：结构错误、缺 prediction、指标低于阈值或 baseline warning 都会失败。
 python evals/runners/run_agent_eval.py --report-dir evals/reports --strict
 
-# RAG 召回 / 引用准确率：临时本地 RAG 索引，不动真实 .local-rag。
+# RAG 召回与引用准确率使用内存索引。
 PYTHONHASHSEED=0 python evals/runners/run_rag_eval.py
 
-# 安全闸门 / 注入防御：离线重放真实 ToolPolicy、sanitizer 与 taint scanner。
+# 安全闸门 / 注入防御：离线执行策略参考、清洗与上下文检测。
 python evals/runners/run_tool_eval.py
 
 # 对抗注入小语料：v2.3.0 起 CI 用 --strict 硬门禁；本地默认仍 warning。

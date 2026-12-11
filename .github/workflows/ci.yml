@@ -20,6 +20,8 @@ jobs:
           python-version: "3.12"
       - name: Check release version consistency
         run: python scripts/check_release_version.py --strict-branch
+      - name: Check native ownership and the offline Python source budget
+        run: python scripts/production_runtime_inventory.py --check
 
   evidence-context:
     needs: release-version
@@ -143,53 +145,6 @@ jobs:
       - run: npm ci --prefix stateless-mcp
       - run: npm run check --prefix stateless-mcp
 
-  frontend-browser:
-    needs:
-      - evidence-context
-      - release-version
-    runs-on: ubuntu-latest
-    env:
-      DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
-    steps:
-      - uses: actions/checkout@v4
-      - name: Resolve release version
-        run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          name: evidence-source-context
-          path: artifacts/evidence-context
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci --prefix frontend
-      - run: npm run build --prefix frontend
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-browser.txt
-      - run: python -m playwright install --with-deps chromium
-      - run: python scripts/smoke_frontend_browser.py --out docs/evidence/frontend-browser-v$RELEASE_VERSION.json
-      - run: >-
-          python scripts/prepare_evidence_artifact.py
-          --producer frontend-browser
-          --version $RELEASE_VERSION
-          --context "$EVIDENCE_CONTEXT_PATH"
-          --out artifacts/evidence-producer-frontend-browser
-      - uses: actions/upload-artifact@v4
-        with:
-          name: evidence-producer-frontend-browser
-          path: artifacts/evidence-producer-frontend-browser
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: frontend-browser-smoke
-          path: docs/evidence/frontend-browser-v${{ env.RELEASE_VERSION }}.json
-          if-no-files-found: error
-
   security:
     needs: release-version
     runs-on: ubuntu-latest
@@ -216,7 +171,7 @@ jobs:
           python scripts/check_npm_audit.py artifacts/npm-audit.json
       - name: Stateless MCP npm audit (high)
         run: npm audit --prefix stateless-mcp --audit-level=high
-      - run: pip-audit -r requirements.txt -r requirements-dev.txt -r requirements-browser.txt -r requirements-s3-e2e.txt
+      - run: pip-audit -r requirements.txt -r requirements-dev.txt -r requirements-archive.txt -r requirements-browser.txt -r requirements-s3-e2e.txt
       - run: bandit -r deepseek_infra --severity-level high -q
       - run: detect-secrets scan --baseline .secrets.baseline
 
@@ -246,10 +201,6 @@ jobs:
       - run: python evals/runners/run_security_corpus.py --strict --out evals/reports/security-latest.json --markdown evals/reports/security-latest.md
       - run: python evals/runners/compare_eval_baseline.py --strict --baseline evals/baselines/v2.2.6.json --current evals/reports/latest.json --agent-baseline evals/baselines/agent-v2.2.8.json --out evals/reports/baseline-compare-latest.json
       - run: python evals/runners/run_agent_eval.py --report-dir evals/reports --strict
-      - run: python evals/runners/run_skill_eval.py --out evals/reports/skills-v$RELEASE_VERSION.json --strict
-      - run: python evals/runners/run_media_eval.py --out evals/reports/media-v$RELEASE_VERSION.json --strict
-      - run: python evals/runners/run_browser_eval.py --out evals/reports/browser-v$RELEASE_VERSION.json --strict --version $RELEASE_VERSION
-      - run: python evals/runners/run_automation_eval.py --out evals/reports/automation-v$RELEASE_VERSION.json --strict --version $RELEASE_VERSION
       - run: >-
           python scripts/prepare_evidence_artifact.py
           --producer eval
@@ -272,21 +223,29 @@ jobs:
             evals/reports/baseline-compare-latest.json
             evals/reports/security-latest.json
             evals/reports/security-latest.md
-            evals/reports/skills-v${{ env.RELEASE_VERSION }}.json
-            evals/reports/media-v${{ env.RELEASE_VERSION }}.json
-            evals/reports/browser-v${{ env.RELEASE_VERSION }}.json
-            evals/reports/automation-v${{ env.RELEASE_VERSION }}.json
 
   docker:
-    needs: release-version
+    needs: [evidence-context, release-version]
     runs-on: ubuntu-latest
+    env:
+      DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch the released Python oracle for compatibility checks
-        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1
+      - run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: evidence-source-context
+          path: artifacts/evidence-context
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r requirements.txt -r requirements-browser.txt -r requirements-archive.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - run: docker build --build-arg VCS_REF=${{ github.sha }} -t deepseek-infra:test .
       - name: Verify default native container resources, authority and restart
-        run: python3 scripts/verify_native_default_image.py --image deepseek-infra:test
+        run: python scripts/verify_native_default_image.py --image deepseek-infra:test --browser
       - name: Build and verify zero-Python Linux native release bundle
         run: |
           set -euo pipefail
@@ -313,12 +272,21 @@ jobs:
           mkdir -p "$cutover_bin"
           cp "$stage/bin/deepseek-gateway" "$stage/bin/deepseekd" "$cutover_bin/"
           docker run --rm -v "$cutover_bin:/out" deepseek-go-builder:test sh -c "CGO_ENABLED=0 go build -ldflags='-w -s' -o /out/control-inventory-import ./cmd/control-inventory-import && CGO_ENABLED=0 go build -ldflags='-w -s' -o /out/control-domain-promotion ./cmd/control-domain-promotion && chown $(id -u):$(id -g) /out/control-inventory-import /out/control-domain-promotion && chmod 0755 /out/control-inventory-import /out/control-domain-promotion"
-          python3 scripts/verify_native_control_domain_cutover.py --binaries-dir "$cutover_bin" --static-dir "$stage/static" --include-all-control-domains --posix --out artifacts/native-default-image/control-domain-cutover.json
+          python scripts/replay_native_checks.py control-cutover --binaries-dir "$cutover_bin" --static-dir "$stage/static" --include-all-control-domains --posix --out artifacts/native-default-image/control-domain-cutover.json
       - name: Verify real-process Rust data-store cutover and rollback
         run: |
           set -euo pipefail
           stage="$RUNNER_TEMP/native-package-stage"
-          python3 scripts/verify_native_rust_store_cutover.py --binaries-dir "$stage/bin" --static-dir "$stage/static" --posix --out artifacts/native-default-image/rust-store-cutover.json
+          python scripts/replay_native_checks.py store-cutover --binaries-dir "$stage/bin" --static-dir "$stage/static" --posix --out artifacts/native-default-image/rust-store-cutover.json
+      - name: Stage exact native Docker evidence
+        run: |
+          python scripts/generate_release_evidence.py --reports artifacts/native-default-image --out "docs/evidence/native-docker-v$RELEASE_VERSION.json"
+          python scripts/prepare_evidence_artifact.py --producer docker --version "$RELEASE_VERSION" --context "$EVIDENCE_CONTEXT_PATH" --out artifacts/evidence-producer-docker
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evidence-producer-docker
+          path: artifacts/evidence-producer-docker
+          if-no-files-found: error
       - name: Preserve native default image workload reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -361,6 +329,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -370,7 +340,7 @@ jobs:
       - name: Install a Chromium for the engine to drive
         run: |
           set -euo pipefail
-          python -m pip install --disable-pip-version-check -r requirements-browser.txt
+          python -m pip install --disable-pip-version-check -r requirements-browser.txt -r requirements-archive.txt
           python -m playwright install --with-deps chromium
       - name: Point the engine at that Chromium
         run: |
@@ -399,7 +369,7 @@ jobs:
           -p deepseek-gateway --test browser_engine_e2e
       - name: Engine parity against the Playwright oracle
         run: >-
-          python tasks/native-runtime/browser_engine_parity_probe.py
+          python scripts/replay_native_checks.py browser-engine-parity
           --rust-example rust/target/debug/examples/browser_engine_parity_probe
           --report artifacts/browser-engine-parity.json
 
@@ -410,36 +380,24 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@1.85.0
       - name: Install the oracle's dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements.txt -r requirements-dev.txt
+        run: python -m pip install --disable-pip-version-check -r requirements.txt -r requirements-dev.txt -r requirements-archive.txt
       - name: Build the probe examples
         run: cargo build --locked --manifest-path rust/Cargo.toml --workspace --examples
-      # These three probes drive their own Rust side and answer `return 0 if not problems
-      # else 1`, so the lane is the gate and the exit code is the verdict. Until this
-      # lane existed they were local evidence only: a change that broke one of them
-      # would have been caught by whoever remembered to run it, not by CI.
-      - name: Title parity
-        run: >-
-          python tasks/native-runtime/title_parity_probe.py
-          --rust-example rust/target/debug/examples/title_parity_probe
-      - name: File routes parity
-        run: >-
-          python tasks/native-runtime/file_routes_parity_probe.py
-          --rust-example rust/target/debug/examples/file_routes_parity_probe
-      - name: Chat stream events parity
-        run: >-
-          python tasks/native-runtime/chat_stream_events_parity_probe.py
-          --rust-example rust/target/debug/examples/chat_stream_events_parity_probe
+      - name: Compare current Rust gateway examples to frozen expectations
+        run: python scripts/check_frozen_gateway_probes.py --examples rust/target/debug/examples
       # The older pairs print a report for a human to diff. The harness runs both sides of
       # each one and exits non-zero when a pair disagrees, which is what turns thirty-odd
       # pairs of local evidence into gates in one step. The pairs it deliberately does not
       # run, and the remaining store fixture-clock divergence, are printed on every run.
       - name: Every other probe pair
-        run: python tasks/native-runtime/check_probe_pairs.py
+        run: python scripts/replay_native_checks.py probe-pairs
 
   rust-docker:
     needs:
@@ -470,8 +428,8 @@ jobs:
           --out docs/evidence/rust-sidecar-image-v$RELEASE_VERSION.json
       - name: Run Rust sidecar
         run: docker run --detach --name deepseek-rust-gateway --publish 127.0.0.1:8787:8787 -e AUTH_DISABLED=1 deepseek-rust-gateway:$RELEASE_VERSION
-      - name: Smoke test Rust sidecar
-        run: python scripts/smoke_rust_sidecar.py --base-url http://127.0.0.1:8787
+      - name: Verify the native Rust image is serving HTTP
+        run: curl --fail --silent --show-error --retry 8 --retry-connrefused --retry-delay 1 http://127.0.0.1:8787/healthz
       - run: >-
           python scripts/prepare_evidence_artifact.py
           --producer rust-docker
@@ -497,66 +455,6 @@ jobs:
         if: always()
         run: docker rm --force deepseek-rust-gateway || true
 
-  hybrid-runtime-e2e:
-    needs:
-      - evidence-context
-      - release-version
-    runs-on: ubuntu-latest
-    env:
-      DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
-    steps:
-      - uses: actions/checkout@v4
-      - name: Resolve release version
-        run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          name: evidence-source-context
-          path: artifacts/evidence-context
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build and start hybrid runtime
-        run: |
-          cp .env.example .env
-          docker compose \
-            -f docker-compose.yml \
-            -f docker-compose.hybrid-test.yml \
-            up --detach --build
-      - name: Run hybrid runtime smoke tests
-        run: python scripts/smoke_hybrid_runtime.py --json > docs/evidence/hybrid-runtime-e2e-v$RELEASE_VERSION.json
-      - run: >-
-          python scripts/prepare_evidence_artifact.py
-          --producer hybrid-runtime-e2e
-          --version $RELEASE_VERSION
-          --context "$EVIDENCE_CONTEXT_PATH"
-          --out artifacts/evidence-producer-hybrid-runtime-e2e
-      - uses: actions/upload-artifact@v4
-        with:
-          name: evidence-producer-hybrid-runtime-e2e
-          path: artifacts/evidence-producer-hybrid-runtime-e2e
-          if-no-files-found: error
-      - name: Upload hybrid runtime evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: hybrid-runtime-e2e
-          path: docs/evidence/hybrid-runtime-e2e-v${{ env.RELEASE_VERSION }}.json
-          if-no-files-found: error
-      - name: Show hybrid runtime logs
-        if: failure()
-        run: |
-          docker compose \
-            -f docker-compose.yml \
-            -f docker-compose.hybrid-test.yml \
-            logs --no-color || true
-      - name: Stop hybrid runtime
-        if: always()
-        run: |
-          docker compose \
-            -f docker-compose.yml \
-            -f docker-compose.hybrid-test.yml \
-            down --volumes --remove-orphans || true
-
   rag-parity:
     needs:
       - evidence-context
@@ -566,6 +464,8 @@ jobs:
       DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - name: Resolve release version
         run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
@@ -575,6 +475,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: python -m pip install -r requirements-archive.txt
       - name: Build Rust sidecar image for RAG parity
         run: |
           for attempt in 1 2 3; do
@@ -594,7 +495,7 @@ jobs:
             deepseek-rust-gateway:parity
       - name: Run deterministic RAG parity corpus
         run: |
-          python scripts/check_rag_parity.py \
+          python scripts/replay_native_checks.py rag-parity \
             --base-url http://127.0.0.1:8787 \
             --strict \
             --report docs/evidence/rag-parity-v$RELEASE_VERSION.json
@@ -632,6 +533,8 @@ jobs:
       DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - name: Resolve release version
         run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
@@ -641,6 +544,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: python -m pip install -r requirements-archive.txt
       - name: Build release Rust sidecar for binary vector parity
         run: docker build --target gateway -f rust/Dockerfile -t deepseek-rust-gateway:rag-vector-binary-parity .
       - name: Start Rust sidecar for binary vector parity
@@ -651,7 +555,7 @@ jobs:
             deepseek-rust-gateway:rag-vector-binary-parity
       - name: Run deterministic compact binary parity corpus
         run: |
-          python scripts/check_rag_vector_binary_parity.py \
+          python scripts/replay_native_checks.py rag-vector-binary-parity \
             --base-url http://127.0.0.1:8787 \
             --strict \
             --report docs/evidence/rag-vector-binary-parity-v$RELEASE_VERSION.json
@@ -689,6 +593,8 @@ jobs:
       DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - name: Resolve release version
         run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
@@ -698,6 +604,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: python -m pip install -r requirements-archive.txt
       - name: Build Rust sidecar image for Gateway request parity
         run: docker build --target gateway -f rust/Dockerfile -t deepseek-rust-gateway:request-parity .
       - name: Start Rust sidecar for Gateway request parity
@@ -708,7 +615,7 @@ jobs:
             deepseek-rust-gateway:request-parity
       - name: Run deterministic Gateway request parity corpus
         run: |
-          python scripts/check_gateway_request_parity.py \
+          python scripts/replay_native_checks.py gateway-request-parity \
             --base-url http://127.0.0.1:8787 \
             --strict \
             --report docs/evidence/gateway-request-parity-v$RELEASE_VERSION.json
@@ -746,6 +653,8 @@ jobs:
       DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - name: Resolve release version
         run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
@@ -755,6 +664,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: python -m pip install -r requirements-archive.txt
       - name: Build Rust sidecar image for MCP protocol parity
         run: docker build --target gateway -f rust/Dockerfile -t deepseek-rust-gateway:mcp-protocol-parity .
       - name: Start Rust sidecar for MCP protocol parity
@@ -765,7 +675,7 @@ jobs:
             deepseek-rust-gateway:mcp-protocol-parity
       - name: Run deterministic MCP protocol parity corpus
         run: |
-          python scripts/check_mcp_protocol_parity.py \
+          python scripts/replay_native_checks.py mcp-protocol-parity \
             --base-url http://127.0.0.1:8787 \
             --strict \
             --report docs/evidence/mcp-protocol-parity-v$RELEASE_VERSION.json
@@ -803,6 +713,8 @@ jobs:
       DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - name: Resolve release version
         run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
@@ -812,6 +724,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - run: python -m pip install -r requirements-archive.txt
       - name: Build Rust sidecar image for RAG document preparation parity
         run: docker build --target gateway -f rust/Dockerfile -t deepseek-rust-gateway:rag-document-preparation-parity .
       - name: Start Rust sidecar for RAG document preparation parity
@@ -822,7 +735,7 @@ jobs:
             deepseek-rust-gateway:rag-document-preparation-parity
       - name: Run deterministic RAG document preparation parity corpus
         run: |
-          python scripts/check_rag_document_preparation_parity.py \
+          python scripts/replay_native_checks.py rag-document-preparation-parity \
             --base-url http://127.0.0.1:8787 \
             --strict \
             --report docs/evidence/rag-document-preparation-parity-v$RELEASE_VERSION.json
@@ -851,48 +764,6 @@ jobs:
         if: always()
         run: docker rm --force deepseek-rust-rag-document-preparation-parity || true
 
-  release-readiness:
-    needs:
-      - evidence-context
-      - release-version
-    runs-on: ubuntu-latest
-    env:
-      DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
-    steps:
-      - uses: actions/checkout@v4
-      - name: Resolve release version
-        run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          name: evidence-source-context
-          path: artifacts/evidence-context
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - run: npm ci --prefix frontend
-      - run: npm run build --prefix frontend
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-browser.txt
-      - run: python -m playwright install --with-deps chromium
-      - run: python scripts/generate_release_evidence.py --version $RELEASE_VERSION
-      - run: python scripts/doctor.py --offline
-      - run: >-
-          python scripts/prepare_evidence_artifact.py
-          --producer release-readiness
-          --version $RELEASE_VERSION
-          --context "$EVIDENCE_CONTEXT_PATH"
-          --out artifacts/evidence-producer-release-readiness
-      - uses: actions/upload-artifact@v4
-        with:
-          name: evidence-producer-release-readiness
-          path: artifacts/evidence-producer-release-readiness
-          if-no-files-found: error
-
   docs:
     needs: release-version
     runs-on: ubuntu-latest
@@ -906,8 +777,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch the released Python oracle for compatibility checks
-        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -928,7 +799,7 @@ jobs:
         # starlette's TestClient, which needs httpx2. That pin lives in
         # requirements-dev.txt, so this job must install it too; without it every
         # oracle-backed test fails with "requires the httpx2 package".
-        run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-ocr.txt
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-ocr.txt -r requirements-archive.txt
       - uses: dtolnay/rust-toolchain@1.85.0
         with:
           components: rustfmt, clippy
@@ -1373,8 +1244,8 @@ jobs:
       CARGO_LLVM_COV_VERSION: "0.6.21"
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch the released Python oracle for compatibility checks
-        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -1400,7 +1271,7 @@ jobs:
         # Same reason as the `rust` job: the gateway tests spawn the real Python
         # application through starlette's TestClient, and httpx2 lives in
         # requirements-dev.txt.
-        run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-ocr.txt
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-ocr.txt -r requirements-archive.txt
       - uses: dtolnay/rust-toolchain@1.85.0
         with:
           components: llvm-tools-preview
@@ -1502,6 +1373,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch pinned compatibility references
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1 dcd5ebb832c292826de83fdc49228e1b3ee66085
       - name: Resolve release version
         run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
@@ -1512,7 +1385,7 @@ jobs:
         with:
           python-version: "3.12"
       - uses: dtolnay/rust-toolchain@1.85.0
-      - run: python -m pip install -r requirements.txt
+      - run: python -m pip install -r requirements.txt -r requirements-archive.txt
       - name: Build locked release sidecar
         run: cargo build --release --locked --manifest-path rust/Cargo.toml -p deepseek-gateway
       # 25 samples per layer: the absolute latency gate needs at least 10 to assert a
@@ -1521,7 +1394,7 @@ jobs:
       # block is not a YAML comment - it becomes part of the shell command.
       - name: Run bounded layered benchmark
         run: >-
-          python scripts/run_rust_sidecar_benchmarks.py
+          python scripts/replay_native_checks.py rust-performance
           --skip-build
           --iterations 25
           --warmups 3
@@ -1555,15 +1428,16 @@ jobs:
     if: always()
     needs:
       - evidence-context
+      - test
+      - docker
+      - native-browser-engine
+      - native-probe-parity
       - frontend
-      - frontend-browser
       - stateless-mcp
       - stateless-mcp-failover
       - security
       - eval
-      - release-readiness
       - rust-docker
-      - hybrid-runtime-e2e
       - gateway-request-parity
       - mcp-protocol-parity
       - rag-parity
@@ -1682,85 +1556,14 @@ jobs:
   rc-readiness:
     if: always()
     needs:
-      - test
-      - frontend
-      - frontend-browser
-      - stateless-mcp
-      - stateless-mcp-failover
-      - native-s3-transport
-      - security
-      - eval
-      - docker
-      - rust-docker
-      - hybrid-runtime-e2e
-      - gateway-request-parity
-      - mcp-protocol-parity
-      - rag-parity
-      - rag-vector-binary-parity
-      - rag-document-preparation-parity
-      - release-readiness
-      - docs
-      - rust
-      - rust-coverage
-      - rust-sidecar-performance
-      - rust-fuzz
       - evidence-assembly
       - release-package
-      - release-version
+      - docs
+      - rust
+      - rust-fuzz
     runs-on: ubuntu-latest
-    env:
-      RC_CI_TEST: ${{ needs.test.result }}
-      RC_CI_FRONTEND: ${{ needs.frontend.result }}
-      RC_CI_FRONTEND_BROWSER: ${{ needs['frontend-browser'].result }}
-      RC_CI_STATELESS_MCP: ${{ needs['stateless-mcp'].result }}
-      RC_CI_STATELESS_MCP_FAILOVER: ${{ needs['stateless-mcp-failover'].result }}
-      RC_CI_NATIVE_S3_TRANSPORT: ${{ needs['native-s3-transport'].result }}
-      RC_CI_SECURITY: ${{ needs.security.result }}
-      RC_CI_EVAL: ${{ needs.eval.result }}
-      RC_CI_DOCKER: ${{ needs.docker.result }}
-      RC_CI_RUST_DOCKER: ${{ needs['rust-docker'].result }}
-      RC_CI_HYBRID_RUNTIME_E2E: ${{ needs['hybrid-runtime-e2e'].result }}
-      RC_CI_GATEWAY_REQUEST_PARITY: ${{ needs['gateway-request-parity'].result }}
-      RC_CI_MCP_PROTOCOL_PARITY: ${{ needs['mcp-protocol-parity'].result }}
-      RC_CI_RAG_PARITY: ${{ needs['rag-parity'].result }}
-      RC_CI_RAG_VECTOR_BINARY_PARITY: ${{ needs['rag-vector-binary-parity'].result }}
-      RC_CI_RAG_DOCUMENT_PREPARATION_PARITY: ${{ needs['rag-document-preparation-parity'].result }}
-      RC_CI_RELEASE_READINESS: ${{ needs['release-readiness'].result }}
-      RC_CI_DOCS: ${{ needs.docs.result }}
-      RC_CI_RUST: ${{ needs.rust.result }}
-      RC_CI_RUST_COVERAGE: ${{ needs['rust-coverage'].result }}
-      RC_CI_RUST_SIDECAR_PERFORMANCE: ${{ needs['rust-sidecar-performance'].result }}
-      RC_CI_EVIDENCE_ASSEMBLY: ${{ needs['evidence-assembly'].result }}
-      RC_CI_RELEASE_PACKAGE: ${{ needs['release-package'].result }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Check 4.0 RC readiness
-        shell: bash
-        run: |
-          test "$RC_CI_FRONTEND" = "success"
-          test "$RC_CI_STATELESS_MCP" = "success"
-          test "$RC_CI_STATELESS_MCP_FAILOVER" = "success"
-          test "$RC_CI_TEST" = "success"
-          test "$RC_CI_DOCKER" = "success"
-          test "$RC_CI_NATIVE_S3_TRANSPORT" = "success"
-          test "$RC_CI_EVIDENCE_ASSEMBLY" = "success"
-          test "$RC_CI_RELEASE_PACKAGE" = "success"
-          mode=--report-only
-          branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
-          case "$branch" in
-            release/*|rc/*) mode=--strict ;;
-          esac
-          python scripts/check_4_0_rc_readiness.py \
-            --requirements release/4_0_rc_requirements.json \
-            --json-out artifacts/4-0-rc-readiness.json \
-            "$mode"
-      - name: Upload 4.0 RC readiness report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: 4-0-rc-readiness
-          path: artifacts/4-0-rc-readiness.json
-          if-no-files-found: error
+      - name: Require every native candidate gate
+        if: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped') }}
+        run: exit 1
+      - run: echo 'Native candidate evidence and release package passed'

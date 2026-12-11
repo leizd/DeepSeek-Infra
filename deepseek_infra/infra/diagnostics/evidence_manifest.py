@@ -12,6 +12,7 @@ from deepseek_infra.infra.diagnostics.evidence_inventory import (
     evidence_spec_by_path,
 )
 from deepseek_infra.infra.diagnostics.evidence_revision import validate_source_context
+from deepseek_infra.infra.diagnostics.native_docker_evidence import validate_native_docker
 from deepseek_infra.infra.diagnostics.native_s3_evidence import valid_provider_report
 
 
@@ -181,8 +182,8 @@ def validate_evidence_manifest(
                 checks = raw_checks if isinstance(raw_checks, dict) else {}
                 if not checks:
                     errors.append(f"evidence proof checks missing: {rel}")
-                for check_name, item in checks.items():
-                    if not isinstance(item, dict) or evidence_proof.validate_check(str(check_name), item):
+                for check_name, messages in evidence_proof.validate_checks(checks).items():
+                    if messages:
                         errors.append(f"evidence proof check is not PASS: {rel}:{check_name}")
             if entry.get("producer") != spec.producer:
                 errors.append(f"evidence producer mismatch: {rel}")
@@ -191,6 +192,8 @@ def validate_evidence_manifest(
             continue
         if spec is not None and spec.producer == "native-s3-transport" and not valid_provider_report(data):
             errors.append(f"evidence native provider executions incomplete: {rel}")
+        if spec is not None and spec.producer == "docker":
+            errors.extend(validate_native_docker(data, expected_revision))
         if entry.get("status") != "PASS" or data.get("status") != "PASS":
             errors.append(f"evidence status is not PASS: {rel}")
         if data.get("version") != version:

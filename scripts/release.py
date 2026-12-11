@@ -400,7 +400,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="Project root to package.")
     parser.add_argument("--output-dir", type=Path, default=Path.cwd() / "dist", help="Directory for the release zip.")
-    parser.add_argument("--version", default="", help="Release version. Defaults to settings.app_version.")
+    parser.add_argument("--version", default="", help="Release version. Defaults to VERSION.")
     parser.add_argument("--clean-workspace", action="store_true", help="Remove excluded runtime files before packaging.")
     parser.add_argument("--dry-run", action="store_true", help="Enumerate the files that would be packaged without writing the zip, checksum or manifest.")
     parser.add_argument("--skip-frontend-build", action="store_true", help="Package an already-built static/ui tree without rebuilding it.")
@@ -433,12 +433,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    version = args.version
-    if not version:
-        from deepseek_infra.core.config import settings
-
-        version = settings.app_version
     root = args.root.resolve()
+    version = args.version or (root / "VERSION").read_text(encoding="utf-8").strip()
     if args.native_only:
         if args.clean_workspace and not args.dry_run:
             clean_workspace(root)

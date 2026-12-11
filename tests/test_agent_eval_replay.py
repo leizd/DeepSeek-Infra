@@ -3,6 +3,11 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+from typing import Any
+
+import pytest
+
+from deepseek_infra.infra.evaluation import agent_recording
 
 
 def _load_agent_runner():
@@ -85,3 +90,31 @@ def test_agent_eval_strict_fails_on_missing_prediction(tmp_path: Path) -> None:
     rc = runner.main(["--golden", str(golden), "--predictions", str(predictions), "--report-dir", str(tmp_path), "--strict"])
 
     assert rc == 1
+
+@pytest.mark.parametrize("rows, expected", [
+    (["oops"], "must be an object"),
+    ([{"task": "missing"}], "is missing id"),
+    ([{"id": "duplicate"}, {"id": "duplicate"}], "duplicate golden id"),
+])
+def test_recording_rejects_invalid_golden_identity(rows: list[Any], expected: str) -> None:
+    with pytest.raises(agent_recording.AgentRecordingError, match=expected):
+        agent_recording.validate_golden_tasks(rows)
+
+
+def test_prediction_normalization_handles_imported_recordings() -> None:
+    with pytest.raises(agent_recording.AgentRecordingError, match="prediction id is required"):
+        agent_recording.normalize_prediction({})
+    malformed: Any = "recording"
+    with pytest.raises(agent_recording.AgentRecordingError, match="prediction must be an object"):
+        agent_recording.normalize_prediction(malformed)
+    data = agent_recording.normalize_predictions([
+        {"id": "recorded", "toolCalls": "fetch_url", "failed": True, "latency_ms": "bad",
+         "usage": {"inputTokens": "unknown", "outputTokens": -2, "estimatedCostUsd": "bad"}},
+        {"id": "legacy", "status": "skipped", "tools": ["fetch_url", "fetch_url", None], "usage": {}},
+        {"id": "complete", "status": "complete", "failed": True},
+    ])
+    failed, legacy, complete = data
+    assert failed["status"] == "failed" and failed["failed"] and failed["tools"] == ["fetch_url"]
+    assert failed["latencyMs"] == 0.0 and failed["usage"]["inputTokens"] == failed["usage"]["outputTokens"] == 0
+    assert legacy["status"] == "skipped" and legacy["tools"] == ["fetch_url"] and not legacy["failed"]
+    assert complete["status"] == "complete" and not complete["failed"]

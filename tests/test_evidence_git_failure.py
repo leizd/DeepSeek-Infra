@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from deepseek_infra.infra.diagnostics import evidence_revision as revision_module
-from deepseek_infra.core.config import APP_VERSION
+from deepseek_infra.infra.diagnostics.version import APP_VERSION
 
 
 @pytest.mark.parametrize("failure", ["exit", "timeout", "missing"])

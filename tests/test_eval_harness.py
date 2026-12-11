@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-import deepseek_infra.infra.rag.local_rag as local_rag
 from deepseek_infra.infra.evaluation import harness
 
 
@@ -466,13 +465,7 @@ def test_rag_chunker_preserves_markdown_section_boundaries() -> None:
     assert [(chunk["index"], chunk["lineStart"], chunk["lineEnd"]) for chunk in chunks] == [(0, 1, 2), (1, 3, 5), (2, 6, 7)]
 
 
-def test_rag_runner_evaluates_real_retrieval_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Isolated local RAG index so the real .local-rag is never touched.
-    index_dir = tmp_path / ".rag-index"
-    monkeypatch.setattr(local_rag, "LOCAL_RAG_ENABLED", True)
-    monkeypatch.setattr(local_rag, "LOCAL_RAG_DIR", index_dir)
-    monkeypatch.setattr(local_rag, "LOCAL_RAG_DB", index_dir / "rag.sqlite3")
-
+def test_rag_runner_evaluates_real_retrieval_offline(tmp_path: Path) -> None:
     docs = tmp_path / "docs"
     docs.mkdir()
     (docs / "alpha.md").write_text("Alpha guide. To package the alpha bundle run gradle assembleAlpha and ship alpha-debug.zip.", encoding="utf-8")

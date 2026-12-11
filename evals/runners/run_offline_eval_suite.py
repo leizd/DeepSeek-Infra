@@ -5,32 +5,22 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import os
 import platform
-import shutil
 import subprocess
 import sys
-import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-RUNNERS_DIR = Path(__file__).resolve().parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
-if str(RUNNERS_DIR) not in sys.path:
-    sys.path.insert(0, str(RUNNERS_DIR))
 
-import run_agent_eval  # noqa: E402
-import run_injection_adversarial  # noqa: E402
-import run_rag_eval  # noqa: E402
-import run_tool_eval  # noqa: E402
-from deepseek_infra.core.config import APP_VERSION  # noqa: E402
+from evals.runners import run_agent_eval, run_injection_adversarial, run_rag_eval, run_tool_eval  # noqa: E402
+from deepseek_infra.infra.diagnostics.version import APP_VERSION  # noqa: E402
 from deepseek_infra.infra.diagnostics.evidence_revision import evidence_revision  # noqa: E402
 from deepseek_infra.infra.evaluation import harness  # noqa: E402
-from deepseek_infra.infra.rag import local_rag  # noqa: E402
 
 SCHEMA_VERSION = "offline-eval-suite.v1"
 
@@ -60,27 +50,8 @@ def build_environment() -> dict[str, Any]:
 
 def run_rag_report(golden_path: Path, docs_root: Path, k: int) -> harness.EvalReport:
     golden = harness.load_jsonl(golden_path)
-    index_dir = Path(tempfile.mkdtemp(prefix="rag-eval-suite-"))
-    old_enabled = local_rag.LOCAL_RAG_ENABLED
-    old_dir = local_rag.LOCAL_RAG_DIR
-    old_db = local_rag.LOCAL_RAG_DB
-    rag_logger = logging.getLogger(local_rag.__name__)
-    old_level = rag_logger.level
-    old_disable = logging.root.manager.disable
-    local_rag.LOCAL_RAG_ENABLED = True
-    local_rag.LOCAL_RAG_DIR = index_dir
-    local_rag.LOCAL_RAG_DB = index_dir / "rag.sqlite3"
-    rag_logger.setLevel(logging.ERROR)
-    logging.disable(logging.WARNING)
-    try:
-        return run_rag_eval.evaluate(golden, k=max(1, int(k)), docs_root=docs_root)
-    finally:
-        local_rag.LOCAL_RAG_ENABLED = old_enabled
-        local_rag.LOCAL_RAG_DIR = old_dir
-        local_rag.LOCAL_RAG_DB = old_db
-        rag_logger.setLevel(old_level)
-        logging.disable(old_disable)
-        shutil.rmtree(index_dir, ignore_errors=True)
+    return run_rag_eval.evaluate(golden, k=max(1, k), docs_root=docs_root)
+
 
 
 def run_agent_report(args: argparse.Namespace) -> dict[str, Any] | None:

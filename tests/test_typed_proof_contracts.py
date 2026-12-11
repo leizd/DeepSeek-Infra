@@ -27,26 +27,26 @@ VECTORS: tuple[tuple[str, str, tuple[str, ...], Callable[..., list[str]]], ...] 
         "v12",
         "federation_trust_proof_vector.json",
         tp.FEDERATION_TRUST_PROOF_CHECKS,
-        ep.validate_typed_federation_trust_proof,
+        tp.validate_federation_trust_proof,
     ),
     (
         "v10",
         "federated_replica_proof_vector.json",
         tp.FEDERATED_REPLICA_PROOF_CHECKS,
-        ep.validate_typed_federated_replica_proof,
+        tp.validate_federated_replica_proof,
     ),
-    ("v11", "federated_dr_proof_vector.json", tp.FEDERATED_DR_PROOF_CHECKS, ep.validate_typed_federated_dr_proof),
+    ("v11", "federated_dr_proof_vector.json", tp.FEDERATED_DR_PROOF_CHECKS, tp.validate_federated_dr_proof),
     (
         "v5",
         "federation_runtime_proof_vector.json",
         tp.FEDERATION_RUNTIME_PROOF_CHECKS,
-        ep.validate_typed_federation_runtime_proof,
+        tp.validate_federation_runtime_proof,
     ),
     (
         "v8",
         "predictive_planning_proof_vector.json",
         tp.PREDICTIVE_PLANNING_PROOF_CHECKS,
-        ep.validate_typed_predictive_planning_proof,
+        tp.validate_predictive_planning_proof,
     ),
 )
 
@@ -61,16 +61,14 @@ def test_frozen_valid_proof_passes_every_check_and_tampering_fails_closed(
     version: str, name: str, checks: tuple[str, ...], validator: Callable[..., list[str]]
 ) -> None:
     proof = _proof(version, name)
-    for check_name in checks:
-        assert validator(proof, check_name) == [], check_name
-        assert ep.validate_check(check_name, {"status": "PASS", "evidence": proof}) == [], check_name
+    assert validator(proof) == []
+    evidence = {check: {"status": "PASS", "evidence": proof} for check in checks}
+    assert ep.validate_checks(evidence) == {check: [] for check in checks}
     tampered = copy.deepcopy(proof)
     tampered["validatedAt"] = "2099-01-01T00:00:00Z"
-    assert "proof-digest-mismatch" in validator(tampered, checks[0])
-    assert validator([], checks[0]) == ["proof-must-be-object"]
-    assert validator({}, checks[0])
-    unsupported = validator(proof, "notARealCheck")
-    assert unsupported and unsupported[0].startswith("unsupported-")
+    assert "proof-digest-mismatch" in validator(tampered)
+    assert validator([]) == ["proof-must-be-object"]
+    assert validator({})
 
 
 def test_contract_check_names_equal_the_frozen_vector_check_names() -> None:
@@ -108,7 +106,7 @@ def test_frozen_vector_mutations_cannot_forge_a_digest_bound_proof() -> None:
         for invalid in frozen.get("invalid_cases", []):
             candidate = copy.deepcopy(frozen["valid_proof"])
             _apply(candidate, {"op": "replace", "pointer": invalid["path"], "value": invalid["replacement"]})
-            assert "proof-digest-mismatch" in validator(candidate, checks[0]), (version, invalid.get("name"))
+            assert "proof-digest-mismatch" in validator(candidate), (version, invalid.get("name"))
 
 
 def test_recomputed_proof_digest_still_requires_valid_federation_semantics() -> None:
@@ -118,7 +116,7 @@ def test_recomputed_proof_digest_still_requires_valid_federation_semantics() -> 
     invalid = next(case for case in frozen["mutation_cases"] if case["name"] == "source-peer-root-key")
     _apply(candidate, invalid)
     candidate["proofDigest"] = tp._typed_digest(candidate)
-    errors = validator(candidate, checks[0])
+    errors = validator(candidate)
     assert errors
     assert "proof-digest-mismatch" not in errors
     assert "archived-proof-validation-unavailable" not in errors

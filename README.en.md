@@ -57,30 +57,27 @@ Historical baseline: [4.3.6](docs/releases/4.3.6.md), [4.3.7](docs/releases/4.3.
 ## Quick start
 
 ```bash
-python -m pip install -r requirements.txt
 cp .env.example .env
-python launch.py --server
-```
-
-Open `http://127.0.0.1:8000/` for the stable workspace or `http://127.0.0.1:8000/ui/` for the React chat slice.
-
-Docker:
-
-```bash
-cp .env.example .env
-docker compose up -d
+docker compose up -d --build
 curl http://127.0.0.1:8000/healthz
 ```
 
-Stateless MCP stack:
+Open the native workspace at `http://127.0.0.1:8000/`. Desktop and Android
+startup and packaging use the native binaries. [Deployment](docs/DEPLOYMENT.md) · [Android](docs/APK.md)
+
+The standalone MCP stack uses its own Compose file.
 
 ```bash
 docker compose -f docker-compose.stateless-mcp.yml up -d
 curl http://127.0.0.1:8080/health
 ```
 
-Run tests:
+Run the offline evaluation and tooling checks from the repository root.
 
 ```bash
-pytest
+python -m pip install -r requirements-dev.txt
+python evals/runners/run_offline_eval_suite.py --include-agent --strict
+pytest --cov --cov-fail-under=95
 ```
+
+See the [archive instructions](scripts/archive/README.md) for historical Python checks.

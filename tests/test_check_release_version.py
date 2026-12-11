@@ -91,7 +91,6 @@ def test_single_surface_mismatch_fails(tmp_path: Path) -> None:
     result = _run("--root", str(repo))
     assert result.returncode == 1
     assert "FAIL: frontend package.json" in result.stdout
-    assert "PASS: core config app_version" in result.stdout
 
 
 def test_ci_hardcoded_version_literal_fails(tmp_path: Path) -> None:

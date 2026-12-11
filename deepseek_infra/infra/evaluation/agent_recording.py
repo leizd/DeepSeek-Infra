@@ -108,8 +108,6 @@ def normalize_usage(value: Any) -> dict[str, Any]:
 
 def normalize_trace(value: Any) -> dict[str, int]:
     data = strip_volatile(value if isinstance(value, dict) else {})
-    if not isinstance(data, dict):
-        return {"agentCount": 0, "retryCount": 0, "toolErrorCount": 0}
     return {
         "agentCount": _first_int(data, "agentCount", "agent_count"),
         "retryCount": _first_int(data, "retryCount", "retry_count"),
@@ -121,8 +119,6 @@ def normalize_prediction(row: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(row, dict):
         raise AgentRecordingError("prediction must be an object")
     cleaned = strip_volatile(row)
-    if not isinstance(cleaned, dict):
-        raise AgentRecordingError("prediction must be an object")
 
     prediction_id = _as_str(cleaned.get("id"))
     if not prediction_id:

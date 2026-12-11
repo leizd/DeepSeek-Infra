@@ -5,6 +5,24 @@
   "legacy_production_entries": [],
   "retired_python_entries": [
     {
+      "id": "python_http_oracle",
+      "path": "deepseek_infra/app.py",
+      "kind": "offline_oracle",
+      "absent": true
+    },
+    {
+      "id": "python_http_routes",
+      "path": "deepseek_infra/web",
+      "kind": "offline_oracle",
+      "absent": true
+    },
+    {
+      "id": "python_rust_sidecar_clients",
+      "path": "deepseek_infra/infra/rust_core",
+      "kind": "offline_oracle",
+      "absent": true
+    },
+    {
       "id": "root_app_shim",
       "path": "app.py",
       "kind": "server",
@@ -89,16 +107,7 @@
       "absent": true
     }
   ],
-  "offline_oracle_shims": [
-    {
-      "id": "python_http_server_oracle",
-      "path": "deepseek_infra/app.py",
-      "kind": "offline_oracle",
-      "executor": "python_offline_only",
-      "marker": "assert_production_python_allowed",
-      "marker_present": true
-    }
-  ],
+  "offline_oracle_shims": [],
   "native_or_gap_entries": [
     {
       "id": "root_container_image",

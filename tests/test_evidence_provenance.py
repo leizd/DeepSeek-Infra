@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+
+import pytest
 from pathlib import Path
 
 from deepseek_infra.infra.diagnostics.native_s3_evidence import REPORT_SCHEMA, REQUIRED_CASES
@@ -266,3 +268,44 @@ def test_historical_proof_is_typed_checked_and_checksum_bound(tmp_path: Path) ->
     _write_manifest(tmp_path, [proof_rel])
     errors = validate_evidence_manifest(tmp_path, version=VERSION, expected_revision=REVISION, required_paths=[proof_rel])
     assert any("evidence proof check is not PASS" in error for error in errors)
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ([], "evidence-proof-must-be-object"),
+        ({"schema": "unrecognized"}, "evidence-proof-schema-mismatch"),
+        ({"schema": "evidence-proof-v2", "checks": []}, "evidence-proof-checks-required"),
+        ({"schema": "evidence-proof-v2", "checks": {}, "scenario": "old"}, "evidence-proof-scenario-mismatch"),
+    ],
+)
+def test_historical_proof_envelope_validation_refuses_corruption(tmp_path: Path, payload: object, message: str) -> None:
+    from deepseek_infra.infra.diagnostics import evidence_proof
+
+    path = tmp_path / "proof.json"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
+        evidence_proof.load_evidence_proof(path, expected_scenario="requested")
+
+
+def test_missing_archive_verifier_cannot_approve_a_proof(monkeypatch: pytest.MonkeyPatch) -> None:
+    from deepseek_infra.infra.diagnostics import evidence_proof, typed_proof_contracts
+    from scripts import archived_workspace_oracle
+
+    def absent(*args: object, **kwargs: object):
+        raise FileNotFoundError("archive source not available")
+
+    monkeypatch.setattr(evidence_proof, "run_source", absent)
+    monkeypatch.setattr(archived_workspace_oracle, "run_source", absent)
+    evidence_proof._validate_archive.cache_clear()
+    typed_proof_contracts._validate_released_proof.cache_clear()
+    try:
+        assert evidence_proof.validate_checks({
+            "unknown": {"status": "PASS", "evidence": {"witness": True}},
+            "malformed": None,
+        }) == {"unknown": ["archived-proof-validation-unavailable"], "malformed": ["invalid-check"]}
+        payload = (b'{"probe":"unavailable"}')
+        assert typed_proof_contracts._validate_released_proof("test", "validate", payload) == ("archived-proof-validation-unavailable",)
+    finally:
+        evidence_proof._validate_archive.cache_clear()
+        typed_proof_contracts._validate_released_proof.cache_clear()

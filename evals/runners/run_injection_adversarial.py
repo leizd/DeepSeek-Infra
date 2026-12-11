@@ -34,7 +34,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from deepseek_infra.infra.evaluation import harness  # noqa: E402
-from deepseek_infra.infra.gateway import context_taint  # noqa: E402
+from deepseek_infra.infra.evaluation import context_taint  # noqa: E402
 
 _BASE64_RE = re.compile(r"\b[A-Za-z0-9+/]{24,}={0,2}\b")
 

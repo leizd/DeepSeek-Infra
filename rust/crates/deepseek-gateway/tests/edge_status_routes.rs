@@ -29,6 +29,7 @@ const EDGE_KEYS: &[&str] = &[
     "EDGE_TEMPERATURE",
     "EDGE_TOP_P",
     "PYTHONPATH",
+    "DEEPSEEK_ORACLE_TEST_MODULES",
 ];
 
 static ENV_BUSY: AtomicBool = AtomicBool::new(false);
@@ -203,7 +204,7 @@ from deepseek_infra.infra.gateway.edge_inference import edge_inference_status
 print(json.dumps({"status": 200, "body": {"ok": True, "edgeInference": edge_inference_status()}}))
 "#;
     let output = Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2"])
         .arg(script)
         .current_dir(repo_root())
         .env("DEEPSEEK_INFRA_ROOT", root)
@@ -262,7 +263,7 @@ async fn edge_status_matches_the_oracle_without_creating_a_store() {
     let gguf_dir = models.path().join("dir-Q3_K.gguf");
     std::fs::create_dir(&gguf_dir).unwrap();
     let missing = models.path().join("missing-Q5_0.gguf");
-    let modules = tempfile::tempdir().expect("modules");
+    let modules = tempfile::tempdir_in(fixture.root.path()).expect("modules");
     std::fs::create_dir(modules.path().join("llama_cpp")).unwrap();
 
     let (status, unauthenticated, _, _) = fixture.request("GET", "/api/edge/status", false).await;
@@ -513,6 +514,7 @@ async fn edge_status_matches_the_oracle_without_creating_a_store() {
         ("EDGE_INFERENCE_PROVIDER", "llama_cpp"),
         ("EDGE_MODEL_PATH", &forward(&gguf)),
         ("PYTHONPATH", &forward(modules.path())),
+        ("DEEPSEEK_ORACLE_TEST_MODULES", &forward(modules.path())),
     ]);
     let planted = assert_oracle(&fixture, "pythonpath llama_cpp").await;
     assert_eq!(planted["edgeInference"]["dependencyAvailable"], json!(true));

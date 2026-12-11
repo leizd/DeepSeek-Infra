@@ -13,7 +13,7 @@ Docker 作业验证原生发行包、Compose、实际容器和零 Python 全栈�
 历史 Python 五实例作业可以从 [归档标签](../scripts/archive/README.md) 手动重放。
 Rust 使用已有的 `rust-cloud.yml`，保留完整工作区检查和原有 80% 覆盖率门槛。
 
-`scripts/verify_native_default_bootstrap.py` 另外验证实际生产启动器从空数据目录启动，
+`scripts/replay_native_checks.py verify_native_default_bootstrap` 另外验证实际生产启动器从空数据目录启动，
 通过公共 Agent API 暂停确认计划、重启整条启动链，再完成依赖任务和综合回答。
 该验收不预置控制库，不调用离线签名初始化工具，不手动提供签名或私有 TLS 配置；
 Python 只充当离线受控模型服务与结果检查器。首次测试提交的生产启动实现保持原样，

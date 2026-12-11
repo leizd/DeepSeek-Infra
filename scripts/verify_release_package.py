@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from deepseek_infra.core.config import APP_VERSION  # noqa: E402
+from deepseek_infra.infra.diagnostics.version import APP_VERSION  # noqa: E402
 from deepseek_infra.infra.diagnostics.evidence_inventory import evidence_paths  # noqa: E402
 from deepseek_infra.infra.diagnostics.evidence_manifest import (  # noqa: E402
     sha256_of,
@@ -119,6 +119,9 @@ def verify_release_package(
         f"docs/evidence/evidence-manifest-v{version}.json",
         f"docs/evidence/evidence-manifest-v{version}.json.sha256",
     ]
+    native_ga = f"docs/evidence/native-docker-v{version}.json"
+    if native_ga in required and release_manifest.get("gaEvidence") != native_ga:
+        errors.append("release manifest does not reference native Docker evidence")
     if release_manifest.get("evidence") != expected_release_evidence:
         errors.append("release manifest Evidence inventory mismatch")
     if set(entry_map) != required:

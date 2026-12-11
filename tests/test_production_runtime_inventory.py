@@ -63,7 +63,7 @@ def test_production_runtime_inventory_matches_sources() -> None:
     } <= set(retired_by_id)
     assert all(item["absent"] is True for item in inventory["retired_python_entries"])
     shim_ids = {item["id"] for item in inventory["offline_oracle_shims"]}
-    assert {"python_http_server_oracle"} == shim_ids
+    assert shim_ids == set()
     assert all(item["marker_present"] for item in inventory["offline_oracle_shims"])
     native_ids = {item["id"] for item in inventory["native_or_gap_entries"]}
     assert "stateless_mcp_server" in native_ids
@@ -105,28 +105,17 @@ def test_native_media_routes_and_proxy_writes_are_complete() -> None:
 
 
 
-def test_retired_workspace_routes_remain_in_the_ownership_inventory() -> None:
-    from scripts.archived_workspace_oracle import ARCHIVE_COMMIT
+def test_retired_http_routes_remain_in_the_ownership_inventory() -> None:
+    from scripts.archived_workspace_oracle import WAVE2_COMMIT
 
     generator = runpy.run_path(str(ROOT / "scripts" / "production_runtime_inventory.py"))
-    fixture = json.loads(generator["RETIRED_WORKSPACE_ROUTES"].read_text(encoding="utf-8"))
-    assert fixture["sourceCommit"] == ARCHIVE_COMMIT
-    paths = (
-        "deepseek_infra/web/routes/backup_governance.py",
-        "deepseek_infra/web/routes/workspace.py",
-    )
-    legacy: set[tuple[str, str, str]] = set()
-    for path in paths:
-        source = subprocess.check_output(["git", "show", f"{ARCHIVE_COMMIT}:{path}"], cwd=ROOT, encoding="utf-8")
-        legacy.update((match[1], match[2], path) for match in generator["ROUTE_RE"].finditer(source))
-    live: set[tuple[str, str, str]] = set()
-    for path in paths:
-        if (ROOT / path).exists():
-            live.update(
-                (match[1], match[2], path)
-                for match in generator["ROUTE_RE"].finditer((ROOT / path).read_text(encoding="utf-8"))
-            )
-    archived_routes = {(row["method"], row["path"], row["file"]) for row in fixture["routes"]}
-    assert len(archived_routes) == len(fixture["routes"])
-    assert archived_routes == legacy - live
+    full = json.loads(generator["RETIRED_HTTP_ROUTES"].read_text(encoding="utf-8"))
+    assert full["sourceRevision"] == WAVE2_COMMIT
+    archived = json.loads((ROOT / "compat/native-runtime/retired-python-workspace-http-v5.json").read_text(encoding="utf-8"))
+    route_key = ("method", "path", "file")
+    routes = {tuple(row[key] for key in route_key) for row in full["routes"]}
+    workspace_subset = {tuple(row[key] for key in route_key) for row in archived["routes"]}
+    assert workspace_subset < routes
+    assert len(routes) == len(full["routes"])
+    assert generator["_python_routes"]() == full["routes"]
     assert not generator["build_inventory"]()["http_routes_only_on_python"]

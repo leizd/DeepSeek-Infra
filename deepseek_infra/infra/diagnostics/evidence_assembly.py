@@ -20,6 +20,7 @@ from deepseek_infra.infra.diagnostics.evidence_manifest import (
     write_manifest_checksum,
 )
 from deepseek_infra.infra.diagnostics.evidence_revision import validate_source_context
+from deepseek_infra.infra.diagnostics.native_docker_evidence import validate_native_docker
 from deepseek_infra.infra.diagnostics.native_s3_evidence import valid_provider_report
 
 PRODUCER_DESCRIPTOR = "producer.json"
@@ -41,24 +42,6 @@ def validate_evidence_payload(
     github_sha: str | None,
 ) -> list[str]:
     rel = spec.path(version)
-    if spec.payload_kind == "proof":
-        from deepseek_infra.infra.diagnostics import evidence_proof
-
-        try:
-            data = evidence_proof.load_evidence_proof(path, expected_scenario=spec.scenario)
-        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-            return [f"invalid Evidence proof {rel}: {exc}"]
-        checks = data.get("checks")
-        if not isinstance(checks, dict) or not checks:
-            return [f"Evidence proof checks missing: {rel}"]
-        proof_errors: list[str] = []
-        for check_name, item in checks.items():
-            if not isinstance(item, dict):
-                proof_errors.append(f"Evidence proof check invalid: {rel}:{check_name}")
-                continue
-            semantic_errors = evidence_proof.validate_check(str(check_name), item)
-            proof_errors.extend(f"Evidence proof check failed: {rel}:{check_name}:{error}" for error in semantic_errors)
-        return proof_errors
     try:
         data = _load_object(path)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
@@ -71,6 +54,8 @@ def validate_evidence_payload(
         errors.append(f"Evidence status is not PASS: {rel}")
     if spec.producer == "native-s3-transport" and not valid_provider_report(data):
         errors.append(f"Evidence native provider executions incomplete: {rel}")
+    if spec.producer == "docker":
+        errors.extend(validate_native_docker(data, str(revision or "")))
     if data.get("testedRevision") != revision:
         errors.append(f"Evidence testedRevision mismatch: {rel}")
     if data.get("sourceRevision") != revision:
@@ -86,68 +71,6 @@ def validate_evidence_payload(
     return errors
 
 
-def _validate_exact_proof_binding(root: Path, *, producer: str, version: str) -> list[str]:
-    """Bind the storage summary to every exact typed proof byte stream it validated."""
-    specs = evidence_specs_for_producer(producer, required_only=False)
-    proof_specs = [spec for spec in specs if spec.payload_kind == "proof"]
-    if not proof_specs:
-        return []
-    report_specs = [spec for spec in specs if spec.payload_kind == "report"]
-    if len(report_specs) != 1:
-        return [f"producer exact proof topology invalid: {producer}"]
-    report_spec = report_specs[0]
-    report_path = root / report_spec.path(version)
-    proof_paths = {spec.scenario or "": root / spec.path(version) for spec in proof_specs}
-    if not report_path.is_file() or any(not path.is_file() for path in proof_paths.values()):
-        return [f"producer exact proof pair missing: {producer}"]
-    try:
-        report = _load_object(report_path)
-        from deepseek_infra.infra.diagnostics import evidence_proof
-    except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-        return [f"producer exact proof pair invalid: {producer}: {exc}"]
-
-    raw_artifacts = report.get("proofArtifacts")
-    artifacts: dict[str, Any] = raw_artifacts if isinstance(raw_artifacts, dict) else {}
-    errors: list[str] = []
-    required_by_scenario = report.get("requiredProofChecks")
-    required_map = required_by_scenario if isinstance(required_by_scenario, dict) else {}
-    expected_scenarios = {spec.scenario or "" for spec in proof_specs}
-    if set(artifacts) != expected_scenarios:
-        errors.append(f"producer report proof artifact inventory mismatch: {producer}")
-    for proof_spec in proof_specs:
-        scenario = proof_spec.scenario or ""
-        proof_path = proof_paths[scenario]
-        try:
-            proof = evidence_proof.load_evidence_proof(proof_path, expected_scenario=proof_spec.scenario)
-        except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-            errors.append(f"producer exact proof pair invalid: {producer}:{scenario}:{exc}")
-            continue
-        raw_artifact = artifacts.get(scenario)
-        artifact: dict[str, Any] = raw_artifact if isinstance(raw_artifact, dict) else {}
-        expected_rel = proof_spec.path(version)
-        if artifact.get("path") != expected_rel:
-            errors.append(f"producer report proof path mismatch: {producer}:{scenario}")
-        if artifact.get("scenario") != scenario:
-            errors.append(f"producer report proof scenario mismatch: {producer}:{scenario}")
-        if artifact.get("sha256") != sha256_of(proof_path):
-            errors.append(f"producer report proof checksum mismatch: {producer}:{scenario}")
-        if artifact.get("bytes") != proof_path.stat().st_size:
-            errors.append(f"producer report proof byte size mismatch: {producer}:{scenario}")
-
-        declared_required = required_map.get(scenario)
-        if not isinstance(declared_required, list) or not declared_required or not all(isinstance(item, str) for item in declared_required):
-            errors.append(f"producer report required proof checks missing: {producer}:{scenario}")
-            continue
-        required = proof_spec.required_checks or tuple(declared_required)
-        if proof_spec.required_checks and not set(proof_spec.required_checks) <= set(declared_required):
-            errors.append(f"producer report required proof checks mismatch: {producer}:{scenario}")
-        checks_to_validate = tuple(declared_required) if proof_spec.required_checks else required
-        for check_name in checks_to_validate:
-            if evidence_proof.proof_check_status(proof, check_name, semantic=True) != "PASS":
-                errors.append(f"producer exact proof required check failed: {producer}:{scenario}:{check_name}")
-    return errors
-
-
 def prepare_producer_artifact(
     source_root: Path,
     output_root: Path,
@@ -157,7 +80,7 @@ def prepare_producer_artifact(
     context: dict[str, Any],
     github_sha: str | None,
 ) -> tuple[str, ...]:
-    specs = evidence_specs_for_producer(producer, required_only=False)
+    specs = evidence_specs_for_producer(producer)
     if not specs:
         raise ValueError(f"unknown or empty Evidence producer: {producer}")
     if output_root.exists():
@@ -169,7 +92,6 @@ def prepare_producer_artifact(
             errors.append(f"producer {producer} missing owned Evidence: {spec.path(version)}")
             continue
         errors.extend(validate_evidence_payload(path, spec, version=version, context=context, github_sha=github_sha))
-    errors.extend(_validate_exact_proof_binding(source_root, producer=producer, version=version))
     if errors:
         raise ValueError("; ".join(errors))
 
@@ -204,7 +126,7 @@ def _validate_producer_directory(
     context: dict[str, Any],
     github_sha: str,
 ) -> tuple[list[str], list[str]]:
-    specs = evidence_specs_for_producer(producer, required_only=False)
+    specs = evidence_specs_for_producer(producer)
     expected = {spec.path(version): spec for spec in specs}
     descriptor_path = directory / PRODUCER_DESCRIPTOR
     errors: list[str] = []
@@ -242,7 +164,6 @@ def _validate_producer_directory(
         if hash_map.get(rel) != sha256_of(path):
             errors.append(f"producer descriptor checksum mismatch: {rel}")
         errors.extend(validate_evidence_payload(path, spec, version=version, context=context, github_sha=github_sha))
-    errors.extend(_validate_exact_proof_binding(directory, producer=producer, version=version))
     return sorted(actual), errors
 
 

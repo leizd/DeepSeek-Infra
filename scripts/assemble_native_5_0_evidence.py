@@ -25,38 +25,11 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from deepseek_infra.infra.diagnostics.evidence_inventory import ARCHIVED_RELEASE_REVISION  # noqa: E402
+from deepseek_infra.infra.diagnostics.native_docker_evidence import REQUIRED_GO_CONTROL_DOMAINS, REQUIRED_PARITY_COUNTERS  # noqa: E402
 from deepseek_infra.infra.diagnostics.native_s3_evidence import REQUIRED_CASES, valid_provider_report  # noqa: E402
-from deepseek_infra.infra.native_runtime import authority  # noqa: E402
+from deepseek_infra.infra.diagnostics import authority  # noqa: E402
 from scripts import native_runtime_evidence as evidence_validator  # noqa: E402
 
-REQUIRED_GO_CONTROL_DOMAINS: tuple[str, ...] = (
-    "action",
-    "agent_run",
-    "forecast",
-    "grant",
-    "peer",
-    "policy",
-    "risk",
-    "scheduler_run",
-    "session",
-    "target",
-    "transfer",
-    "wave",
-)
-REQUIRED_PARITY_COUNTERS: tuple[str, ...] = (
-    "streaming_chat_tool_loop",
-    "agent_run_lifecycle",
-    "mcp_jsonrpc",
-    "a2a_protocol",
-    "rag_reindex_and_citation",
-    "gateway_skills",
-    "automation_lifecycle",
-    "backup_dr_drill",
-    "media_lifecycle",
-    "file_upload_and_reader",
-    "browser_safety_refusal",
-    "ssrf_policy_refusal",
-)
 REQUIRED_PROVIDER_STEPS = tuple(REQUIRED_CASES)
 REQUIRED_PLATFORMS: tuple[str, ...] = (
     "linux_bundle",

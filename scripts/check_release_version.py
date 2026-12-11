@@ -164,7 +164,6 @@ def check_release_branch(root: Path, version: str, env: dict[str, str] | None = 
 
 def build_checks(require_release_note: bool) -> list[tuple[str, CheckFunc]]:
     checks: list[tuple[str, CheckFunc]] = [
-        ("core config app_version", _contains("deepseek_infra/core/config.py", lambda v: f'app_version: str = "{v}"')),
         ("frontend package.json", _json_version("frontend/package.json")),
         ("frontend package-lock.json", _json_version("frontend/package-lock.json")),
         ("android versionName", _contains("android/app/build.gradle", lambda v: f'versionName "{v}"')),

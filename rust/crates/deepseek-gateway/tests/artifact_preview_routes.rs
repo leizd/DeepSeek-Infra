@@ -187,7 +187,7 @@ for case in cases:
 json.dump(out, sys.stdout)
 "#;
     let mut child = Command::new("python")
-        .arg("-c")
+        .args(["scripts/archived_workspace_oracle.py", "--wave2", "--stdin"])
         .arg(script)
         .current_dir(repo_root())
         .env("DEEPSEEK_INFRA_ROOT", root)

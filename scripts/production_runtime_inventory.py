@@ -8,43 +8,35 @@ those are not production entries.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TypedDict
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts import check_native_process_tree  # noqa: E402
 OWNERSHIP_PATH = ROOT / "release" / "native_runtime_ownership_v1.json"
 SNAPSHOT_PATH = ROOT / "release" / "production_runtime_inventory_v1.json"
-RETIRED_WORKSPACE_ROUTES = ROOT / "compat" / "native-runtime" / "retired-python-workspace-http-v5.json"
+RETIRED_HTTP_ROUTES = ROOT / "compat" / "native-runtime" / "retired-python-http-v5.json"
 
-ROUTE_RE = re.compile(r'@(?:router|api)\.(get|post|put|patch|delete|api_route)\(\s*"([^"]+)"')
+RETIRED_HTTP_SHA256 = "102e82ac9d373fc1def52f5e1a41075e38eb75b8ac6133e25d3ca306a41975f9"
 RUST_ROUTE_RE = re.compile(r'\.route\(\s*"([^"]+)"')
 GO_ROUTE_RE = re.compile(r'HandleFunc\("([^"]+)"')
 PARAM_RE = re.compile(r"\{([A-Za-z0-9_]+)\}")
-SERVER_SKIP_ROUTES = frozenset({"/api/{path:path}", "/{static_path:path}"})
-SERVER_EXPANDED_ROUTES: dict[str, tuple[str, ...]] = {
-    "/api/agent-runs/{run_id}/{action}": (
-        "/api/agent-runs/{run_id}/plan",
-        "/api/agent-runs/{run_id}/cancel",
-        "/api/agent-runs/{run_id}/resume",
-        "/api/agent-runs/{run_id}/rerun",
-    ),
-}
 
-# Method limits for dispatchers that register `any(...)` while leaving a subset
-# of HTTP verbs unported. Media write verbs (`POST /api/media`,
-# `PATCH/DELETE /api/media/:media_id`, `POST /api/media/:media_id/process`) are
-# now explicitly routed via `control_proxy::proxy_api_to_go` to Go (`mediaCreate`,
-# `mediaUpload`, `mediaPatch`, `mediaProcess`) + `deepseek-worker`.
-NATIVE_METHOD_LIMITS: dict[str, frozenset[str]] = {}
 
-# Retired legacy Python production entrypoints and PyInstaller bundlers.
-# Every path listed here MUST remain absent from the repository; `--check`
-# fails closed if any retired Python production entry is reintroduced.
 RETIRED_PYTHON_ENTRIES = (
+    {"id": "python_http_oracle", "path": "deepseek_infra/app.py", "kind": "offline_oracle"},
+    {"id": "python_http_routes", "path": "deepseek_infra/web", "kind": "offline_oracle"},
+    {"id": "python_rust_sidecar_clients", "path": "deepseek_infra/infra/rust_core", "kind": "offline_oracle"},
+
     {
         "id": "root_app_shim",
         "path": "app.py",
@@ -117,17 +109,8 @@ RETIRED_PYTHON_ENTRIES = (
     },
 )
 
-# Non-production offline oracle shims retained temporarily for compatibility tests
-# (mechanically denied from production startup via assert_production_python_allowed).
-OFFLINE_ORACLE_SHIMS = (
-    {
-        "id": "python_http_server_oracle",
-        "path": "deepseek_infra/app.py",
-        "kind": "offline_oracle",
-        "executor": "python_offline_only",
-        "marker": "assert_production_python_allowed",
-    },
-)
+# The historical oracle runs only from its archived revision.
+OFFLINE_ORACLE_SHIMS: tuple[dict[str, object], ...] = ()
 
 # Active legacy Python production entries (must stay empty after Wave 1).
 LEGACY_ENTRIES: tuple[dict[str, object], ...] = ()
@@ -234,23 +217,10 @@ def _normalize(path: str) -> str:
 
 
 def _python_routes() -> list[dict[str, str]]:
-    routes: list[dict[str, str]] = []
-    web_files = [ROOT / "deepseek_infra" / "web" / "server.py"] + sorted(
-        (ROOT / "deepseek_infra" / "web" / "routes").glob("*.py")
-    )
-    for path in web_files:
-        text = path.read_text(encoding="utf-8")
-        rel = _posix(path)
-        for match in ROUTE_RE.finditer(text):
-            route_path = match.group(2)
-            if route_path in SERVER_SKIP_ROUTES:
-                continue
-            expanded = SERVER_EXPANDED_ROUTES.get(route_path, (route_path,))
-            for item in expanded:
-                routes.append({"method": match.group(1), "path": item, "file": rel})
-    historical = json.loads(RETIRED_WORKSPACE_ROUTES.read_text(encoding="utf-8"))
-    routes.extend(historical["routes"])
-    return routes
+    content = RETIRED_HTTP_ROUTES.read_bytes()
+    if hashlib.sha256(content).hexdigest() != RETIRED_HTTP_SHA256:
+        raise ValueError("archived Python route inventory checksum mismatch")
+    return list(json.loads(content)["routes"])
 
 
 def _native_route_paths() -> set[str]:
@@ -269,8 +239,7 @@ def _routes_only_on_python(native_paths: set[str]) -> list[dict[str, str]]:
     missing: list[dict[str, str]] = []
     for route in _python_routes():
         path = _normalize(route["path"])
-        methods = NATIVE_METHOD_LIMITS.get(path)
-        if path not in native_paths or (methods is not None and route["method"] not in methods):
+        if path not in native_paths:
             missing.append(route)
     return missing
 
@@ -370,6 +339,23 @@ def build_inventory() -> ProductionInventory:
     }
 
 
+def check_toolkit_budget() -> int:
+    files = subprocess.check_output(["git", "ls-files", "-z", "*.py"], cwd=ROOT).decode("utf-8")
+    allowed = ("scripts/", "evals/", "deepseek_infra/infra/evaluation/", "deepseek_infra/infra/diagnostics/")
+    package_markers = {"deepseek_infra/__init__.py", "deepseek_infra/infra/__init__.py"}
+    count = 0
+    for name in files.split("\0"):
+        path = ROOT / name
+        if not name or name.startswith("tests/") or not path.is_file():
+            continue
+        if name not in package_markers and not name.startswith(allowed):
+            raise ValueError(f"Python file outside the offline toolkit: {name}")
+        count += len(path.read_bytes().splitlines())
+    if count >= 20_000:
+        raise ValueError(f"offline Python toolkit has {count:,} lines, which exceeds its 19,999-line budget")
+    return count
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     inventory = build_inventory()
@@ -394,6 +380,10 @@ def main(argv: list[str] | None = None) -> int:
         if missing_native:
             print("native entry markers missing: " + ", ".join(str(item) for item in missing_native), file=sys.stderr)
             return 1
+        if not check_native_process_tree.check_process_tree_isolation(ROOT).passed:
+            print("native process tree isolation check failed", file=sys.stderr)
+            return 1
+        print(f"Offline Python toolkit: {check_toolkit_budget():,} source lines")
         current = SNAPSHOT_PATH.read_text(encoding="utf-8")
         if current != encoded:
             print("production runtime inventory snapshot is stale", file=sys.stderr)
