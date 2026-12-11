@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+
+from scripts.archived_workspace_oracle import archived_file_bytes
 import re
 from typing import Any
 
@@ -34,7 +36,8 @@ def test_retained_http_fixture_keeps_complete_original_case_and_source_identity(
         ("deepseek_infra/web/server.py", "originalServerSha256"),
         ("deepseek_infra/web/http_utils.py", "originalHttpUtilsSha256"),
     ]:
-        assert hashlib.sha256((ROOT / relative).read_bytes()).hexdigest() == provenance[key]
+        source = archived_file_bytes(relative) if key == "originalServerSha256" else (ROOT / relative).read_bytes()
+        assert hashlib.sha256(source).hexdigest() == provenance[key]
     assert provenance["actualSocketRequests"] == 170
     assert provenance["nativeComparisonExecuted"] is False
     assert provenance["allSupportedOriginalInterpretersQualified"] is False

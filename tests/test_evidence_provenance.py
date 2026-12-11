@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from deepseek_infra.infra.diagnostics.native_s3_evidence import REPORT_SCHEMA, REQUIRED_CASES
 from deepseek_infra.infra.diagnostics.evidence_manifest import (
     build_evidence_manifest,
     manifest_checksum_path,
@@ -224,3 +225,44 @@ def test_manifest_validation_rejects_unreadable_evidence_payload(tmp_path: Path)
     _write_manifest(tmp_path)
     evidence.write_text("[]", encoding="utf-8")
     assert any("invalid evidence file" in error for error in _validate(tmp_path))
+
+
+
+def test_native_provider_manifest_requires_actual_case_results(tmp_path: Path) -> None:
+    provider = f"docs/evidence/native-s3-provider-recovery-v{VERSION}.json"
+    report = _write_evidence(
+        tmp_path,
+        schema=REPORT_SCHEMA,
+        ok=True,
+        steps=[{"name": name, "exitCode": 0, "passedCases": sorted(cases)} for name, cases in REQUIRED_CASES.items()],
+    ).rename(tmp_path / provider)
+    _write_manifest(tmp_path, [provider])
+    assert validate_evidence_manifest(tmp_path, version=VERSION, expected_revision=REVISION, required_paths=[provider]) == []
+
+    body = json.loads(report.read_text(encoding="utf-8"))
+    body["steps"][0]["passedCases"] = []
+    report.write_text(json.dumps(body), encoding="utf-8")
+    _write_manifest(tmp_path, [provider])
+    errors = validate_evidence_manifest(tmp_path, version=VERSION, expected_revision=REVISION, required_paths=[provider])
+    assert errors == [f"evidence native provider executions incomplete: {provider}"]
+
+
+def test_historical_proof_is_typed_checked_and_checksum_bound(tmp_path: Path) -> None:
+    proof_rel = f"docs/evidence/storage-control-plane-autonomous-proof-v{VERSION}.json"
+    path = tmp_path / proof_rel
+    path.parent.mkdir(parents=True)
+    valid_check = {"status": "PASS", "evidence": {"sample": "isolated"}}
+    proof = {
+        "schema": "evidence-proof-v2",
+        "scenario": "real-three-minio-autonomous-remediation",
+        "checks": {"assemblyExactProof": valid_check},
+    }
+    path.write_text(json.dumps(proof), encoding="utf-8")
+    _write_manifest(tmp_path, [proof_rel])
+    assert validate_evidence_manifest(tmp_path, version=VERSION, expected_revision=REVISION, required_paths=[proof_rel]) == []
+
+    proof["checks"] = {"invalid": False, "wrong": {"status": "FAIL", "evidence": {}}}
+    path.write_text(json.dumps(proof), encoding="utf-8")
+    _write_manifest(tmp_path, [proof_rel])
+    errors = validate_evidence_manifest(tmp_path, version=VERSION, expected_revision=REVISION, required_paths=[proof_rel])
+    assert any("evidence proof check is not PASS" in error for error in errors)

@@ -1,20 +1,22 @@
-"""Insert the mechanical Python-writer gate at every declared store write entry point.
+"""Verify that no Python store writer remains to be gated.
 
 S0 declared fifteen workspace backup/restore/DR/resilience stores in
-`release/native_runtime_ownership_v1.json` as `python -> rust` and listed each
-store's `writerEntryPoints`. This tool is what turns that declaration into
-enforcement: it inserts
+`release/native_runtime_ownership_v1.json` as `python -> rust` and, while the
+Python engine still existed, listed each store's `writerEntryPoints` so this tool
+could insert
 
     assert_python_writer_allowed("<store>")
 
-as the first statement of every listed function, so that under
-`DEEPSEEK_RUNTIME_MODE=python_disabled` a stray Python writer fails closed before
-it can touch the store.
+as the first statement of every listed function. Wave 2 retired that engine
+(archive tag ``archive/python-oracle-<VERSION>``), so the contract now declares an
+empty `writerEntryPoints` for every rust-owned store and the only enforcement is
+the Rust native-store route refusal (``409 NATIVE_*_WRITE_NOT_OWNED`` unless
+``DEEPSEEK_RUNTIME_MODE=python_disabled``).
 
-The tool is idempotent and refuses to guess: a listed entry point that does not
-exist, is not a plain function, or already has a *different* gate at its head is
-an error rather than a silent skip. `--check` reports what would change without
-writing.
+`--check` therefore succeeds with zero entry points and fails closed if a
+declaration ever names a module that does not exist, so a stale
+`writerEntryPoints` list cannot silently come back. The insertion path
+(`--write`) is kept for any store that is still Python-owned.
 """
 
 from __future__ import annotations

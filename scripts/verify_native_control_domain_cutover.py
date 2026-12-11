@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import closing
 import hashlib
 import http.client
 import json
@@ -21,7 +20,6 @@ from pathlib import Path
 import secrets
 import signal
 import socket
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -34,13 +32,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from deepseek_infra.infra.diagnostics.evidence_revision import capture_source_context  # noqa: E402
-from deepseek_infra.infra.native_runtime.authority import PythonWriterMechanicallyDeniedError  # noqa: E402
-from deepseek_infra.infra.workspace import (  # noqa: E402
-    backup_control,
-    backup_control_authority,
-    backup_scheduler,
-)
-from scripts.native_control_handoff import export_and_fence  # noqa: E402
+from scripts.archived_workspace_oracle import ARCHIVE_COMMIT, workspace_json  # noqa: E402
 
 REPORT_SCHEMA = "native-control-domain-cutover-v1"
 SUPPORTED_DOMAINS = ("policy", "target")
@@ -169,145 +161,25 @@ def _assert_status(actual: int, expected: int | tuple[int, ...], body: str, *, c
         raise CutoverVerificationError(f"{context}: expected status {allowed}, got {actual}, body={body[:600]!r}")
 
 
-def _write_projection(directory: Path, record: dict[str, Any], record_id: str) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{record_id}.json").write_text(
-        json.dumps(record, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-        newline="\n",
-    )
-
-
 def _seed_isolated_python_source(base_dir: Path, domain: str, transfer_id: str) -> dict[str, Any]:
-    """Create isolated Python-owned control data, export, and mechanically fence it."""
-    if domain not in SUPPORTED_DOMAINS:
-        raise ValueError(f"Unsupported domain: {domain!r}")
-
-    resolved_base = base_dir.resolve()
-    control_dir = resolved_base / ".backup-control"
-    control_db = control_dir / "control.sqlite3"
-    scheduler_dir = resolved_base / ".backup-scheduler"
-    scheduler_db = scheduler_dir / "scheduler.db"
-    projection_dir = resolved_base / (".backup-policies" if domain == "policy" else ".backup-targets")
-    checkpoint_path = resolved_base / "checkpoint.json"
-    manifest_path = resolved_base / f"{domain}-export.json"
-
-    orig_control_dir = backup_control.CONTROL_DIR
-    orig_control_db = backup_control.CONTROL_DB
-    orig_scheduler_dir = backup_scheduler.BACKUP_SCHEDULER_DIR
-    orig_mode = os.environ.get("DEEPSEEK_RUNTIME_MODE")
-    orig_go_ctrl = os.environ.pop("DEEPSEEK_GO_CONTROL", None)
-
-    try:
-        backup_control.CONTROL_DIR = control_dir
-        backup_control.CONTROL_DB = control_db
-        backup_scheduler.BACKUP_SCHEDULER_DIR = scheduler_dir
-        os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_authoritative"
-        backup_control_authority.configure_authority_anchor_roots(None)
-        backup_control_authority.configure_authority_anchor_stores(None)
-
-        if domain == "policy":
-            backup_control.create_policy(
-                {
-                    "policyId": "p-legacy-1",
-                    "name": "legacy-python-policy",
-                    "enabled": True,
-                    "targetId": "managed-local",
-                    "primaryTargetId": "managed-local",
-                    "schedule": {"cron": "0 3 * * *", "timezone": "UTC", "misfirePolicy": "skip"},
-                    "protection": {"mode": "age-recipient", "recipients": [TEST_AGE_RECIPIENT]},
-                    "createdAt": "2026-09-29T00:00:00Z",
-                    "updatedAt": "2026-09-29T00:00:00Z",
-                }
-            )
-            backup_control.mutate_policy(
-                "p-legacy-1",
-                expected_revision=1,
-                mutate=lambda old: {**old, "enabled": False},
-            )
-            listed = backup_control.list_policies()
-            for item in listed:
-                _write_projection(projection_dir, item, str(item["policyId"]))
-        else:
-            backup_control.upsert_target(
-                {
-                    "targetId": "t-legacy-1",
-                    "kind": "s3",
-                    "topologyGeneration": 1,
-                    "credentialReference": "env:CUTOVER_VERIFY_TARGET",
-                    "drainState": "active",
-                }
-            )
-            listed = backup_control.list_targets()
-            for item in listed:
-                _write_projection(projection_dir, item, str(item["targetId"]))
-            backup_scheduler.record_target_health("t-legacy-1", "healthy")
-            backup_scheduler.record_target_health("t-legacy-blocked", "blocked", "provider timeout")
-
-        checkpoint = backup_control_authority.snapshot_authority_from_control_db()
-        backup_control_authority.record_local_authority_head(checkpoint)
-        checkpoint_path.write_text(
-            json.dumps(checkpoint, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        manifest = export_and_fence(
-            control_db,
-            checkpoint_path,
-            manifest_path,
-            domain,
-            transfer_id,
-            projection_dir=projection_dir,
-            scheduler_db=scheduler_db if domain == "target" else None,
-        )
-
-        # Verify mechanical Python denial immediately after fencing.
-        if domain == "policy":
-            try:
-                backup_control.create_policy({"policyId": "p-after-fence", "policyRevision": 1})
-            except PythonWriterMechanicallyDeniedError:
-                pass
-            else:
-                raise CutoverVerificationError("Python create_policy succeeded after control fence was installed")
-        else:
-            try:
-                backup_control.upsert_target({"targetId": "t-after-fence", "kind": "s3", "topologyGeneration": 1})
-            except (PythonWriterMechanicallyDeniedError, sqlite3.DatabaseError):
-                pass
-            else:
-                raise CutoverVerificationError("Python upsert_target succeeded after control fence was installed")
-            try:
-                backup_scheduler.record_target_health("t-legacy-1", "blocked", "post-fence")
-            except sqlite3.DatabaseError:
-                pass
-            else:
-                raise CutoverVerificationError("Python record_target_health succeeded after scheduler fence was installed")
-
-        # Checkpoint WAL into standalone clean reads before Go reads the DBs.
-        for db_path in [control_db, *([scheduler_db] if domain == "target" else [])]:
-            with closing(sqlite3.connect(db_path)) as conn:
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-
-        return {
-            "domain": domain,
-            "controlDb": control_db,
-            "schedulerDb": scheduler_db if domain == "target" else None,
-            "projectionDir": projection_dir,
-            "checkpointPath": checkpoint_path,
-            "checkpoint": checkpoint,
-            "manifestPath": manifest_path,
-            "manifest": manifest,
-        }
-    finally:
-        backup_control.CONTROL_DIR = orig_control_dir
-        backup_control.CONTROL_DB = orig_control_db
-        backup_scheduler.BACKUP_SCHEDULER_DIR = orig_scheduler_dir
-        if orig_mode is None:
-            os.environ.pop("DEEPSEEK_RUNTIME_MODE", None)
-        else:
-            os.environ["DEEPSEEK_RUNTIME_MODE"] = orig_mode
-        if orig_go_ctrl is not None:
-            os.environ["DEEPSEEK_GO_CONTROL"] = orig_go_ctrl
+    """Export and fence an isolated source with the released Python writer."""
+    result = workspace_json(
+        """
+import json, sys
+from pathlib import Path
+from scripts.verify_native_control_domain_cutover import _seed_isolated_python_source
+base, domain, transfer = sys.argv[1:]
+print(json.dumps(_seed_isolated_python_source(Path(base), domain, transfer), default=str))
+""",
+        [str(base_dir.resolve()), domain, transfer_id],
+        data_root=base_dir,
+    )
+    if not isinstance(result, dict):
+        raise CutoverVerificationError("archived control fixture returned an invalid result")
+    for name in ("controlDb", "schedulerDb", "projectionDir", "checkpointPath", "manifestPath"):
+        if result[name] is not None:
+            result[name] = Path(result[name])
+    return result
 
 
 def _stop_process(process: subprocess.Popen[str], *, windows: bool) -> None:
@@ -1389,38 +1261,20 @@ def verify_domain(
 
 
 def _snapshot_isolated_checkpoint(base_dir: Path) -> tuple[dict[str, Any], Path]:
-    resolved_base = base_dir.resolve()
-    control_dir = resolved_base / ".backup-control"
-    control_db = control_dir / "control.sqlite3"
-    checkpoint_path = resolved_base / "checkpoint.json"
-    orig_dir = backup_control.CONTROL_DIR
-    orig_db = backup_control.CONTROL_DB
-    orig_mode = os.environ.get("DEEPSEEK_RUNTIME_MODE")
-    orig_go_ctrl = os.environ.pop("DEEPSEEK_GO_CONTROL", None)
-    try:
-        backup_control.CONTROL_DIR = control_dir
-        backup_control.CONTROL_DB = control_db
-        os.environ["DEEPSEEK_RUNTIME_MODE"] = "python_authoritative"
-        backup_control_authority.configure_authority_anchor_roots(None)
-        backup_control_authority.configure_authority_anchor_stores(None)
-        backup_control.list_policies()
-        checkpoint = backup_control_authority.snapshot_authority_from_control_db()
-        backup_control_authority.record_local_authority_head(checkpoint)
-        checkpoint_path.write_text(
-            json.dumps(checkpoint, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        return checkpoint, checkpoint_path
-    finally:
-        backup_control.CONTROL_DIR = orig_dir
-        backup_control.CONTROL_DB = orig_db
-        if orig_mode is None:
-            os.environ.pop("DEEPSEEK_RUNTIME_MODE", None)
-        else:
-            os.environ["DEEPSEEK_RUNTIME_MODE"] = orig_mode
-        if orig_go_ctrl is not None:
-            os.environ["DEEPSEEK_GO_CONTROL"] = orig_go_ctrl
+    result = workspace_json(
+        """
+import json, sys
+from pathlib import Path
+from scripts.verify_native_control_domain_cutover import _snapshot_isolated_checkpoint
+checkpoint, path = _snapshot_isolated_checkpoint(Path(sys.argv[1]))
+print(json.dumps([checkpoint, str(path)]))
+""",
+        [str(base_dir.resolve())],
+        data_root=base_dir,
+    )
+    if not isinstance(result, list) or len(result) != 2 or not isinstance(result[0], dict):
+        raise CutoverVerificationError("archived checkpoint fixture returned an invalid result")
+    return result[0], Path(result[1])
 
 
 def _assert_promotion_refusals(
@@ -2087,6 +1941,7 @@ def verify_all(
         "status": "PASS",
         "completedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "sourceContext": _load_source_context(version),
+        "legacySourceRevision": ARCHIVE_COMMIT,
         "domains": results,
     }
     if additional is not None:

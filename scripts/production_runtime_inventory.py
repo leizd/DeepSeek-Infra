@@ -18,6 +18,7 @@ from typing import TypedDict
 ROOT = Path(__file__).resolve().parents[1]
 OWNERSHIP_PATH = ROOT / "release" / "native_runtime_ownership_v1.json"
 SNAPSHOT_PATH = ROOT / "release" / "production_runtime_inventory_v1.json"
+RETIRED_WORKSPACE_ROUTES = ROOT / "compat" / "native-runtime" / "retired-python-workspace-http-v5.json"
 
 ROUTE_RE = re.compile(r'@(?:router|api)\.(get|post|put|patch|delete|api_route)\(\s*"([^"]+)"')
 RUST_ROUTE_RE = re.compile(r'\.route\(\s*"([^"]+)"')
@@ -109,6 +110,11 @@ RETIRED_PYTHON_ENTRIES = (
         "path": "deepseek_infra/federation_app.py",
         "kind": "server",
     },
+    {
+        "id": "federation_http_app_oracle",
+        "path": "deepseek_infra/web/federation_app.py",
+        "kind": "offline_oracle",
+    },
 )
 
 # Non-production offline oracle shims retained temporarily for compatibility tests
@@ -117,13 +123,6 @@ OFFLINE_ORACLE_SHIMS = (
     {
         "id": "python_http_server_oracle",
         "path": "deepseek_infra/app.py",
-        "kind": "offline_oracle",
-        "executor": "python_offline_only",
-        "marker": "assert_production_python_allowed",
-    },
-    {
-        "id": "federation_http_app_oracle",
-        "path": "deepseek_infra/web/federation_app.py",
         "kind": "offline_oracle",
         "executor": "python_offline_only",
         "marker": "assert_production_python_allowed",
@@ -249,6 +248,8 @@ def _python_routes() -> list[dict[str, str]]:
             expanded = SERVER_EXPANDED_ROUTES.get(route_path, (route_path,))
             for item in expanded:
                 routes.append({"method": match.group(1), "path": item, "file": rel})
+    historical = json.loads(RETIRED_WORKSPACE_ROUTES.read_text(encoding="utf-8"))
+    routes.extend(historical["routes"])
     return routes
 
 

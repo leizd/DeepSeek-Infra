@@ -9,7 +9,8 @@
 
 Go 与 Docker 使用已有的 `.github/workflows/ci.yml`。它包含 Go 格式、vet、测试、
 race、默认与 Android 变体的原有 95% 覆盖率门槛，以及实际 Go/Rust 进程边界。
-Docker 作业构建生产、Rust 和 MCP 镜像，验证 Compose、实际容器与五实例 MinIO 测试。
+Docker 作业验证原生发行包、Compose、实际容器和零 Python 全栈。`native-s3-transport` 单独运行真实 MinIO，并为当前提交保留实际通过的用例清单。
+历史 Python 五实例作业可以从 [归档标签](../scripts/archive/README.md) 手动重放。
 Rust 使用已有的 `rust-cloud.yml`，保留完整工作区检查和原有 80% 覆盖率门槛。
 
 `scripts/verify_native_default_bootstrap.py` 另外验证实际生产启动器从空数据目录启动，

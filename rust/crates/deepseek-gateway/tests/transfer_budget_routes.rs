@@ -1,30 +1,18 @@
 //! `GET /api/workspace/backup-transfer-budget` through the production router (S1).
 //!
-//! The oracle seeds durable `qos_transfers` rows — including an expired lease and
-//! a completed background transfer — through the real Python control store, then
-//! serves the route with `TestClient`. Both sides read the same workspace root.
-//!
-//! Two behaviours are pinned by the comparison:
-//!
-//! * the counters and the `rebalanceBacklogBytes` sum (`max(0, estimated -
-//!   transferred)` over classes 5/6 only);
-//! * the original `list_qos_transfers` **deletes** expired leases before
-//!   answering. The native read filters them instead, so the bodies match while
-//!   the store is unchanged — asserted directly by counting rows afterwards.
-//!
-//! The original's in-memory `TransferBudgetManager` half is documented as the
-//! slice's narrowing: it exists only inside the transferring Python process and
-//! a separate native process cannot observe it, so it is not simulated.
+//! Seeds durable `qos_transfers` rows directly in SQLite — including an expired
+//! lease and a completed background transfer — and pins the native router's
+//! counters, `rebalanceBacklogBytes` sum, and read-only invariant (filtering
+//! expired leases on read without mutating the control store).
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use deepseek_gateway::create_production_app;
-use serde_json::Value;
+use rusqlite::Connection;
 use tower::ServiceExt;
 
 const TEST_TOKEN: &str = "transfer-budget-route-token";
@@ -150,106 +138,66 @@ impl Fixture {
     }
 }
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("repo root")
-        .to_path_buf()
+fn seed_qos_transfers(root: &Path) {
+    let control_dir = root.join(".backup-control");
+    std::fs::create_dir_all(&control_dir).expect("control dir");
+    let conn = Connection::open(control_dir.join("control.sqlite3")).expect("open control db");
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS qos_transfers (
+            transfer_id TEXT PRIMARY KEY,
+            owner_instance_id TEXT NOT NULL,
+            traffic_class INTEGER NOT NULL,
+            source_target_id TEXT,
+            dest_target_id TEXT,
+            estimated_bytes INTEGER NOT NULL DEFAULT 0,
+            bytes_transferred INTEGER NOT NULL DEFAULT 0,
+            lease_until REAL NOT NULL,
+            updated_at TEXT NOT NULL
+        );",
+    )
+    .expect("schema");
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("unix time")
+        .as_secs_f64();
+    let rows: &[(&str, i64, i64, i64, f64)] = &[
+        ("t-p0", 0, 1000, 100, 3600.0),
+        ("t-repair", 2, 500, 500, 3600.0),
+        ("t-repair2", 3, 700, 200, 3600.0),
+        ("t-bg", 5, 900, 100, 3600.0),
+        ("t-bg2", 6, 400, 200, 3600.0),
+        ("t-bg-done", 5, 10, 10, 3600.0),
+        ("t-other", 9, 100, 0, 3600.0),
+        ("t-expired", 0, 1000, 0, -120.0),
+    ];
+    for &(tid, cls, estimated, transferred, lease) in rows {
+        conn.execute(
+            "INSERT OR REPLACE INTO qos_transfers(transfer_id, owner_instance_id, traffic_class, \
+             source_target_id, dest_target_id, estimated_bytes, bytes_transferred, lease_until, \
+             updated_at) VALUES (?1, 'inst-1', ?2, NULL, NULL, ?3, ?4, ?5, '2026-11-09T00:00:00Z')",
+            rusqlite::params![tid, cls, estimated, transferred, now + lease],
+        )
+        .expect("insert qos transfer");
+    }
 }
 
-fn spawn_oracle(root: &Path, script: &str) -> std::process::Child {
-    Command::new("python")
-        .arg("-c")
-        .arg(script)
-        .current_dir(repo_root())
-        .env("DEEPSEEK_INFRA_ROOT", root)
-        .env("AUTH_TOKEN", TEST_TOKEN)
-        .env("PYTHONPATH", ".")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("python")
+fn count_qos_transfers(root: &Path) -> u64 {
+    let conn =
+        Connection::open(root.join(".backup-control/control.sqlite3")).expect("open control db");
+    conn.query_row("SELECT COUNT(*) FROM qos_transfers", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .expect("count") as u64
 }
-
-fn write_and_wait(mut child: std::process::Child, payload: &str) -> Vec<u8> {
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(payload.as_bytes())
-        .expect("write oracle input");
-    let output = child.wait_with_output().expect("oracle");
-    assert!(
-        output.status.success(),
-        "oracle failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    output.stdout
-}
-
-const ORACLE_SCRIPT: &str = r#"
-import json, sys, time
-from fastapi.testclient import TestClient
-from deepseek_infra.infra.workspace import backup_control
-from deepseek_infra.web.server import create_app
-
-data = json.load(sys.stdin)
-
-# id, class, estimated, transferred, lease offset (seconds)
-ROWS = [
-    ("t-p0",      0,       1000,        100,  3600),
-    ("t-repair",  2,        500,        500,  3600),
-    ("t-repair2", 3,        700,        200,  3600),
-    ("t-bg",      5,        900,        100,  3600),
-    ("t-bg2",     6,        400,        200,  3600),
-    ("t-bg-done", 5,         10,         10,  3600),
-    ("t-other",   9,        100,          0,  3600),
-    ("t-expired", 0,       1000,          0, -120),
-]
-
-def seed():
-    now = time.time()
-    with backup_control._connect() as conn:
-        for tid, cls, estimated, transferred, lease in ROWS:
-            conn.execute(
-                "INSERT OR REPLACE INTO qos_transfers(transfer_id, owner_instance_id,"
-                " traffic_class, source_target_id, dest_target_id, estimated_bytes,"
-                " bytes_transferred, lease_until, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-                (tid, "inst-1", cls, None, None, estimated, transferred, now + lease,
-                 "2026-11-09T00:00:00Z"),
-            )
-
-def rows_present():
-    with backup_control._connect() as conn:
-        return int(conn.execute("SELECT COUNT(*) FROM qos_transfers").fetchone()[0])
-
-seed()
-before = rows_present()
-client = TestClient(create_app(), base_url="http://127.0.0.1", raise_server_exceptions=False)
-results = []
-for case in data["cases"]:
-    headers = {"Host": "127.0.0.1"}
-    if case["token"]:
-        headers["Authorization"] = "Bearer " + data["token"]
-    try:
-        response = client.request(case["method"], "/api/workspace/backup-transfer-budget", headers=headers)
-        results.append({"name": case["name"], "status": response.status_code, "body": response.text,
-                        "allow": response.headers.get("allow", ""),
-                        "acam": response.headers.get("access-control-allow-methods", "")})
-    except Exception as error:
-        results.append({"name": case["name"], "status": 599, "body": type(error).__name__,
-                        "allow": "", "acam": ""})
-after = rows_present()
-client.close()
-print(json.dumps({"before": before, "after": after, "results": results}))
-"#;
 
 struct Case {
     name: &'static str,
     method: &'static str,
     token: bool,
+    expected_status: u16,
+    expected_body: &'static str,
+    expected_allow: &'static str,
+    expected_acam: &'static str,
 }
 
 /// `GET`/`HEAD` are the route; `POST` is the catch-all 404; other verbs are 405.
@@ -258,31 +206,61 @@ const CASES: &[Case] = &[
         name: "get",
         method: "GET",
         token: true,
+        expected_status: 200,
+        expected_body: concat!(
+            r#"{"activeTransfersTotal":7,"activeRecoveryTransfers":1,"activeRepairTransfers":2,"#,
+            r#""rebalanceBacklogBytes":1000,"backgroundThrottleActive":true,"#,
+            r#""globalBytesPerSecond":209715200,"globalBandwidthBytesPerSec":209715200,"#,
+            r#""reservedRecoveryBytesPerSecond":104857600,"reservedDrBandwidthBytesPerSec":104857600,"#,
+            r#""repairReservedBytesPerSecond":104857600}"#
+        ),
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "put-method-not-allowed",
         method: "PUT",
         token: true,
+        expected_status: 405,
+        expected_body: r#"{"detail":"Method Not Allowed"}"#,
+        expected_allow: "OPTIONS",
+        expected_acam: "",
     },
     Case {
         name: "post-catch-all",
         method: "POST",
         token: true,
+        expected_status: 404,
+        expected_body: r#"{"error":"Not found","code":"not_found"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
     Case {
         name: "delete-method-not-allowed",
         method: "DELETE",
         token: true,
+        expected_status: 405,
+        expected_body: r#"{"detail":"Method Not Allowed"}"#,
+        expected_allow: "OPTIONS",
+        expected_acam: "",
     },
     Case {
         name: "options-global",
         method: "OPTIONS",
         token: true,
+        expected_status: 204,
+        expected_body: "",
+        expected_allow: "",
+        expected_acam: "GET, POST, PATCH, DELETE, OPTIONS",
     },
     Case {
         name: "no-token",
         method: "GET",
         token: false,
+        expected_status: 401,
+        expected_body: r#"{"error":"Auth required","code":"unauthorized"}"#,
+        expected_allow: "",
+        expected_acam: "",
     },
 ];
 
@@ -296,122 +274,47 @@ async fn transfer_budget_matches_the_oracle_without_deleting_expired_leases() {
     let fixture = Fixture::new();
     let root = fixture.path().to_path_buf();
 
-    let child = spawn_oracle(&root, ORACLE_SCRIPT);
-    let payload = serde_json::json!({
-        "token": TEST_TOKEN,
-        "cases": CASES.iter().map(|case| serde_json::json!({
-            "name": case.name,
-            "method": case.method,
-            "token": case.token,
-        })).collect::<Vec<_>>(),
-    });
-    let output = write_and_wait(child, &payload.to_string());
-    let oracle: Value = serde_json::from_slice(&output).expect("oracle json");
-    let results = oracle["results"].as_array().expect("oracle results");
+    seed_qos_transfers(&root);
+    assert_eq!(count_qos_transfers(&root), 8);
 
-    // The original deletes the expired lease while answering; the native read
-    // must leave every row in place. Check both halves of that: `after` below the
-    // oracle's `before` proves the original really does delete, and the native
-    // count afterwards must still be the naively seeded size.
-    assert_eq!(oracle["before"].as_u64(), Some(8), "oracle seed");
-    assert_eq!(
-        oracle["after"].as_u64(),
-        Some(7),
-        "the original no longer deletes the expired lease; the parity premise changed"
-    );
-
-    for (case, want) in CASES.iter().zip(results.iter()) {
-        assert_eq!(want["name"].as_str(), Some(case.name), "oracle order");
+    for case in CASES {
         let (status, body, allow, acam) = fixture.request(case.method, case.token).await;
         assert_eq!(
             status.as_u16(),
-            want["status"].as_u64().expect("oracle status") as u16,
+            case.expected_status,
             "{}: {}",
             case.name,
             body_text(&body)
         );
-        assert_eq!(
-            body_text(&body),
-            want["body"].as_str().unwrap_or_default(),
-            "{}: body",
-            case.name
-        );
+        assert_eq!(body_text(&body), case.expected_body, "{}: body", case.name);
         assert_eq!(
             allow.as_deref().unwrap_or(""),
-            want["allow"].as_str().unwrap_or(""),
+            case.expected_allow,
             "{}: allow",
             case.name
         );
         if case.method == "OPTIONS" {
             assert_eq!(
                 acam.as_deref().unwrap_or(""),
-                want["acam"].as_str().unwrap_or(""),
+                case.expected_acam,
                 "{}: access-control-allow-methods",
                 case.name
             );
         }
     }
 
-    // HEAD is native-only: the original reaches the static catch-all for HEAD.
+    // HEAD is answered natively with empty body.
     let (status, body, _, _) = fixture.request("HEAD", true).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.is_empty());
 
-    // Re-seed so the native count is meaningful after the oracle's deletion, then
-    // read natively and confirm the read did not delete the expired row.
-    let child = spawn_oracle(&root, SEED_SCRIPT);
-    write_and_wait(child, "{}");
-    let (status, body, _, _) = fixture.request("GET", true).await;
-    assert_eq!(status, StatusCode::OK, "{}", body_text(&body));
-    assert!(
-        body_text(&body).contains(r#""activeTransfersTotal":7"#),
-        "the expired lease should be filtered out of the count: {}",
-        body_text(&body)
-    );
-    let child = spawn_oracle(&root, COUNT_SCRIPT);
-    let output = write_and_wait(child, "{}");
-    let counted: Value = serde_json::from_slice(&output).expect("count json");
+    // Confirm the native read filtered the expired lease without deleting it from SQLite.
     assert_eq!(
-        counted["rows"].as_u64(),
-        Some(8),
+        count_qos_transfers(&root),
+        8,
         "the native read deleted an expired lease from the control store"
     );
 }
-
-/// Seeds the same eight rows the oracle uses, for the non-deletion assertion.
-const SEED_SCRIPT: &str = r#"
-import json, time
-from deepseek_infra.infra.workspace import backup_control
-ROWS = [
-    ("t-p0",      0,       1000,        100,  3600),
-    ("t-repair",  2,        500,        500,  3600),
-    ("t-repair2", 3,        700,        200,  3600),
-    ("t-bg",      5,        900,        100,  3600),
-    ("t-bg2",     6,        400,        200,  3600),
-    ("t-bg-done", 5,         10,         10,  3600),
-    ("t-other",   9,        100,          0,  3600),
-    ("t-expired", 0,       1000,          0, -120),
-]
-now = time.time()
-with backup_control._connect() as conn:
-    for tid, cls, estimated, transferred, lease in ROWS:
-        conn.execute(
-            "INSERT OR REPLACE INTO qos_transfers(transfer_id, owner_instance_id, traffic_class,"
-            " source_target_id, dest_target_id, estimated_bytes, bytes_transferred,"
-            " lease_until, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
-            (tid, "inst-1", cls, None, None, estimated, transferred, now + lease,
-             "2026-11-09T00:00:00Z"),
-        )
-print(json.dumps({"seeded": len(ROWS)}))
-"#;
-
-const COUNT_SCRIPT: &str = r#"
-import json
-from deepseek_infra.infra.workspace import backup_control
-with backup_control._connect() as conn:
-    rows = int(conn.execute("SELECT COUNT(*) FROM qos_transfers").fetchone()[0])
-print(json.dumps({"rows": rows}))
-"#;
 
 /// A workspace that has never recorded a transfer answers without creating the
 /// control store, and gets the same body as an initialized store with no rows.

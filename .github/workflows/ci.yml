@@ -59,10 +59,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - name: Install native backup helper toolchain
-        uses: dtolnay/rust-toolchain@1.85.0
-      - name: Build native Rust Federation Node
-        run: cargo build --locked --manifest-path rust/Cargo.toml -p deepseek-worker --bin deepseek-federation-node
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -75,8 +71,6 @@ jobs:
       - run: ruff check .
       - run: mypy .
       - run: pytest --cov --cov-report=term-missing --cov-report=json:artifacts/coverage.json --cov-fail-under=95.0
-        env:
-          DEEPSEEK_FEDERATION_NODE_BIN: ${{ github.workspace }}/rust/target/debug/deepseek-federation-node
       - if: matrix.python == '3.12'
         run: python scripts/report_coverage_debt.py --coverage artifacts/coverage.json --json-out artifacts/coverage-debt.json
       - if: matrix.python == '3.12'
@@ -226,424 +220,6 @@ jobs:
       - run: bandit -r deepseek_infra --severity-level high -q
       - run: detect-secrets scan --baseline .secrets.baseline
 
-  packed-delta-s3-e2e:
-    needs:
-      - evidence-context
-      - release-version
-    runs-on: ubuntu-latest
-    env:
-      DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
-      MINIO_ROOT_USER: deepseekci
-      MINIO_ROOT_PASSWORD: ci-packed-delta-${{ github.run_id }} # pragma: allowlist secret
-      AWS_ACCESS_KEY_ID: deepseekci
-      AWS_SECRET_ACCESS_KEY: ci-packed-delta-${{ github.run_id }} # pragma: allowlist secret
-      DEEPSEEK_TEST_S3_ENDPOINT: http://127.0.0.1:9000
-      DEEPSEEK_TEST_S3_BUCKET: deepseek-packed-e2e
-    steps:
-      - uses: actions/checkout@v4
-      - name: Resolve release version
-        run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          name: evidence-source-context
-          path: artifacts/evidence-context
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-s3-e2e.txt
-      - name: Build the real Age backup crypto helper
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ""
-      - run: python scripts/build_backup_crypto.py
-      - name: Start pinned MinIO server
-        run: >-
-          docker run --detach --name deepseek-minio
-          --publish 9000:9000
-          --env MINIO_ROOT_USER
-          --env MINIO_ROOT_PASSWORD
-          ghcr.io/leizd/minio:RELEASE.2025-09-07T16-13-09Z@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
-          server /data --address ":9000"
-      - name: Wait for MinIO health endpoint
-        run: |
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:9000/minio/health/live >/dev/null; then
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs deepseek-minio
-          exit 1
-      - name: Run real HTTP packed incremental restore
-        run: >-
-          python scripts/run_packed_delta_s3_e2e.py
-          --out docs/evidence/packed-delta-s3-v$RELEASE_VERSION.json
-      - name: Stage packed-delta exact-merge Evidence
-        run: >-
-          python scripts/prepare_evidence_artifact.py
-          --producer packed-delta-s3-e2e
-          --version $RELEASE_VERSION
-          --context "$EVIDENCE_CONTEXT_PATH"
-          --out artifacts/evidence-producer-packed-delta-s3-e2e
-      - uses: actions/upload-artifact@v4
-        with:
-          name: evidence-producer-packed-delta-s3-e2e
-          path: artifacts/evidence-producer-packed-delta-s3-e2e
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: packed-delta-s3-e2e
-          path: docs/evidence/packed-delta-s3-v${{ env.RELEASE_VERSION }}.json
-          if-no-files-found: warn
-      - name: Collect MinIO diagnostics
-        if: always()
-        run: docker logs deepseek-minio || true
-
-  object-set-s3-e2e:
-    needs:
-      - evidence-context
-      - release-version
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
-      MINIO_ROOT_USER: deepseekci
-      MINIO_ROOT_PASSWORD: ci-object-set-${{ github.run_id }} # pragma: allowlist secret
-      AWS_ACCESS_KEY_ID: deepseekci
-      AWS_SECRET_ACCESS_KEY: ci-object-set-${{ github.run_id }} # pragma: allowlist secret
-      DEEPSEEK_TEST_S3_ENDPOINT: http://127.0.0.1:9000
-      DEEPSEEK_TEST_S3_BUCKET: deepseek-object-set-e2e
-    steps:
-      - uses: actions/checkout@v4
-      - name: Resolve release version
-        run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          name: evidence-source-context
-          path: artifacts/evidence-context
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-s3-e2e.txt
-      - name: Build the real Age backup crypto helper
-        uses: dtolnay/rust-toolchain@1.85.0
-      - run: python scripts/build_backup_crypto.py
-      - name: Start pinned MinIO server
-        run: >-
-          docker run --detach --name deepseek-minio-object-set
-          --publish 9000:9000
-          --env MINIO_ROOT_USER
-          --env MINIO_ROOT_PASSWORD
-          ghcr.io/leizd/minio:RELEASE.2025-09-07T16-13-09Z@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
-          server /data --address ":9000"
-      - name: Wait for MinIO health endpoint
-        run: |
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:9000/minio/health/live >/dev/null; then
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs deepseek-minio-object-set
-          exit 1
-      - name: Run real MinIO cold, warm, and corrupt-cache recovery gates
-        run: >-
-          python scripts/run_object_set_s3_e2e.py
-          --out docs/evidence/object-set-s3-v$RELEASE_VERSION.json
-      - name: Stage object-set exact-merge Evidence
-        run: >-
-          python scripts/prepare_evidence_artifact.py
-          --producer object-set-s3-e2e
-          --version $RELEASE_VERSION
-          --context "$EVIDENCE_CONTEXT_PATH"
-          --out artifacts/evidence-producer-object-set-s3-e2e
-      - uses: actions/upload-artifact@v4
-        with:
-          name: evidence-producer-object-set-s3-e2e
-          path: artifacts/evidence-producer-object-set-s3-e2e
-          if-no-files-found: error
-      - name: Upload object-set recovery report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: object-set-s3-e2e
-          path: docs/evidence/object-set-s3-v${{ env.RELEASE_VERSION }}.json
-          if-no-files-found: warn
-      - name: Collect object-set MinIO diagnostics
-        if: always()
-        run: docker logs deepseek-minio-object-set || true
-
-  recovery-fault-evidence:
-    needs:
-      - evidence-context
-      - release-version
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
-    steps:
-      - uses: actions/checkout@v4
-      - name: Resolve release version
-        run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          name: evidence-source-context
-          path: artifacts/evidence-context
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt -r requirements-dev.txt
-      - name: Build the real Age backup crypto helper
-        uses: dtolnay/rust-toolchain@1.85.0
-      - run: python scripts/build_backup_crypto.py
-      - name: Run real process restart and injected recovery fault gates
-        run: >-
-          python scripts/run_recovery_fault_evidence.py
-          --out docs/evidence/recovery-faults-v$RELEASE_VERSION.json
-      - name: Stage recovery fault exact-merge Evidence
-        run: >-
-          python scripts/prepare_evidence_artifact.py
-          --producer recovery-fault-evidence
-          --version $RELEASE_VERSION
-          --context "$EVIDENCE_CONTEXT_PATH"
-          --out artifacts/evidence-producer-recovery-fault-evidence
-      - uses: actions/upload-artifact@v4
-        with:
-          name: evidence-producer-recovery-fault-evidence
-          path: artifacts/evidence-producer-recovery-fault-evidence
-          if-no-files-found: error
-      - name: Upload recovery fault report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: recovery-fault-evidence
-          path: docs/evidence/recovery-faults-v${{ env.RELEASE_VERSION }}.json
-          if-no-files-found: warn
-
-  replica-healing-s3-e2e:
-    needs:
-      - evidence-context
-      - release-version
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
-      MINIO_ROOT_USER: deepseekci
-      MINIO_ROOT_PASSWORD: ci-healing-${{ github.run_id }} # pragma: allowlist secret
-      AWS_ACCESS_KEY_ID: deepseekci
-      AWS_SECRET_ACCESS_KEY: ci-healing-${{ github.run_id }} # pragma: allowlist secret
-      DEEPSEEK_TEST_S3_ENDPOINT_A: http://127.0.0.1:9000
-      DEEPSEEK_TEST_S3_ENDPOINT_B: http://127.0.0.1:9001
-      DEEPSEEK_TEST_S3_BUCKET_A: deepseek-healing-pri
-      DEEPSEEK_TEST_S3_BUCKET_B: deepseek-healing-rep
-    steps:
-      - uses: actions/checkout@v4
-      - name: Resolve release version
-        run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          name: evidence-source-context
-          path: artifacts/evidence-context
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-s3-e2e.txt
-      - name: Build the real Age backup crypto helper
-        uses: dtolnay/rust-toolchain@1.85.0
-      - run: python scripts/build_backup_crypto.py
-      - name: Start Primary MinIO server (Target A)
-        run: >-
-          docker run --detach --name deepseek-minio-pri
-          --publish 9000:9000
-          --env MINIO_ROOT_USER
-          --env MINIO_ROOT_PASSWORD
-          ghcr.io/leizd/minio:RELEASE.2025-09-07T16-13-09Z@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
-          server /data --address ":9000"
-      - name: Start Replica MinIO server (Target B)
-        run: >-
-          docker run --detach --name deepseek-minio-rep
-          --publish 9001:9001
-          --env MINIO_ROOT_USER
-          --env MINIO_ROOT_PASSWORD
-          ghcr.io/leizd/minio:RELEASE.2025-09-07T16-13-09Z@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2
-          server /data --address ":9001"
-      - name: Wait for MinIO health endpoints
-        run: |
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent http://127.0.0.1:9000/minio/health/live >/dev/null && \
-               curl --fail --silent http://127.0.0.1:9001/minio/health/live >/dev/null; then
-              exit 0
-            fi
-            sleep 1
-          done
-          docker logs deepseek-minio-pri
-          docker logs deepseek-minio-rep
-          exit 1
-      - name: Run dual MinIO autonomous healing and write failover gates
-        run: >-
-          python scripts/run_replica_healing_s3_e2e.py
-          --out docs/evidence/replica-healing-s3-v$RELEASE_VERSION.json
-      - name: Stage replica-healing exact-merge Evidence
-        run: >-
-          python scripts/prepare_evidence_artifact.py
-          --producer replica-healing-s3-e2e
-          --version $RELEASE_VERSION
-          --context "$EVIDENCE_CONTEXT_PATH"
-          --out artifacts/evidence-producer-replica-healing-s3-e2e
-      - uses: actions/upload-artifact@v4
-        with:
-          name: evidence-producer-replica-healing-s3-e2e
-          path: artifacts/evidence-producer-replica-healing-s3-e2e
-          if-no-files-found: error
-      - name: Upload replica-healing report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: replica-healing-s3-e2e
-          path: docs/evidence/replica-healing-s3-v${{ env.RELEASE_VERSION }}.json
-          if-no-files-found: warn
-      - name: Collect MinIO diagnostics
-        if: always()
-        run: |
-          docker logs deepseek-minio-pri || true
-          docker logs deepseek-minio-rep || true
-
-  storage-control-plane-minio-e2e:
-    needs:
-      - evidence-context
-      - release-version
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
-      MINIO_ROOT_USER: deepseekci
-      MINIO_ROOT_PASSWORD: ci-storage-control-${{ github.run_id }} # pragma: allowlist secret
-      AWS_ACCESS_KEY_ID: deepseekci
-      AWS_SECRET_ACCESS_KEY: ci-storage-control-${{ github.run_id }} # pragma: allowlist secret
-      FEDERATION_MINIO_ROOT_USER: deepseekfederation
-      FEDERATION_MINIO_ROOT_PASSWORD: ci-federation-storage-${{ github.run_id }} # pragma: allowlist secret
-      DEEPSEEK_TEST_FEDERATION_ACCESS_KEY_ID: deepseekfederation
-      DEEPSEEK_TEST_FEDERATION_SECRET_ACCESS_KEY: ci-federation-storage-${{ github.run_id }} # pragma: allowlist secret
-      DEEPSEEK_TEST_S3_ENDPOINT_A: http://127.0.0.1:9000
-      DEEPSEEK_TEST_S3_ENDPOINT_B: http://127.0.0.1:9001
-      DEEPSEEK_TEST_S3_ENDPOINT_C: http://127.0.0.1:9002
-      DEEPSEEK_TEST_S3_ENDPOINT_D: http://127.0.0.1:9003
-      DEEPSEEK_TEST_S3_ENDPOINT_E: http://127.0.0.1:9004
-      DEEPSEEK_TEST_MINIO_CONTAINER_A: deepseek-minio-control-a
-      DEEPSEEK_TEST_MINIO_CONTAINER_B: deepseek-minio-control-b
-      DEEPSEEK_TEST_MINIO_CONTAINER_C: deepseek-minio-control-c
-      DEEPSEEK_TEST_MINIO_CONTAINER_D: deepseek-minio-control-d
-      DEEPSEEK_TEST_MINIO_CONTAINER_E: deepseek-minio-control-e
-    steps:
-      - uses: actions/checkout@v4
-      - name: Resolve release version
-        run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v4
-        with:
-          name: evidence-source-context
-          path: artifacts/evidence-context
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install --upgrade pip
-      - run: python -m pip install -r requirements.txt -r requirements-dev.txt -r requirements-s3-e2e.txt
-      - name: Build the real Age backup crypto helper
-        uses: dtolnay/rust-toolchain@1.85.0
-      - run: python scripts/build_backup_crypto.py
-      - name: Build native Rust Federation Node
-        run: cargo build --locked --manifest-path rust/Cargo.toml -p deepseek-worker --bin deepseek-federation-node
-      - name: Start isolated Storage Control Plane MinIO harness
-        run: |
-          docker run --detach --name "$DEEPSEEK_TEST_MINIO_CONTAINER_A" \
-            --publish 9000:9000 \
-            --env MINIO_ROOT_USER \
-            --env MINIO_ROOT_PASSWORD \
-            ghcr.io/leizd/minio:RELEASE.2025-09-07T16-13-09Z@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2 \
-            server /data --address ":9000"
-          docker run --detach --name "$DEEPSEEK_TEST_MINIO_CONTAINER_B" \
-            --publish 9001:9001 \
-            --env MINIO_ROOT_USER \
-            --env MINIO_ROOT_PASSWORD \
-            ghcr.io/leizd/minio:RELEASE.2025-09-07T16-13-09Z@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2 \
-            server /data --address ":9001"
-          docker run --detach --name "$DEEPSEEK_TEST_MINIO_CONTAINER_C" \
-            --publish 9002:9002 \
-            --env MINIO_ROOT_USER \
-            --env MINIO_ROOT_PASSWORD \
-            ghcr.io/leizd/minio:RELEASE.2025-09-07T16-13-09Z@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2 \
-            server /data --address ":9002"
-          MINIO_ROOT_USER="$FEDERATION_MINIO_ROOT_USER" MINIO_ROOT_PASSWORD="$FEDERATION_MINIO_ROOT_PASSWORD" \
-          docker run --detach --name "$DEEPSEEK_TEST_MINIO_CONTAINER_D" \
-            --publish 9003:9003 \
-            --env MINIO_ROOT_USER \
-            --env MINIO_ROOT_PASSWORD \
-            ghcr.io/leizd/minio:RELEASE.2025-09-07T16-13-09Z@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2 \
-            server /data --address ":9003"
-          MINIO_ROOT_USER="$FEDERATION_MINIO_ROOT_USER" MINIO_ROOT_PASSWORD="$FEDERATION_MINIO_ROOT_PASSWORD" \
-          docker run --detach --name "$DEEPSEEK_TEST_MINIO_CONTAINER_E" \
-            --publish 9004:9004 \
-            --env MINIO_ROOT_USER \
-            --env MINIO_ROOT_PASSWORD \
-            ghcr.io/leizd/minio:RELEASE.2025-09-07T16-13-09Z@sha256:a1a8bd4ac40ad7881a245bab97323e18f971e4d4cba2c2007ec1bedd21cbaba2 \
-            server /data --address ":9004"
-      - name: Wait for all MinIO health endpoints
-        run: |
-          for attempt in $(seq 1 45); do
-            if curl --fail --silent http://127.0.0.1:9000/minio/health/live >/dev/null && \
-               curl --fail --silent http://127.0.0.1:9001/minio/health/live >/dev/null && \
-               curl --fail --silent http://127.0.0.1:9002/minio/health/live >/dev/null && \
-               curl --fail --silent http://127.0.0.1:9003/minio/health/live >/dev/null && \
-               curl --fail --silent http://127.0.0.1:9004/minio/health/live >/dev/null; then
-              exit 0
-            fi
-            sleep 1
-          done
-          exit 1
-      - name: Run real four-MinIO Storage Control Plane and Federation gates
-        env:
-          DEEPSEEK_FEDERATION_NODE_BIN: ${{ github.workspace }}/rust/target/debug/deepseek-federation-node
-        run: >-
-          python scripts/run_storage_control_plane_minio_e2e.py
-          --out docs/evidence/storage-control-plane-minio-v$RELEASE_VERSION.json
-      - name: Stage Storage Control Plane exact-merge Evidence
-        run: >-
-          python scripts/prepare_evidence_artifact.py
-          --producer storage-control-plane-minio-e2e
-          --version $RELEASE_VERSION
-          --context "$EVIDENCE_CONTEXT_PATH"
-          --out artifacts/evidence-producer-storage-control-plane-minio-e2e
-      - uses: actions/upload-artifact@v4
-        with:
-          name: evidence-producer-storage-control-plane-minio-e2e
-          path: artifacts/evidence-producer-storage-control-plane-minio-e2e
-          if-no-files-found: error
-      - name: Upload Storage Control Plane report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: storage-control-plane-minio-e2e
-          path: |
-            docs/evidence/storage-control-plane-minio-v${{ env.RELEASE_VERSION }}.json
-            docs/evidence/storage-control-plane-autonomous-proof-v${{ env.RELEASE_VERSION }}.json
-            docs/evidence/storage-control-plane-predictive-proof-v${{ env.RELEASE_VERSION }}.json
-            docs/evidence/federation-trust-proof-v${{ env.RELEASE_VERSION }}.json
-            docs/evidence/federated-replica-proof-v${{ env.RELEASE_VERSION }}.json
-            docs/evidence/federated-dr-proof-v${{ env.RELEASE_VERSION }}.json
-          if-no-files-found: warn
-      - name: Collect Storage Control Plane MinIO diagnostics
-        if: always()
-        run: |
-          docker logs "$DEEPSEEK_TEST_MINIO_CONTAINER_A" || true
-          docker logs "$DEEPSEEK_TEST_MINIO_CONTAINER_B" || true
-          docker logs "$DEEPSEEK_TEST_MINIO_CONTAINER_C" || true
-          docker logs "$DEEPSEEK_TEST_MINIO_CONTAINER_D" || true
-          docker logs "$DEEPSEEK_TEST_MINIO_CONTAINER_E" || true
-
   eval:
     needs:
       - evidence-context
@@ -706,6 +282,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the released Python oracle for compatibility checks
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1
       - run: docker build --build-arg VCS_REF=${{ github.sha }} -t deepseek-infra:test .
       - name: Verify default native container resources, authority and restart
         run: python3 scripts/verify_native_default_image.py --image deepseek-infra:test
@@ -1328,6 +906,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the released Python oracle for compatibility checks
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -1357,17 +937,24 @@ jobs:
       - run: cargo test --locked --manifest-path rust/Cargo.toml --all
 
   native-s3-transport:
-    needs: release-version
+    needs: [evidence-context, release-version]
     runs-on: ubuntu-latest
     # The provider step runs the Go recovery suite under the race detector. Measured in
     # exact-head CI 37447970451: the instrumented build adds ~44s and the suite goes
     # 63.01s -> 86.15s. The bound is raised from 20 so neither is cut off mid-suite.
     timeout-minutes: 40
     env:
+      DEEPSEEK_EVIDENCE_SOURCE_CONTEXT: ${{ github.workspace }}/artifacts/evidence-context/evidence-source-context.json
       GOTOOLCHAIN: local
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve release version
+        run: echo "RELEASE_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          name: evidence-source-context
+          path: artifacts/evidence-context
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -1401,7 +988,10 @@ jobs:
       - name: Real MinIO Rust bytes, two-fleet federation SIGKILL/rotation, and Go control recovery tests
         env:
           GOPROXY: "off"
-        run: python scripts/run_native_s3_e2e.py --out artifacts/native-s3-e2e/native-provider-recovery.json
+        run: |
+          mkdir -p artifacts/native-s3-e2e
+          python scripts/run_native_s3_e2e.py --out artifacts/native-s3-e2e/native-provider-recovery.json
+          cp artifacts/native-s3-e2e/native-provider-recovery.json "docs/evidence/native-s3-provider-recovery-v$RELEASE_VERSION.json"
       - name: Upload native MinIO provider & recovery evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -1409,6 +999,18 @@ jobs:
           name: native-s3-provider-recovery-evidence
           path: artifacts/native-s3-e2e/native-provider-recovery.json
           if-no-files-found: ignore
+      - name: Stage native S3 exact-merge Evidence
+        run: >-
+          python scripts/prepare_evidence_artifact.py
+          --producer native-s3-transport
+          --version "$RELEASE_VERSION"
+          --context "$EVIDENCE_CONTEXT_PATH"
+          --out artifacts/evidence-producer-native-s3-transport
+      - uses: actions/upload-artifact@v4
+        with:
+          name: evidence-producer-native-s3-transport
+          path: artifacts/evidence-producer-native-s3-transport
+          if-no-files-found: error
 
   native-protocol:
     needs: release-version
@@ -1771,6 +1373,8 @@ jobs:
       CARGO_LLVM_COV_VERSION: "0.6.21"
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the released Python oracle for compatibility checks
+        run: git fetch --no-tags --depth=1 origin ebd3b5be296cc03719e2e28da290c56c6242f5e1
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -1955,11 +1559,6 @@ jobs:
       - frontend-browser
       - stateless-mcp
       - stateless-mcp-failover
-      - packed-delta-s3-e2e
-      - object-set-s3-e2e
-      - recovery-fault-evidence
-      - replica-healing-s3-e2e
-      - storage-control-plane-minio-e2e
       - security
       - eval
       - release-readiness
@@ -2088,10 +1687,7 @@ jobs:
       - frontend-browser
       - stateless-mcp
       - stateless-mcp-failover
-      - packed-delta-s3-e2e
-      - object-set-s3-e2e
-      - recovery-fault-evidence
-      - storage-control-plane-minio-e2e
+      - native-s3-transport
       - security
       - eval
       - docker
@@ -2118,10 +1714,7 @@ jobs:
       RC_CI_FRONTEND_BROWSER: ${{ needs['frontend-browser'].result }}
       RC_CI_STATELESS_MCP: ${{ needs['stateless-mcp'].result }}
       RC_CI_STATELESS_MCP_FAILOVER: ${{ needs['stateless-mcp-failover'].result }}
-      RC_CI_PACKED_DELTA_S3_E2E: ${{ needs['packed-delta-s3-e2e'].result }}
-      RC_CI_OBJECT_SET_S3_E2E: ${{ needs['object-set-s3-e2e'].result }}
-      RC_CI_RECOVERY_FAULT_EVIDENCE: ${{ needs['recovery-fault-evidence'].result }}
-      RC_CI_STORAGE_CONTROL_PLANE_MINIO_E2E: ${{ needs['storage-control-plane-minio-e2e'].result }}
+      RC_CI_NATIVE_S3_TRANSPORT: ${{ needs['native-s3-transport'].result }}
       RC_CI_SECURITY: ${{ needs.security.result }}
       RC_CI_EVAL: ${{ needs.eval.result }}
       RC_CI_DOCKER: ${{ needs.docker.result }}
@@ -2150,10 +1743,9 @@ jobs:
           test "$RC_CI_FRONTEND" = "success"
           test "$RC_CI_STATELESS_MCP" = "success"
           test "$RC_CI_STATELESS_MCP_FAILOVER" = "success"
-          test "$RC_CI_PACKED_DELTA_S3_E2E" = "success"
-          test "$RC_CI_OBJECT_SET_S3_E2E" = "success"
-          test "$RC_CI_RECOVERY_FAULT_EVIDENCE" = "success"
-          test "$RC_CI_STORAGE_CONTROL_PLANE_MINIO_E2E" = "success"
+          test "$RC_CI_TEST" = "success"
+          test "$RC_CI_DOCKER" = "success"
+          test "$RC_CI_NATIVE_S3_TRANSPORT" = "success"
           test "$RC_CI_EVIDENCE_ASSEMBLY" = "success"
           test "$RC_CI_RELEASE_PACKAGE" = "success"
           mode=--report-only

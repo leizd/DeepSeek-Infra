@@ -19,8 +19,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from deepseek_infra.infra.workspace import backup_mirror, mutation_gate
-from deepseek_infra.core.errors import AppError
+from deepseek_infra.core.errors import AppError, ErrorCode
+from deepseek_infra.infra.workspace import mutation_gate
 
 EXPORT_SCHEMA = "python-mirror-inventory-export-v1"
 DOMAIN = "frontend_mirror_store"
@@ -29,6 +29,25 @@ MAX_METADATA_BYTES = 1 << 20
 MAX_ENTRIES = 100_000
 _TRANSFER_ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+MIRROR_CIPHERTEXT_NAME = "frontend-state.age"
+MIRROR_METADATA_NAME = "frontend-state.meta.json"
+HEAD_NAME = "HEAD.json"
+GENERATION_METADATA_NAME = "metadata.json"
+_GENERATION_ID = re.compile(r"^gen_[0-9a-f]{8,32}$")
+_VARIANT_FILENAME = re.compile(r"^state\.[0-9a-f]{4,32}\.age$")
+
+
+def mirror_handoff_fence_path(root: Path) -> Path:
+    return root.with_name(root.name + ".native-handoff.json")
+
+
+def _profile_id(value: str) -> str:
+    text = str(value or "").strip()
+    if not text or text in {".", ".."} or len(text) > 64 or not all(char.isalnum() or char in "._-" for char in text):
+        raise AppError("Invalid backup mirror profile id", code=ErrorCode.INVALID_PAYLOAD)
+    return text
 
 
 def _canonical(payload: Any) -> bytes:
@@ -154,7 +173,7 @@ def _validate_layout(root: Path, entries: list[dict[str, Any]]) -> None:
                     raise ValueError(f"Invalid mirror recipient variant: {path}")
                 variant_name = variant.get("filename")
                 digest = variant.get("ciphertextSha256")
-                if not isinstance(variant_name, str) or not backup_mirror._VARIANT_FILENAME.fullmatch(variant_name) or variant_name in seen:
+                if not isinstance(variant_name, str) or not _VARIANT_FILENAME.fullmatch(variant_name) or variant_name in seen:
                     raise ValueError(f"Invalid mirror variant filename: {path}")
                 seen.add(variant_name)
                 ciphertext = require(f"{directory}/{variant_name}", "file")
@@ -163,7 +182,7 @@ def _validate_layout(root: Path, entries: list[dict[str, Any]]) -> None:
             if value.get("ciphertextSha256") != variants[0].get("ciphertextSha256"):
                 raise ValueError(f"Mirror primary ciphertext digest mismatch: {path}")
         else:
-            ciphertext = require(f"{directory}/{backup_mirror.MIRROR_CIPHERTEXT_NAME}", "file")
+            ciphertext = require(f"{directory}/{MIRROR_CIPHERTEXT_NAME}", "file")
             digest = value.get("ciphertextSha256")
             if not isinstance(digest, str) or not _SHA256.fullmatch(digest) or ciphertext["sha256"] != digest:
                 raise ValueError(f"Legacy mirror ciphertext digest mismatch: {path}")
@@ -172,23 +191,23 @@ def _validate_layout(root: Path, entries: list[dict[str, Any]]) -> None:
     for entry in profiles:
         profile = str(entry["path"])
         try:
-            backup_mirror._profile_id(profile)
+            _profile_id(profile)
         except AppError as exc:
             raise ValueError(f"Invalid mirror profile directory: {profile}") from exc
         require(profile, "directory")
-        head_path = f"{profile}/{backup_mirror.HEAD_NAME}"
-        legacy_path = f"{profile}/{backup_mirror.MIRROR_METADATA_NAME}"
+        head_path = f"{profile}/{HEAD_NAME}"
+        legacy_path = f"{profile}/{MIRROR_METADATA_NAME}"
         if head_path in rows:
             require(head_path, "file")
             head = _json_object(root / head_path, MAX_METADATA_BYTES)
             generation = head.get("generationId")
-            if type(head.get("schemaVersion")) is not int or head["schemaVersion"] != 2 or not isinstance(generation, str) or not backup_mirror._GENERATION_ID.fullmatch(generation):
+            if type(head.get("schemaVersion")) is not int or head["schemaVersion"] != 2 or not isinstance(generation, str) or not _GENERATION_ID.fullmatch(generation):
                 raise ValueError(f"Invalid mirror HEAD: {head_path}")
             require(f"{profile}/generations/{generation}", "directory")
         elif legacy_path not in rows:
             raise ValueError(f"Mirror profile has no settled HEAD or legacy metadata: {profile}")
         if legacy_path in rows:
-            metadata(profile, backup_mirror.MIRROR_METADATA_NAME, profile, None)
+            metadata(profile, MIRROR_METADATA_NAME, profile, None)
         for container in ("generations", "previous"):
             directory = f"{profile}/{container}"
             if directory not in rows:
@@ -196,17 +215,17 @@ def _validate_layout(root: Path, entries: list[dict[str, Any]]) -> None:
             require(directory, "directory")
             if container == "previous":
                 if any(str(row).startswith(directory + "/") for row in rows):
-                    metadata(directory, backup_mirror.MIRROR_METADATA_NAME, profile, None)
+                    metadata(directory, MIRROR_METADATA_NAME, profile, None)
                 continue
             for row in entries:
                 path = str(row["path"])
                 if not path.startswith(directory + "/") or len(path.split("/")) != 3:
                     continue
                 generation = path.split("/")[-1]
-                if not backup_mirror._GENERATION_ID.fullmatch(generation):
+                if not _GENERATION_ID.fullmatch(generation):
                     raise ValueError(f"Invalid mirror generation directory: {path}")
                 require(path, "directory")
-                metadata(path, backup_mirror.GENERATION_METADATA_NAME, profile, generation)
+                metadata(path, GENERATION_METADATA_NAME, profile, generation)
         lock = f"{profile}/.mirror.lock"
         if lock in rows:
             require(lock, "file")
@@ -299,7 +318,7 @@ def export_and_fence(source_root: Path, target_root: Path, transfer_id: str, out
             raise ValueError("Mirror source directory must exist; no empty source is fabricated")
     except OSError as exc:
         raise ValueError("Mirror source directory cannot be inspected") from exc
-    fence = backup_mirror.mirror_handoff_fence_path(source)
+    fence = mirror_handoff_fence_path(source)
     if output == fence:
         raise ValueError("Mirror export output must be independent of the source fence")
     _bound_path(fence)
@@ -356,7 +375,7 @@ def handback_revoked_candidate(source_root: Path, target_root: Path, manifest_pa
             or type(manifest.get("emptyInventory")) is not bool or manifest["emptyInventory"] != (not entries)
             or manifest.get("sourceDigest") != _digest(entries) or manifest.get("manifestDigest") != _digest(unsigned_manifest)):
         raise ValueError("Invalid mirror handback manifest or path binding")
-    fence = _bound_path(backup_mirror.mirror_handoff_fence_path(source))
+    fence = _bound_path(mirror_handoff_fence_path(source))
     receipt_path = _bound_path(target.with_name(target.name + ".native-import.json"))
     stage = _bound_path(target.with_name(target.name + ".native-staging-" + transfer))
     marker_path = _bound_path(source.with_name(source.name + ".native-handback.json"))

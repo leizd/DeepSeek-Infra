@@ -17,6 +17,9 @@ Executable config (CI, `pyproject.toml`, requirements) is the source of truth; t
   - `android/` — Android Studio project packaging the four native Go/Rust binaries (`libdeepseek_{launch,control,worker,gateway}.so`) for `arm64-v8a` and `x86_64` with zero Python and ML Kit platform OCR.
   - `stateless-mcp/` — standalone TypeScript + Redis MCP task plane on its own Compose stack.
 - **Offline Compatibility Oracle & Tooling Only (`deepseek_infra/`):** `deepseek_infra/` (`core/`, `web/`, `infra/*`) is a **non-production offline reference/eval/migration surface** (2 reference domains: `offline_eval_oracle`, `migration_release_tooling`). Retired Python production entrypoints (`app.py`, `launch.py`, `deepseek_infra/launcher/`, `desktop_app.py`, `android_entry.py`, `federation_app.py`, `backup_worker.py`, `scripts/build_exe.py`, `DeepSeekInfra.spec`, `DeepSeekMobile.spec`) are removed and mechanically forbidden from reintroduction by `scripts/production_runtime_inventory.py --check`. Never wire `deepseek_infra/` back into production startup, containers, desktop/Android packages, or runtime fallback paths. See `docs/plans/5.0-python-debloating-plan.md` for staged pruning.
+  - **The Python backup / DR / resilience / federation engine is gone (Wave 2).** `deepseek_infra/infra/workspace/` keeps only `artifacts`, `exports`, `home`, `mutation_gate`, `projects`, `provenance`, `saved_items`, `schema`. There is **no** Python `backup_*`, `resilience_*`, `federation_*`, `federated_*` or `backups` module, no `/api/workspace/backups|restores|backup-mirrors` route in the web oracle, and no `writerEntryPoints` in `release/native_runtime_ownership_v1.json` (Python writers were the thing they gated). Do not reintroduce any of them; store ownership is enforced by Rust (`409 NATIVE_*_WRITE_NOT_OWNED`) and verified by `scripts/native_store_writer_gate.py --check`.
+  - **Frozen cross-language vectors are the parity oracle.** `compat/native-runtime/vNN/**/*.json` are sha256-pinned golden cases produced once from the 4.8.0 Python engine (archive tag `archive/python-oracle-v<VERSION>`) and replayed by Rust frozen tests (`deepseek-transfer`, `deepseek-proof`, `deepseek-federation`). Python pins their manifests and shapes in `tests/test_native_runtime_frozen_vectors.py` and `tests/test_typed_proof_contracts.py`; the typed-proof validators live in `deepseek_infra/infra/diagnostics/typed_proof_contracts.py` (schema, `*_CHECKS`, canonical `proofDigest`). Production Ed25519 verification stays in Rust. Historical proof replay uses the pinned offline source.
+  - The legacy engine and fixture generators are retained by `archive/python-oracle-v5.0.0`. Current migration verifiers use the pinned archive only for isolated offline fixtures and record both source revisions.
 
 ## Key Specifications & Machine Contracts
 
@@ -120,7 +123,7 @@ The user settings are shared by worktrees, terminals and packaging entry points;
 explicit CLI paths and environment variables retain precedence. Do not create a
 fresh Cargo output directory for every test run or persist container cache archives.
 
-### Full Release Gate (Preflight & CI, provisions 5 MinIO instances, >=95.0% coverage)
+### Full Release Gate (Preflight & CI, >=95.0% coverage)
 
 ```bash
 python -m pip install -r requirements.txt -r requirements-dev.txt
@@ -134,7 +137,7 @@ node --check static/vendor/katex/katex.min.js
 
 - Python 3.10+ (CI matrix: 3.10 / 3.11 / 3.12). `mypy` targets `python_version="3.10"`.
 - Node 22.12+ is required for the Vite frontend; CI uses Node 24 and the committed `frontend/package-lock.json`.
-- The complete `pytest` gate provisions **five** real MinIO instances from a local binary or the pinned Docker image (`DEEPSEEK_TEST_S3_ENDPOINT_{A..E}`; suffixes `D`/`E` use distinct `FEDERATION_MINIO_ROOT_USER`/`PASSWORD` credentials). See `tests/real_storage_environment.py`.
+- Python coverage tests are offline and use fixture inputs. Real MinIO transport, two-fleet federation, and Go recovery are verified by the `native-s3-transport` job.
 - `VERSION` at repo root is the canonical release version; `python scripts/check_release_version.py` enforces consistency (CI gate `release-version`).
 
 ### Tooling Quirks

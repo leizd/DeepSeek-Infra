@@ -78,6 +78,7 @@ def verify_release_package(
     expected_revision: str,
 ) -> list[str]:
     errors: list[str] = []
+    required_paths = evidence_paths(version, tested_revision=expected_revision)
     evidence_manifest_path, checksum_path = _manifest_paths(evidence_root, version)
     errors.extend(validate_manifest_checksum(evidence_manifest_path, checksum_path))
     if errors:
@@ -87,7 +88,7 @@ def verify_release_package(
             evidence_root,
             version=version,
             expected_revision=expected_revision,
-            required_paths=evidence_paths(version),
+            required_paths=required_paths,
             github_sha=expected_revision,
         )
     )
@@ -111,9 +112,9 @@ def verify_release_package(
         for entry in entries
         if isinstance(entry, dict) and isinstance(entry.get("path"), str)
     }
-    required = set(evidence_paths(version))
+    required = set(required_paths)
     expected_release_evidence = [
-        *evidence_paths(version),
+        *required_paths,
         f"docs/evidence/evidence-source-context-v{version}.json",
         f"docs/evidence/evidence-manifest-v{version}.json",
         f"docs/evidence/evidence-manifest-v{version}.json.sha256",

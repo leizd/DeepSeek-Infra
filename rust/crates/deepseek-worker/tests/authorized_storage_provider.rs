@@ -17,9 +17,14 @@ mod process_operations;
 mod rpc_operations;
 
 fn minio_configured() -> bool {
-    std::env::var("DEEPSEEK_NATIVE_S3_ENDPOINTS")
+    let configured = std::env::var("DEEPSEEK_NATIVE_S3_ENDPOINTS")
         .ok()
-        .is_some_and(|value| !value.trim().is_empty())
+        .is_some_and(|value| !value.trim().is_empty());
+    assert!(
+        configured || std::env::var("DEEPSEEK_REQUIRE_REAL_S3_TESTS").as_deref() != Ok("1"),
+        "required MinIO endpoints are missing"
+    );
+    configured
 }
 
 fn endpoints() -> Vec<String> {

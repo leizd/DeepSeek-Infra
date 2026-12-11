@@ -29,6 +29,7 @@ from deepseek_infra.core.config import (
     MAX_UPLOAD_BYTES,
     MAX_UPLOAD_FILE_BYTES,
     MODEL_ROUTES,
+    ROOT,
     STATIC_DIR,
     SUPPORTED_MODELS,
     TAVILY_API_KEY,
@@ -90,7 +91,6 @@ from deepseek_infra.infra.rag.files import (
 )
 from deepseek_infra.infra.tool_runtime.generated_files import download_descriptor, resolve_generated_file, save_generated_file_to_downloads
 from deepseek_infra.infra.workspace import mutation_gate
-from deepseek_infra.infra.workspace import backups as workspace_backups
 from deepseek_infra.infra.rag.local_rag import evaluate_recall as evaluate_local_rag_recall
 from deepseek_infra.infra.rag.local_rag import rebuild_index as rebuild_local_rag_index
 from deepseek_infra.infra.rag.local_rag import status as local_rag_status
@@ -132,7 +132,6 @@ from deepseek_infra.web.http_utils import (
 )
 from deepseek_infra.web.routes.a2a import A2ARouteDeps, create_a2a_router
 from deepseek_infra.web.routes.automation import create_automation_router
-from deepseek_infra.web.routes.backup_governance import create_backup_governance_router
 from deepseek_infra.web.routes.chat import ChatRouteDeps, create_chat_router
 from deepseek_infra.web.routes.downloads import DownloadsRouteDeps, create_downloads_router
 from deepseek_infra.web.routes.edge import EdgeRouteDeps, create_edge_router
@@ -387,14 +386,7 @@ def create_app() -> FastAPI:
     async def workspace_mutation_fence(request: Request, call_next: Any) -> Response:
         path = request.url.path
         mutation = request.method in {"POST", "PUT", "PATCH", "DELETE"}
-        restore_protocol = path.startswith("/api/workspace/restores/")
-        backup_protocol = (
-            path.startswith("/api/workspace/backups")
-            or path.startswith("/api/workspace/resilience")
-            or path.startswith("/api/workspace/authority")
-            or path.startswith("/api/workspace/disaster-recovery")
-        )
-        exempt = restore_protocol or backup_protocol or path == "/api/auth/logout"
+        exempt = path == "/api/auth/logout"
         if mutation and path.startswith("/api/") and not exempt:
             owner = request.headers.get("X-Workspace-Restore-Id")
             try:
@@ -402,7 +394,7 @@ def create_app() -> FastAPI:
                 # the cross-process gate at their actual mutation boundary.
                 # This early check covers endpoints that have not opened their
                 # backing store yet and returns a uniform 423 response.
-                mutation_gate.assert_mutation_allowed(owner, workspace_backups.RESTORE_DIR.parent)
+                mutation_gate.assert_mutation_allowed(owner, ROOT)
             except AppError as exc:
                 return json_response(exc.to_response(), status=exc.status)
             return await call_next(request)
@@ -446,7 +438,6 @@ def create_app() -> FastAPI:
     api.include_router(create_skills_router(_skills_route_deps()))
     api.include_router(create_media_router(_media_route_deps()))
     api.include_router(create_workspace_router(_workspace_route_deps()))
-    api.include_router(create_backup_governance_router())
     api.include_router(create_automation_router())
     api.include_router(create_chat_router(_chat_route_deps()))
 

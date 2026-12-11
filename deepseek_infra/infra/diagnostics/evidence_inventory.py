@@ -95,6 +95,16 @@ FEDERATION_RUNTIME_REQUIRED_CHECKS = (
 )
 
 
+ARCHIVED_RELEASE_REVISION = "ebd3b5be296cc03719e2e28da290c56c6242f5e1"
+ARCHIVED_PYTHON_PRODUCERS = frozenset({
+    "packed-delta-s3-e2e",
+    "object-set-s3-e2e",
+    "recovery-fault-evidence",
+    "replica-healing-s3-e2e",
+    "storage-control-plane-minio-e2e",
+})
+
+
 EVIDENCE_SPECS = (
     EvidenceSpec("docs/evidence/headless-mcp-bridge.json", "release-readiness", "candidate"),
     EvidenceSpec("docs/evidence/a2a-external-peer.json", "release-readiness", "candidate"),
@@ -140,19 +150,26 @@ EVIDENCE_SPECS = (
     EvidenceSpec("docs/evidence/rag-vector-binary-parity-v{version}.json", "rag-vector-binary-parity", "exact-merge"),
     EvidenceSpec("docs/evidence/rust-coverage-v{version}.json", "rust-coverage", "exact-merge"),
     EvidenceSpec("docs/evidence/rust-sidecar-performance-v{version}.json", "rust-sidecar-performance", "exact-merge"),
-    EvidenceSpec("docs/evidence/packed-delta-s3-v{version}.json", "packed-delta-s3-e2e", "exact-merge"),
-    EvidenceSpec("docs/evidence/object-set-s3-v{version}.json", "object-set-s3-e2e", "exact-merge"),
-    EvidenceSpec("docs/evidence/recovery-faults-v{version}.json", "recovery-fault-evidence", "exact-merge"),
-    EvidenceSpec("docs/evidence/replica-healing-s3-v{version}.json", "replica-healing-s3-e2e", "exact-merge"),
+    EvidenceSpec("docs/evidence/native-s3-provider-recovery-v{version}.json", "native-s3-transport", "exact-merge"),
+
+    # Historical producers are replayed on the archive ref. Retain the old tier
+    # for their reports, while current packages require exact-revision native
+    # provider executions. The two suites have separate scenario inventories.
+    EvidenceSpec("docs/evidence/packed-delta-s3-v{version}.json", "packed-delta-s3-e2e", "exact-merge", required_for_ga=False),
+    EvidenceSpec("docs/evidence/object-set-s3-v{version}.json", "object-set-s3-e2e", "exact-merge", required_for_ga=False),
+    EvidenceSpec("docs/evidence/recovery-faults-v{version}.json", "recovery-fault-evidence", "exact-merge", required_for_ga=False),
+    EvidenceSpec("docs/evidence/replica-healing-s3-v{version}.json", "replica-healing-s3-e2e", "exact-merge", required_for_ga=False),
     EvidenceSpec(
         "docs/evidence/storage-control-plane-minio-v{version}.json",
         "storage-control-plane-minio-e2e",
         "exact-merge",
+        required_for_ga=False,
     ),
     EvidenceSpec(
         "docs/evidence/storage-control-plane-autonomous-proof-v{version}.json",
         "storage-control-plane-minio-e2e",
         "exact-merge",
+        required_for_ga=False,
         payload_kind="proof",
         scenario="real-three-minio-autonomous-remediation",
     ),
@@ -160,6 +177,7 @@ EVIDENCE_SPECS = (
         "docs/evidence/storage-control-plane-predictive-proof-v{version}.json",
         "storage-control-plane-minio-e2e",
         "exact-merge",
+        required_for_ga=False,
         payload_kind="proof",
         scenario="real-three-minio-predictive-planning",
         required_checks=(
@@ -194,6 +212,7 @@ EVIDENCE_SPECS = (
         "docs/evidence/federation-trust-proof-v{version}.json",
         "storage-control-plane-minio-e2e",
         "exact-merge",
+        required_for_ga=False,
         payload_kind="proof",
         scenario="real-two-fleet-four-minio-signed-federation-trust",
         required_checks=FEDERATION_TRUST_REQUIRED_CHECKS,
@@ -202,6 +221,7 @@ EVIDENCE_SPECS = (
         "docs/evidence/federated-replica-proof-v{version}.json",
         "storage-control-plane-minio-e2e",
         "exact-merge",
+        required_for_ga=False,
         payload_kind="proof",
         scenario="real-two-fleet-four-minio-signed-federation-replica",
         required_checks=(*FEDERATED_REPLICA_REQUIRED_CHECKS, *FEDERATION_RUNTIME_REQUIRED_CHECKS),
@@ -210,6 +230,7 @@ EVIDENCE_SPECS = (
         "docs/evidence/federated-dr-proof-v{version}.json",
         "storage-control-plane-minio-e2e",
         "exact-merge",
+        required_for_ga=False,
         payload_kind="proof",
         scenario="real-two-fleet-four-minio-signed-federation-dr",
         required_checks=FEDERATED_DR_REQUIRED_CHECKS,
@@ -228,7 +249,16 @@ def evidence_specs_for_producer(producer: str, *, required_only: bool = True) ->
     return tuple(spec for spec in evidence_specs(required_only=required_only) if spec.producer == producer)
 
 
-def evidence_paths(version: str, *, required_only: bool = True) -> tuple[str, ...]:
+def evidence_paths(
+    version: str, *, required_only: bool = True, tested_revision: str | None = None,
+) -> tuple[str, ...]:
+    if required_only and version == "5.0.0" and tested_revision == ARCHIVED_RELEASE_REVISION:
+        return tuple(
+            spec.path(version)
+            for spec in EVIDENCE_SPECS
+            if spec.producer in ARCHIVED_PYTHON_PRODUCERS
+            or (spec.required_for_ga and spec.producer != "native-s3-transport")
+        )
     return tuple(spec.path(version) for spec in evidence_specs(required_only=required_only))
 
 

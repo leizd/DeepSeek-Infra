@@ -12,7 +12,7 @@ import (
 )
 
 // fixturePath is the oracle's answers, frozen by
-// `scripts/generate_policy_normalization_fixture.py`.
+// `archive/python-oracle-v5.0.0` (frozen in Wave 2).
 const fixturePath = "testdata/policy_normalization_v1.json"
 
 type fixtureDocument struct {

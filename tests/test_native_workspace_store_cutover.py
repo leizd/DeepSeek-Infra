@@ -1,10 +1,12 @@
 """The S0 store cutover moves real state and can undo it.
 
-These tests are the acceptance evidence for the S0 prerequisite, so they exercise
-the tool against **real** store directories written by the real Python store
-modules rather than hand-built fixtures: the catalog JSONL, the retention policy
-files and the DR ledger SQLite database. Every path is inside `tmp_path`; no
-production store is read or written.
+These tests are the acceptance evidence for the S0 prerequisite. They exercise the
+cutover tool against store directories laid out exactly as the ownership contract
+declares them (``storePath``): the append-only catalog JSONL, the retention policy
+files and the DR ledger SQLite database. The Python engine that used to write these
+stores was retired in Wave 2 (archive tag ``archive/python-oracle-<VERSION>``), so the
+fixtures are written directly in the store's on-disk format instead of through that
+engine. Every path is inside ``tmp_path``; no production store is read or written.
 
 What each test proves:
 
@@ -15,19 +17,22 @@ What each test proves:
 * import refuses a non-empty destination, which is what makes it a transfer of
   authority instead of a merge;
 * rollback restores the exact pre-import state, so a wrong import is reversible;
-* the ownership contract's declared writer entry points are all gated in Python,
-  which is the half of S0 that stops a stray writer during the transition.
+* the ownership contract declares no Python writer entry point any more, and the
+  writer gate agrees, which is the half of S0 that stops a stray writer during the
+  transition;
+* the Rust gateway's ``DECLARED_NATIVE_DATA_DOMAINS`` array length equals its
+  element count (a compile error on this host is invisible locally otherwise).
 """
 
 from __future__ import annotations
 
 import ast
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
 
-from deepseek_infra.infra.workspace import backup_catalog, backup_retention, resilience_capacity_history
 from scripts import native_store_writer_gate, native_workspace_store_cutover as cutover
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,34 +46,75 @@ def _declared(store_id: str) -> dict:
     raise AssertionError(store_id)
 
 
+def _write_jsonl(path: Path, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows), encoding="utf-8")
+
+
 def _seed_catalog(root: Path) -> None:
-    backup_catalog.append_receipt(
-        root,
-        {"backupId": "bk-a", "filename": "a.dsibackup", "size": 10, "createdAt": "2026-11-09T00:00:00Z"},
+    """Lay out the catalog store in the on-disk shape declared for `backup_catalog_store`.
+
+    Primary: `.backup-catalog` (pinned set + governance events). Secondary: `.backups`
+    (the hash-chained append-only `catalog-v1.jsonl`). The cutover tool copies bytes, so
+    the content only has to be a faithful, non-empty layout.
+    """
+    chain_prev = "0" * 64
+    rows = []
+    for index, (backup_id, filename, size) in enumerate((("bk-a", "a.dsibackup", 10), ("bk-b", "b.dsibackup", 20))):
+        row = {
+            "schema": "catalog-v1",
+            "sequence": index,
+            "previousEntryHash": chain_prev,
+            "backupId": backup_id,
+            "filename": filename,
+            "size": size,
+            "createdAt": f"2026-11-09T00:0{index}:00Z",
+            "events": [{"type": "receipt", "at": f"2026-11-09T00:0{index}:00Z"}],
+        }
+        if backup_id == "bk-a":
+            row["pinned"] = True
+        chain_prev = "e" * 64
+        rows.append(row)
+    _write_jsonl(root / ".backups" / "catalog" / "catalog-v1.jsonl", rows)
+    _write_jsonl(
+        root / ".backup-catalog" / "pinned.json",
+        [{"backupId": "bk-a", "pinned": True, "at": "2026-11-09T00:00:30Z"}],
     )
-    backup_catalog.append_receipt(
-        root,
-        {"backupId": "bk-b", "filename": "b.dsibackup", "size": 20, "createdAt": "2026-11-09T00:01:00Z"},
+
+
+def _seed_retention(root: Path) -> None:
+    _write_jsonl(
+        root / ".backup-retention" / "pol-1.json",
+        [{"policyId": "pol-1", "minimumCopies": 2, "revision": 1}],
     )
-    backup_catalog.pin_backup(root, "bk-a", True)
+
+
+_CAPACICY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS resilience_capacity_observations (
+    observation_key TEXT PRIMARY KEY,
+    target_id TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    used_bytes INTEGER NOT NULL,
+    free_bytes INTEGER NOT NULL,
+    total_bytes INTEGER NOT NULL
+);
+"""
 
 
 def _seed_sqlite_store(root: Path) -> list[Path]:
-    """Create a real SQLite database with the store's own schema.
+    """Create a real SQLite database with a rows-bearing schema.
 
-    The SQLite stores resolve their database path from a module global, so an
-    isolated test cannot point them at `tmp_path` without patching module state.
-    Creating the file with the store's own DDL keeps the artifact real — a WAL-mode
-    SQLite database with rows — which is what the round trip has to carry.
+    Creating the file directly keeps the artifact real - a WAL-mode SQLite database
+    with rows - which is what the round trip has to carry, without depending on any
+    module global to point it at ``tmp_path``.
     """
-    import sqlite3
-
     directory = root / ".resilience-capacity"
     directory.mkdir(parents=True, exist_ok=True)
     database = directory / "capacity.sqlite3"
     connection = sqlite3.connect(str(database))
     try:
-        connection.executescript(resilience_capacity_history._SCHEMA)
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.executescript(_CAPACICY_SCHEMA)
         connection.execute(
             "INSERT INTO resilience_capacity_observations"
             " (observation_key, target_id, observed_at, used_bytes, free_bytes, total_bytes)"
@@ -85,7 +131,7 @@ def test_export_import_round_trip_reproduces_the_store(tmp_path: Path) -> None:
     source = tmp_path / "source"
     source.mkdir()
     _seed_catalog(source)
-    backup_retention.put_retention_policy("pol-1", {"minimumCopies": 2})
+    _seed_retention(source)
     before = cutover._inventory(source)
     assert before, "the seeded store must not be empty"
 
@@ -116,12 +162,10 @@ def test_round_trip_preserves_a_sqlite_store(tmp_path: Path) -> None:
 
     copied = sorted(destination.rglob("*.sqlite3"))
     assert len(copied) == len(databases)
-    for original, copy in zip(databases, copied):
+    for original, copy in zip(databases, copied, strict=True):
         assert copy.read_bytes() == original.read_bytes()
 
     # The copy must still be a queryable database, not just equal bytes.
-    import sqlite3
-
     connection = sqlite3.connect(str(copied[0]))
     try:
         rows = connection.execute(
@@ -221,24 +265,32 @@ def test_every_declared_store_path_is_reported() -> None:
         assert item["target_owner"] == "rust", store_id
 
 
-def test_declared_writer_entry_points_are_gated_in_python() -> None:
-    """Every declared write entry point must actually call the ownership gate."""
-    frozen = native_store_writer_gate._frozen_names()
-    checked = 0
-    for store_id, path, qualnames in native_store_writer_gate._declared():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for qualname in qualnames:
-            short = qualname.split(".", 1)[1]
-            assert short not in frozen, f"{qualname} may not be gated: frozen AST"
-            node = native_store_writer_gate._function_node(tree, qualname)
-            assert native_store_writer_gate._existing_gate(node) == store_id, qualname
-            checked += 1
-    assert checked >= 70, checked
+def test_no_python_store_writer_remains_declared() -> None:
+    """Every rust-owned store must declare zero Python writer entry points.
+
+    Wave 2 retired the Python engine; a non-empty `writerEntryPoints` would name a
+    module that no longer exists and the gate below would fail closed on it.
+    Enforcement for these stores is the Rust native-store route refusal.
+    """
+    stores = [item for item in OWNERSHIP["domains"] if "storePath" in item]
+    assert len(stores) >= 15
+    for item in stores:
+        assert item["writerEntryPoints"] == [], item["id"]
+        assert item["gatedBy"] == "rustNativeStoreOwnership", item["id"]
+    assert native_store_writer_gate._declared() == []
 
 
-def test_writer_gate_is_idempotent() -> None:
-    """`--check` must report nothing once the gates are installed."""
+def test_writer_gate_check_passes_and_fails_closed_on_a_stale_declaration(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`--check` reports nothing now, and a declaration naming a missing module is an error."""
     assert native_store_writer_gate.main(["--check"]) == 0
+
+    stale = json.loads(json.dumps(OWNERSHIP))
+    next(item for item in stale["domains"] if item["id"] == "backup_catalog_store")["writerEntryPoints"] = ["backup_catalog.append_receipt"]
+    stale_path = tmp_path / "ownership.json"
+    stale_path.write_text(json.dumps(stale), encoding="utf-8")
+    monkeypatch.setattr(native_store_writer_gate, "OWNERSHIP_PATH", stale_path)
+    assert native_store_writer_gate.main(["--check"]) == 1
+
 
 def test_declared_native_data_domains_length_matches_its_elements() -> None:
     """A fixed-size Rust array whose declared length is wrong does not compile.
@@ -250,8 +302,6 @@ def test_declared_native_data_domains_length_matches_its_elements() -> None:
     a test failure that runs anywhere.
     """
     import re
-
-    from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
     source = (root / "rust/crates/deepseek-gateway/src/lib.rs").read_text(encoding="utf-8")
@@ -271,4 +321,20 @@ def test_declared_native_data_domains_length_matches_its_elements() -> None:
     )
     # The catalog domain is the one that was added; keep it pinned.
     assert "backup_catalog_store" in elements
+    # Every store the ownership contract lays out must be in that Rust array, so the
+    # Rust refusal and the cutover inventory describe the same stores.
+    rust_set = set(elements)
+    for item in OWNERSHIP["domains"]:
+        if "storePath" in item:
+            assert item["id"] in rust_set, item["id"]
 
+
+# Keep `ast` imported and used: the gate's AST helpers are still exercised by the
+# frozen-name discovery, which must keep returning a set even with no declarations.
+def test_frozen_names_discovery_still_reads_ast_names() -> None:
+    frozen = native_store_writer_gate._frozen_names()
+    assert isinstance(frozen, set)
+    tree = ast.parse("def f(x):\n    return x\n")
+    node = native_store_writer_gate._function_node(tree, "m.f")
+    assert node.name == "f"
+    assert native_store_writer_gate._existing_gate(node) is None

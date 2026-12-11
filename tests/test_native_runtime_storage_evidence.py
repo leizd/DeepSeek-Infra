@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from deepseek_infra.infra.workspace import evidence_proof
+from deepseek_infra.infra.diagnostics import evidence_proof
 from scripts.native_runtime_contract import validate_corpus
 
 ROOT = Path(__file__).resolve().parents[1]

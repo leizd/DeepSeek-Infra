@@ -132,12 +132,17 @@ fn fed_bin() -> String {
 }
 
 fn minio_federation_configured() -> bool {
-    std::env::var("DEEPSEEK_NATIVE_FED_FLEET_A_ENDPOINTS")
+    let configured = std::env::var("DEEPSEEK_NATIVE_FED_FLEET_A_ENDPOINTS")
         .ok()
         .is_some_and(|value| !value.trim().is_empty())
         && std::env::var("DEEPSEEK_NATIVE_FED_FLEET_B_ENDPOINTS")
             .ok()
-            .is_some_and(|value| !value.trim().is_empty())
+            .is_some_and(|value| !value.trim().is_empty());
+    assert!(
+        configured || std::env::var("DEEPSEEK_REQUIRE_REAL_S3_TESTS").as_deref() != Ok("1"),
+        "required two-fleet MinIO endpoints are missing"
+    );
+    configured
 }
 
 fn split_two_endpoints(env_name: &str) -> [String; 2] {

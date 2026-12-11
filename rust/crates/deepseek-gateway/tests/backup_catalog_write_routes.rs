@@ -198,14 +198,14 @@ fn repo_root() -> PathBuf {
 
 fn run_python(root: &Path, script: &str, stdin_json: &Value) -> Value {
     let mut child = Command::new("python")
-        .arg("-c")
+        .arg("scripts/archived_workspace_oracle.py")
+        .arg("--stdin")
         .arg(script)
         .current_dir(repo_root())
         .env("DEEPSEEK_INFRA_ROOT", root)
         .env("AUTH_TOKEN", TEST_TOKEN)
         .env("DEEPSEEK_RUNTIME_MODE", "")
         .env("DEEPSEEK_GO_CONTROL", "")
-        .env("PYTHONPATH", ".")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -421,13 +421,10 @@ finally:
 print(json.dumps(results))
 "#;
     let oracle_results = run_python(oracle_root.path(), oracle_script, &cases);
+    let oracle_results = oracle_results.as_array().expect("oracle response list");
+    assert_eq!(cases.as_array().unwrap().len(), oracle_results.len());
 
-    for (case, expected) in cases
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(oracle_results.as_array().unwrap().iter())
-    {
+    for (case, expected) in cases.as_array().unwrap().iter().zip(oracle_results.iter()) {
         let name = case["name"].as_str().unwrap();
         let method = case["method"].as_str().unwrap();
         let uri = case["uri"].as_str().unwrap();

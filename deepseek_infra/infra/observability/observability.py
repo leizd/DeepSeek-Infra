@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterator
 
-from deepseek_infra.core.config import TRACE_DB, TRACE_DIR, TRACE_ENABLED, TRACE_INPUT_CHARS, TRACE_LIST_LIMIT, TRACE_OUTPUT_CHARS
+from deepseek_infra.core.config import ROOT, TRACE_DB, TRACE_DIR, TRACE_ENABLED, TRACE_INPUT_CHARS, TRACE_LIST_LIMIT, TRACE_OUTPUT_CHARS
 from deepseek_infra.infra.workspace import mutation_gate
 
 logger = logging.getLogger("deepseek_infra.observability")
@@ -304,9 +304,9 @@ def metrics_snapshot() -> dict[str, Any]:
         "recovery": {"jobsByPhase": {}, "counters": {}, "stageDuration": {}, "stageThroughput": {}},
     }
     try:
-        from deepseek_infra.infra.workspace import backup_recovery_telemetry, backups
+        from deepseek_infra.infra.observability import recovery_telemetry
 
-        snapshot["recovery"] = backup_recovery_telemetry.metrics_snapshot(backups.RESTORE_DIR)
+        snapshot["recovery"] = recovery_telemetry.metrics_snapshot(ROOT / ".restore-staging")
     except Exception:
         pass
     try:

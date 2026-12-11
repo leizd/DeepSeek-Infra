@@ -3,10 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fastapi.testclient import TestClient
 
 from deepseek_infra.core.config import settings
-from deepseek_infra.web.server import create_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUST_GATEWAY_SRC = REPO_ROOT / "rust/crates/deepseek-gateway/src"
@@ -33,26 +31,3 @@ def test_dr_slo_route_registered_and_removed_from_inventory() -> None:
         for item in inventory.get("http_routes_only_on_python", [])
     }
     assert ("get", "/api/workspace/disaster-recovery/slo") not in python_only
-
-
-def test_dr_slo_python_oracle_empty_workspace_shape(tmp_settings: Path) -> None:
-    client = TestClient(create_app(), base_url="http://127.0.0.1")
-    resp = client.get("/api/workspace/disaster-recovery/slo", headers=_auth_headers())
-    assert resp.status_code == 200
-    body = resp.json()
-    assert set(body) == {
-        "restoreSuccessRate",
-        "targetSuccessRate",
-        "successRateHealthy",
-        "rtoSeconds",
-        "rpoSeconds",
-        "evidenceFreshnessDays",
-        "targetFreshnessDays",
-        "freshnessHealthy",
-        "totalDrillsTested",
-        "overallSloCompliant",
-        "evaluatedAt",
-    }
-    assert body["totalDrillsTested"] == 0
-    assert body["restoreSuccessRate"] == 1.0
-    assert body["overallSloCompliant"] is True

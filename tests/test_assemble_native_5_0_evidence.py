@@ -94,9 +94,13 @@ def _build_complete_fixture_root(tmp_path: Path, *, head: str = "a" * 40, releas
         {
             "schema": "native-s3-provider-recovery-e2e-v1",
             "ok": True,
+            "status": "PASS",
             "testedRevision": head,
             "sourceTreeDirty": False,
-            "steps": [{"name": step, "exitCode": 0} for step in assembler.REQUIRED_PROVIDER_STEPS],
+            "steps": [
+                {"name": name, "exitCode": 0, "passedCases": sorted(cases)}
+                for name, cases in assembler.REQUIRED_CASES.items()
+            ],
         },
     )
     package_bundle = _write_json(

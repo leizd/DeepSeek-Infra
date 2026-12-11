@@ -1,23 +1,38 @@
+"""Native S4c backup-target ownership checks.
+
+The Python oracle for backup-target lifecycle management (``backup_targets``) was
+retired in Wave 2 and archived under the tag ``archive/python-oracle-<VERSION>``. Native
+behaviour is pinned by the Rust unit and integration tests in
+``rust/crates/deepseek-gateway`` and the Go control-plane tests under ``go/``, plus the
+frozen vectors under ``compat/native-runtime/``.
+
+What remains here:
+
+* the writer-denial contract for the ``target`` / ``target_registry`` Go control
+  domains, still enforced by ``deepseek_infra.infra.native_runtime.authority``;
+* a source-level alignment check that the Rust gateway registers the backup-target
+  routes, the Go public API exposes the target handlers, and no backup-target route is
+  left in the Python-only inventory.
+"""
+
 from __future__ import annotations
 
 import json
-import tempfile
 from pathlib import Path
 
 import pytest
 
-from deepseek_infra.core.errors import AppError
 from deepseek_infra.infra.native_runtime.authority import (
     GO_CONTROL_DOMAINS,
     PythonWriterMechanicallyDeniedError,
     assert_python_writer_allowed,
 )
-from deepseek_infra.infra.workspace import backup_targets
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUST_TARGET_ROUTES = REPO_ROOT / "rust/crates/deepseek-gateway/src/backup_target_routes.rs"
 RUST_GATEWAY_LIB = REPO_ROOT / "rust/crates/deepseek-gateway/src/lib.rs"
 GO_PUBLIC = REPO_ROOT / "go/internal/api/public.go"
+GO_TARGET_WRITES = REPO_ROOT / "go/internal/api/backup_target_writes.go"
 INVENTORY_SNAPSHOT = REPO_ROOT / "release/production_runtime_inventory_v1.json"
 
 
@@ -55,7 +70,7 @@ def test_s4c_target_routes_registered_and_removed_from_python_only_inventory() -
     assert "backupTargetsList" in go_public_src
     assert "backupTargetsDispatch" in go_public_src
 
-    go_target_writes = (REPO_ROOT / "go/internal/api/backup_target_writes.go").read_text(encoding="utf-8")
+    go_target_writes = GO_TARGET_WRITES.read_text(encoding="utf-8")
     assert "NATIVE_BACKUP_TARGET_S3_UNMIGRATED" not in go_target_writes
     assert "blocked-s3-unmigrated" not in go_target_writes
 
@@ -65,37 +80,3 @@ def test_s4c_target_routes_registered_and_removed_from_python_only_inventory() -
         if str(item.get("path", "")).startswith("/api/workspace/backup-targets")
     }
     assert python_only_targets == set()
-
-
-def test_s4c_python_oracle_target_lifecycle_and_refusal_contracts(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_settings: Path,
-    tmp_path: Path,
-) -> None:
-    fake_temp = tmp_path / ".sys-temp"
-    fake_temp.mkdir(exist_ok=True)
-    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(fake_temp))
-
-    usb_dir = tmp_path / "usb-oracle"
-    usb_dir.mkdir()
-    created = backup_targets.init_target(usb_dir, label="Oracle USB")
-    target_id = str(created["targetId"])
-    assert target_id.startswith("target_")
-    assert created["kind"] == "filesystem"
-    assert created["drainState"] == "active"
-
-    probe = backup_targets.probe_target(target_id)
-    assert probe["ready"] is True
-    assert probe["status"] == "ok"
-
-    missing_probe = backup_targets.probe_target("target_missing")
-    assert missing_probe["ready"] is False
-    assert missing_probe["status"] == "blocked-target-unavailable"
-    assert missing_probe["detail"] == "Backup target not found"
-
-    with pytest.raises(AppError) as missing_delete:
-        backup_targets.delete_target("target_missing")
-    assert missing_delete.value.status == 404
-
-    deleted = backup_targets.delete_target(target_id)
-    assert deleted == {"deleted": True, "targetId": target_id}

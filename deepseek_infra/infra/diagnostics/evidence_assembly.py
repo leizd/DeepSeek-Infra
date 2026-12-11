@@ -20,6 +20,7 @@ from deepseek_infra.infra.diagnostics.evidence_manifest import (
     write_manifest_checksum,
 )
 from deepseek_infra.infra.diagnostics.evidence_revision import validate_source_context
+from deepseek_infra.infra.diagnostics.native_s3_evidence import valid_provider_report
 
 PRODUCER_DESCRIPTOR = "producer.json"
 
@@ -41,7 +42,7 @@ def validate_evidence_payload(
 ) -> list[str]:
     rel = spec.path(version)
     if spec.payload_kind == "proof":
-        from deepseek_infra.infra.workspace import evidence_proof
+        from deepseek_infra.infra.diagnostics import evidence_proof
 
         try:
             data = evidence_proof.load_evidence_proof(path, expected_scenario=spec.scenario)
@@ -68,6 +69,8 @@ def validate_evidence_payload(
         errors.append(f"Evidence version mismatch: {rel}")
     if data.get("status") != "PASS":
         errors.append(f"Evidence status is not PASS: {rel}")
+    if spec.producer == "native-s3-transport" and not valid_provider_report(data):
+        errors.append(f"Evidence native provider executions incomplete: {rel}")
     if data.get("testedRevision") != revision:
         errors.append(f"Evidence testedRevision mismatch: {rel}")
     if data.get("sourceRevision") != revision:
@@ -85,7 +88,7 @@ def validate_evidence_payload(
 
 def _validate_exact_proof_binding(root: Path, *, producer: str, version: str) -> list[str]:
     """Bind the storage summary to every exact typed proof byte stream it validated."""
-    specs = evidence_specs_for_producer(producer)
+    specs = evidence_specs_for_producer(producer, required_only=False)
     proof_specs = [spec for spec in specs if spec.payload_kind == "proof"]
     if not proof_specs:
         return []
@@ -99,7 +102,7 @@ def _validate_exact_proof_binding(root: Path, *, producer: str, version: str) ->
         return [f"producer exact proof pair missing: {producer}"]
     try:
         report = _load_object(report_path)
-        from deepseek_infra.infra.workspace import evidence_proof
+        from deepseek_infra.infra.diagnostics import evidence_proof
     except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
         return [f"producer exact proof pair invalid: {producer}: {exc}"]
 
@@ -154,7 +157,7 @@ def prepare_producer_artifact(
     context: dict[str, Any],
     github_sha: str | None,
 ) -> tuple[str, ...]:
-    specs = evidence_specs_for_producer(producer)
+    specs = evidence_specs_for_producer(producer, required_only=False)
     if not specs:
         raise ValueError(f"unknown or empty Evidence producer: {producer}")
     if output_root.exists():
@@ -201,7 +204,7 @@ def _validate_producer_directory(
     context: dict[str, Any],
     github_sha: str,
 ) -> tuple[list[str], list[str]]:
-    specs = evidence_specs_for_producer(producer)
+    specs = evidence_specs_for_producer(producer, required_only=False)
     expected = {spec.path(version): spec for spec in specs}
     descriptor_path = directory / PRODUCER_DESCRIPTOR
     errors: list[str] = []
@@ -319,11 +322,7 @@ def assemble_evidence(
         "exactMergeRevisionBound": "PASS",
         "completeEvidenceInventory": "PASS",
         "evidenceManifestChecksum": "PASS",
-        "assembledEvidenceIncludesExactAutonomousProof": "PASS",
-        "missingAutonomousProofFailsAssembly": "PASS",
-        "assembledEvidenceIncludesExactPredictiveProof": "PASS",
-        "predictiveProofArtifactIsSemanticallyValidated": "PASS",
-        "missingPredictiveProofFailsAssembly": "PASS",
+        "nativeS3ProviderExecutionsValidated": "PASS",
         "releasePackageEvidenceComplete": "PENDING",
         "releasePackageReverified": "PENDING",
     }

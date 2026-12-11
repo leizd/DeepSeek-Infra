@@ -1,25 +1,20 @@
 //! `GET /api/workspace/backup-catalog` through the production router (S2).
 //!
-//! The Python oracle seeds the real catalog through the `backup_catalog` writers
-//! and then serves the route with `TestClient`; both sides read the same
-//! workspace root. Bodies are compared as **bytes** after normalising only
-//! `health.evaluatedAt` (the single wall-clock field), so key order, the fold
-//! order of governance events, the chain recomputation, the orphan/missing scan
-//! and the health evaluation are all pinned by the oracle.
-//!
-//! The native side additionally proves the read-only contract: a workspace with
-//! no `.backups` directory answers the empty catalog and still has no
-//! `.backups` directory afterwards.
+//! Seeds a hash-chained `catalog-v1.jsonl` directly in Rust and pins the native
+//! router's response bodies, key order, governance fold, orphan/missing scan,
+//! health evaluation, and read-only invariants against the frozen 5.0.0 contract.
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use deepseek_gateway::create_production_app;
-use serde_json::Value;
+use deepseek_policy::backup_mirror::sha256_hex;
+use deepseek_policy::python_json::dumps_compact;
+use rusqlite::Connection;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const TEST_TOKEN: &str = "backup-catalog-route-token";
@@ -145,14 +140,6 @@ impl Fixture {
     }
 }
 
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .expect("repo root")
-        .to_path_buf()
-}
-
 fn tree(root: &Path) -> Vec<String> {
     let mut found = Vec::new();
     walk(root, root, &mut found);
@@ -273,200 +260,277 @@ const CASES: &[Case] = &[
     },
 ];
 
-/// Seeds the real catalog through the Python writers, then serves `CASES`.
-fn oracle(root: &Path) -> Vec<Value> {
-    let script = r#"
-import json, sys
-from pathlib import Path
-from fastapi.testclient import TestClient
-from deepseek_infra.infra.workspace import backup_catalog, backup_object_set, backups
-from deepseek_infra.web.server import create_app
-
-root = backups.BACKUP_DIR
-digest_a = "a" * 64
-digest_b = "b" * 64
-digest_c = "c" * 64
-for digest in (digest_a, digest_b):
-    path = root / "objects" / "sha256" / digest[:2] / (digest + ".age")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"ciphertext")
-orphan = root / "objects" / "sha256" / digest_c[:2] / (digest_c + ".age")
-orphan.parent.mkdir(parents=True, exist_ok=True)
-orphan.write_bytes(b"orphan")
-(root / "backups").mkdir(parents=True, exist_ok=True)
-(root / "backups" / "legacy.dsibackup").write_bytes(b"legacy")
-
-legacy = {
-    "backupId": "bk-legacy",
-    "createdAt": "2026-10-01T00:00:01Z",
-    "policyId": "pol-a",
-    "filename": "bk-legacy.age",
-    "objectDigest": digest_a,
-    "ciphertextSha256": digest_a,
-    "size": 10,
-    "creationVerified": True,
-    "targetId": "managed-local",
-}
-object_set = {
-    "backupId": "bk-set",
-    "createdAt": "2026-10-02T00:00:01Z",
-    "policyId": "pol-b",
-    "filename": "bk-set.age",
-    "storageProtocol": "object-set-v1",
-    "objects": [
-        {"digest": digest_a, "size": 10, "role": "ciphertext"},
-        {"digest": digest_b, "size": 20, "role": "control"},
-    ],
-    "objectSetDigest": "",
-    "controlObjectDigest": digest_b,
-    "creationVerified": False,
-    "targetId": "managed-local",
-}
-object_set["objectSetDigest"] = backup_object_set.object_inventory_digest(object_set["objects"])
-broken = {
-    "backupId": "bk-broken",
-    "createdAt": "2026-10-03T00:00:01Z",
-    "policyId": "pol-b",
-    "filename": "bk-broken.age",
-    "storageProtocol": "object-set-v1",
-    "objects": [{"digest": digest_c, "size": 5, "role": "ciphertext"}],
-    "objectSetDigest": "f" * 64,
-    "controlObjectDigest": digest_c,
-    "creationVerified": False,
-    "targetId": "managed-local",
-}
-trashed = {
-    "backupId": "bk-trashed",
-    "createdAt": "2026-10-04T00:00:01Z",
-    "policyId": "pol-a",
-    "filename": "bk-trashed.age",
-    "objectDigest": digest_c,
-    "ciphertextSha256": digest_c,
-    "size": 4,
-    "creationVerified": False,
-    "targetId": "managed-local",
-}
-deleted = {
-    "backupId": "bk-deleted",
-    "createdAt": "2026-10-05T00:00:01Z",
-    "policyId": "pol-a",
-    "filename": "bk-deleted.age",
-    "objectDigest": "d" * 64,
-    "ciphertextSha256": "d" * 64,
-    "size": 3,
-    "creationVerified": False,
-    "targetId": "managed-local",
-}
-for receipt in (legacy, object_set, broken, trashed, deleted):
-    if receipt is broken:
-        # A catalog row whose object-set commitment no longer validates: written
-        # through the chain writer because `append_receipt` validates first. The
-        # fold must still list it and report it as missing without any candidates.
-        backup_catalog._append_entry(root, "receipt", broken)
-    else:
-        backup_catalog.append_receipt(root, receipt)
-backup_catalog.pin_backup(root, "bk-legacy", True)
-backup_catalog.record_scrub(root, "bk-legacy", ok=True, detail="ok")
-backup_catalog.record_unlock_verification(root, "bk-legacy")
-backup_catalog.record_scrub(root, "bk-set", ok=False, detail="bad")
-backup_catalog.record_trash(root, "bk-trashed", retention_run_id="run-1", at="2026-10-06T00:00:00Z")
-backup_catalog.record_delete(root, "bk-deleted", retention_run_id="run-1", at="2026-10-07T00:00:00Z")
-# An overdue unlock verification, written through the chain writer so the
-# timestamp is a stored value rather than a clock reading.
-backup_catalog._append_entry(root, "unlock-verified", {"backupId": "bk-set", "userUnlockVerifiedAt": "2020-01-01T00:00:00Z"})
-(root / "receipts").mkdir(parents=True, exist_ok=True)
-(root / "receipts" / "bk-legacy.json").write_text(json.dumps(legacy, sort_keys=True), encoding="utf-8")
-
-data = json.load(sys.stdin)
-client = TestClient(create_app(), base_url="http://127.0.0.1", raise_server_exceptions=False)
-results = []
-for case in data["cases"]:
-    headers = {"Host": "127.0.0.1"}
-    if case["token"]:
-        headers["Authorization"] = "Bearer " + data["token"]
-    try:
-        response = client.request(case["method"], case["uri"], headers=headers)
-        results.append({"name": case["name"], "status": response.status_code,
-                        "body": response.text, "allow": response.headers.get("allow", ""),
-                        "acam": response.headers.get("access-control-allow-methods", "")})
-    except Exception as error:
-        results.append({"name": case["name"], "status": 599, "body": type(error).__name__,
-                        "allow": "", "acam": ""})
-client.close()
-print(json.dumps(results))
-"#;
-    run_oracle(root, script, CASES)
+/// Formats the current UTC time as `YYYY-MM-DDTHH:MM:SSZ` without extra crates.
+fn utc_now_iso() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("unix time")
+        .as_secs() as i64;
+    let days = secs.div_euclid(86_400);
+    let time_of_day = secs.rem_euclid(86_400);
+    let hour = time_of_day / 3600;
+    let minute = (time_of_day % 3600) / 60;
+    let second = time_of_day % 60;
+    // Howard Hinnant's civil_from_days algorithm (exact proleptic Gregorian UTC).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-/// The empty-catalog body, produced in a separate root so the seeded root above
-/// keeps its own content.
-fn empty_catalog_oracle(root: &Path) -> String {
-    let script = r#"
-import json, sys
-from fastapi.testclient import TestClient
-from deepseek_infra.web.server import create_app
-data = json.load(sys.stdin)
-client = TestClient(create_app(), base_url="http://127.0.0.1", raise_server_exceptions=False)
-response = client.get("/api/workspace/backup-catalog",
-                      headers={"Host": "127.0.0.1", "Authorization": "Bearer " + data["token"]})
-client.close()
-print(json.dumps({"status": response.status_code, "body": response.text}))
-"#;
-    let child = spawn_oracle(root, script);
-    let payload = serde_json::json!({"token": TEST_TOKEN});
-    let output = write_and_wait(child, &payload.to_string());
-    let value: Value = serde_json::from_slice(&output).expect("oracle json");
-    assert_eq!(value["status"], 200, "oracle status");
-    value["body"].as_str().expect("oracle body").to_string()
-}
-
-fn run_oracle(root: &Path, script: &str, cases: &[Case]) -> Vec<Value> {
-    let child = spawn_oracle(root, script);
-    let payload = serde_json::json!({
-        "token": TEST_TOKEN,
-        "cases": cases.iter().map(|case| serde_json::json!({
-            "name": case.name,
-            "method": case.method,
-            "uri": case.uri,
-            "token": case.token,
-        })).collect::<Vec<_>>(),
+fn append_catalog_entry(
+    backup_root: &Path,
+    entry_type: &str,
+    payload: Value,
+    recorded_at: &str,
+    previous_hash: &mut String,
+) {
+    let body = json!({
+        "type": entry_type,
+        "payload": payload,
+        "previousEntryHash": *previous_hash,
     });
-    let output = write_and_wait(child, &payload.to_string());
-    serde_json::from_slice(&output).expect("oracle json")
+    let entry_hash = sha256_hex(dumps_compact(&body).as_bytes());
+    let entry = json!({
+        "schemaVersion": 1,
+        "type": entry_type,
+        "payload": payload,
+        "previousEntryHash": *previous_hash,
+        "entryHash": entry_hash,
+        "recordedAt": recorded_at,
+        "targetGeneration": 0,
+        "writerFencingToken": 0,
+    });
+    let event_dir = backup_root.join("events").join(&entry_hash[..2]);
+    std::fs::create_dir_all(&event_dir).expect("events dir");
+    std::fs::write(
+        event_dir.join(format!("{entry_hash}.json")),
+        format!("{}\n", serde_json::to_string_pretty(&entry).unwrap()),
+    )
+    .expect("event file");
+
+    let catalog_dir = backup_root.join("catalog");
+    std::fs::create_dir_all(&catalog_dir).expect("catalog dir");
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(catalog_dir.join("catalog-v1.jsonl"))
+        .expect("catalog file");
+    writeln!(file, "{}", dumps_compact(&entry)).expect("append catalog line");
+    *previous_hash = entry_hash;
 }
 
-/// The Python oracle runs under the same workspace root as the native fixture,
-/// so both sides read the identical store.
-fn spawn_oracle(root: &Path, script: &str) -> std::process::Child {
-    Command::new("python")
-        .arg("-c")
-        .arg(script)
-        .current_dir(repo_root())
-        .env("DEEPSEEK_INFRA_ROOT", root)
-        .env("AUTH_TOKEN", TEST_TOKEN)
-        .env("PYTHONPATH", ".")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("python")
-}
+/// Seeds the real catalog directly in Rust and returns the timestamp used for
+/// `bk-legacy` / `bk-set` scrub & unlock entries.
+fn seed_catalog(workspace_root: &Path) -> String {
+    let root = workspace_root.join(".backups");
+    let now_iso = utc_now_iso();
+    let digest_a = "a".repeat(64);
+    let digest_b = "b".repeat(64);
+    let digest_c = "c".repeat(64);
+    let digest_d = "d".repeat(64);
+    for digest in [&digest_a, &digest_b] {
+        let path = root
+            .join("objects/sha256")
+            .join(&digest[..2])
+            .join(format!("{digest}.age"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"ciphertext").unwrap();
+    }
+    let orphan = root
+        .join("objects/sha256")
+        .join(&digest_c[..2])
+        .join(format!("{digest_c}.age"));
+    std::fs::create_dir_all(orphan.parent().unwrap()).unwrap();
+    std::fs::write(orphan, b"orphan").unwrap();
+    std::fs::create_dir_all(root.join("backups")).unwrap();
+    std::fs::write(root.join("backups/legacy.dsibackup"), b"legacy").unwrap();
 
-fn write_and_wait(mut child: std::process::Child, payload: &str) -> Vec<u8> {
-    child
-        .stdin
-        .as_mut()
-        .expect("stdin")
-        .write_all(payload.as_bytes())
-        .expect("write oracle input");
-    let output = child.wait_with_output().expect("oracle");
-    assert!(
-        output.status.success(),
-        "oracle failed: {}",
-        String::from_utf8_lossy(&output.stderr)
+    let legacy = json!({
+        "backupId": "bk-legacy",
+        "createdAt": "2026-10-01T00:00:01Z",
+        "policyId": "pol-a",
+        "filename": "bk-legacy.age",
+        "objectDigest": digest_a,
+        "ciphertextSha256": digest_a,
+        "size": 10,
+        "creationVerified": true,
+        "targetId": "managed-local",
+    });
+    let object_set = json!({
+        "backupId": "bk-set",
+        "createdAt": "2026-10-02T00:00:01Z",
+        "policyId": "pol-b",
+        "filename": "bk-set.age",
+        "storageProtocol": "object-set-v1",
+        "objects": [
+            {"digest": digest_a, "size": 10, "role": "ciphertext"},
+            {"digest": digest_b, "size": 20, "role": "control"},
+        ],
+        "objectSetDigest": "2c5aa22b02b870b064bf03c193facbf6d355631a2db9b049d8559ca3f6a81339",
+        "controlObjectDigest": digest_b,
+        "creationVerified": false,
+        "targetId": "managed-local",
+    });
+    let broken = json!({
+        "backupId": "bk-broken",
+        "createdAt": "2026-10-03T00:00:01Z",
+        "policyId": "pol-b",
+        "filename": "bk-broken.age",
+        "storageProtocol": "object-set-v1",
+        "objects": [{"digest": digest_c, "size": 5, "role": "ciphertext"}],
+        "objectSetDigest": "f".repeat(64),
+        "controlObjectDigest": digest_c,
+        "creationVerified": false,
+        "targetId": "managed-local",
+    });
+    let trashed = json!({
+        "backupId": "bk-trashed",
+        "createdAt": "2026-10-04T00:00:01Z",
+        "policyId": "pol-a",
+        "filename": "bk-trashed.age",
+        "objectDigest": digest_c,
+        "ciphertextSha256": digest_c,
+        "size": 4,
+        "creationVerified": false,
+        "targetId": "managed-local",
+    });
+    let deleted = json!({
+        "backupId": "bk-deleted",
+        "createdAt": "2026-10-05T00:00:01Z",
+        "policyId": "pol-a",
+        "filename": "bk-deleted.age",
+        "objectDigest": digest_d,
+        "ciphertextSha256": digest_d,
+        "size": 3,
+        "creationVerified": false,
+        "targetId": "managed-local",
+    });
+
+    let mut head = "0".repeat(64);
+    for receipt in [&legacy, &object_set, &broken, &trashed, &deleted] {
+        append_catalog_entry(&root, "receipt", receipt.clone(), &now_iso, &mut head);
+    }
+    append_catalog_entry(
+        &root,
+        "pin",
+        json!({"backupId": "bk-legacy", "pinned": true}),
+        &now_iso,
+        &mut head,
     );
-    output.stdout
+    append_catalog_entry(
+        &root,
+        "scrub",
+        json!({"backupId": "bk-legacy", "detail": "ok", "ok": true, "scrubbedAt": now_iso}),
+        &now_iso,
+        &mut head,
+    );
+    append_catalog_entry(
+        &root,
+        "unlock-verified",
+        json!({"backupId": "bk-legacy", "userUnlockVerifiedAt": now_iso}),
+        &now_iso,
+        &mut head,
+    );
+    append_catalog_entry(
+        &root,
+        "scrub",
+        json!({"backupId": "bk-set", "detail": "bad", "ok": false, "scrubbedAt": now_iso}),
+        &now_iso,
+        &mut head,
+    );
+    append_catalog_entry(
+        &root,
+        "trash",
+        json!({"backupId": "bk-trashed", "retentionRunId": "run-1", "trashedAt": "2026-10-06T00:00:00Z"}),
+        &now_iso,
+        &mut head,
+    );
+    append_catalog_entry(
+        &root,
+        "delete",
+        json!({"backupId": "bk-deleted", "deletedAt": "2026-10-07T00:00:00Z", "retentionRunId": "run-1"}),
+        &now_iso,
+        &mut head,
+    );
+    append_catalog_entry(
+        &root,
+        "unlock-verified",
+        json!({"backupId": "bk-set", "userUnlockVerifiedAt": "2020-01-01T00:00:00Z"}),
+        &now_iso,
+        &mut head,
+    );
+    std::fs::create_dir_all(root.join("receipts")).unwrap();
+    std::fs::write(root.join("receipts/bk-legacy.json"), dumps_compact(&legacy)).unwrap();
+    now_iso
 }
+
+fn expected_case_response(case: &Case, ts: &str) -> (u16, String, &'static str, &'static str) {
+    let all_backups = concat!(
+        r#"{"backupId":"bk-trashed","ciphertextSha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","createdAt":"2026-10-04T00:00:01Z","creationVerified":false,"filename":"bk-trashed.age","objectDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","policyId":"pol-a","size":4,"targetId":"managed-local","pinned":false,"ciphertextScrubbedAt":null,"scrubOk":null,"userUnlockVerifiedAt":null,"trashed":true,"deleted":false,"trashedAt":"2026-10-06T00:00:00Z"},"#,
+        r#"{"backupId":"bk-broken","controlObjectDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","createdAt":"2026-10-03T00:00:01Z","creationVerified":false,"filename":"bk-broken.age","objectSetDigest":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","objects":[{"digest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","role":"ciphertext","size":5}],"policyId":"pol-b","storageProtocol":"object-set-v1","targetId":"managed-local","pinned":false,"ciphertextScrubbedAt":null,"scrubOk":null,"userUnlockVerifiedAt":null,"trashed":false,"deleted":false},"#,
+        r#"{"backupId":"bk-set","controlObjectDigest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","createdAt":"2026-10-02T00:00:01Z","creationVerified":false,"filename":"bk-set.age","objectSetDigest":"2c5aa22b02b870b064bf03c193facbf6d355631a2db9b049d8559ca3f6a81339","objects":[{"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","role":"ciphertext","size":10},{"digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","role":"control","size":20}],"policyId":"pol-b","storageProtocol":"object-set-v1","targetId":"managed-local","pinned":false,"ciphertextScrubbedAt":"__TS__","scrubOk":false,"userUnlockVerifiedAt":"2020-01-01T00:00:00Z","trashed":false,"deleted":false},"#,
+        r#"{"backupId":"bk-legacy","ciphertextSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","createdAt":"2026-10-01T00:00:01Z","creationVerified":true,"filename":"bk-legacy.age","objectDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","policyId":"pol-a","size":10,"targetId":"managed-local","pinned":true,"ciphertextScrubbedAt":"__TS__","scrubOk":true,"userUnlockVerifiedAt":"__TS__","trashed":false,"deleted":false}"#,
+    );
+    let pol_a_backups = concat!(
+        r#"{"backupId":"bk-trashed","ciphertextSha256":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","createdAt":"2026-10-04T00:00:01Z","creationVerified":false,"filename":"bk-trashed.age","objectDigest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","policyId":"pol-a","size":4,"targetId":"managed-local","pinned":false,"ciphertextScrubbedAt":null,"scrubOk":null,"userUnlockVerifiedAt":null,"trashed":true,"deleted":false,"trashedAt":"2026-10-06T00:00:00Z"},"#,
+        r#"{"backupId":"bk-legacy","ciphertextSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","createdAt":"2026-10-01T00:00:01Z","creationVerified":true,"filename":"bk-legacy.age","objectDigest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","policyId":"pol-a","size":10,"targetId":"managed-local","pinned":true,"ciphertextScrubbedAt":"__TS__","scrubOk":true,"userUnlockVerifiedAt":"__TS__","trashed":false,"deleted":false}"#,
+    );
+    let suffix = concat!(
+        r#"],"chainValid":true,"integrity":{"orphans":["legacy.dsibackup"],"missing":["bk-broken.age"]},"health":{"status":"error","backups":["#,
+        r#"{"backupId":"bk-trashed","status":"warning","issues":["unlock-verification-missing"],"creationVerified":false,"ciphertextScrubbedAt":null,"userUnlockVerifiedAt":null},"#,
+        r#"{"backupId":"bk-broken","status":"warning","issues":["unlock-verification-missing"],"creationVerified":false,"ciphertextScrubbedAt":null,"userUnlockVerifiedAt":null},"#,
+        r#"{"backupId":"bk-set","status":"error","issues":["scrub-failed","unlock-verification-overdue"],"creationVerified":false,"ciphertextScrubbedAt":"__TS__","userUnlockVerifiedAt":"2020-01-01T00:00:00Z"},"#,
+        r#"{"backupId":"bk-legacy","status":"ok","issues":[],"creationVerified":true,"ciphertextScrubbedAt":"__TS__","userUnlockVerifiedAt":"__TS__"}"#,
+        r#"],"evaluatedAt":"<evaluatedAt>"},"targetKind":"filesystem"}"#,
+    );
+    let wrap = |backups: &str| format!(r#"{{"backups":[{backups}{suffix}"#).replace("__TS__", ts);
+    match case.name {
+        "get"
+        | "get-policy-empty"
+        | "get-target-explicit"
+        | "get-target-empty"
+        | "get-bare-target-name" => (200, wrap(all_backups), "", ""),
+        "get-policy" => (200, wrap(pol_a_backups), "", ""),
+        "get-policy-unknown" => (200, wrap(""), "", ""),
+        "get-target-unknown" => (
+            404,
+            r#"{"error":"Backup target not found","code":"not_found"}"#.to_string(),
+            "",
+            "",
+        ),
+        "put-method-not-allowed" => (
+            405,
+            r#"{"detail":"Method Not Allowed"}"#.to_string(),
+            "OPTIONS",
+            "",
+        ),
+        "post-catch-all" => (
+            404,
+            r#"{"error":"Not found","code":"not_found"}"#.to_string(),
+            "",
+            "",
+        ),
+        "options-global" => (204, String::new(), "", "GET, POST, PATCH, DELETE, OPTIONS"),
+        "no-token" => (
+            401,
+            r#"{"error":"Auth required","code":"unauthorized"}"#.to_string(),
+            "",
+            "",
+        ),
+        other => panic!("unexpected case: {other}"),
+    }
+}
+
+const EMPTY_CATALOG_BODY: &str = r#"{"backups":[],"chainValid":true,"integrity":{"orphans":[],"missing":[]},"health":{"status":"ok","backups":[],"evaluatedAt":"<evaluatedAt>"},"targetKind":"filesystem"}"#;
 
 fn body_text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).unwrap_or_default()
@@ -477,43 +541,42 @@ async fn backup_catalog_matches_the_oracle_and_creates_nothing() {
     let _lock = EnvLock::acquire();
     let fixture = Fixture::new();
     let root = fixture.path().to_path_buf();
-    let expected = oracle(&root);
+    let ts = seed_catalog(&root);
     let baseline = tree(&root);
 
-    for (case, want) in CASES.iter().zip(expected.iter()) {
-        assert_eq!(want["name"].as_str(), Some(case.name), "oracle order");
+    for case in CASES {
+        let (want_status, want_body, want_allow, want_acam) = expected_case_response(case, &ts);
         let (status, body, allow, acam) = fixture.request(case.method, case.uri, case.token).await;
         assert_eq!(
             status.as_u16(),
-            want["status"].as_u64().expect("oracle status") as u16,
+            want_status,
             "{}: {}",
             case.name,
             body_text(&body)
         );
         assert_eq!(
             normalize(&body_text(&body)),
-            normalize(want["body"].as_str().unwrap_or_default()),
+            normalize(&want_body),
             "{}: body",
             case.name
         );
         assert_eq!(
             allow.as_deref().unwrap_or(""),
-            want["allow"].as_str().unwrap_or(""),
+            want_allow,
             "{}: allow",
             case.name
         );
         if case.method == "OPTIONS" {
             assert_eq!(
                 acam.as_deref().unwrap_or(""),
-                want["acam"].as_str().unwrap_or(""),
+                want_acam,
                 "{}: access-control-allow-methods",
                 case.name
             );
         }
     }
 
-    // HEAD is answered by the native route; the original reaches the static
-    // catch-all for HEAD, so it cannot be compared in this fixture.
+    // HEAD is answered by the native route without a body.
     let (status, body, _, _) = fixture
         .request("HEAD", "/api/workspace/backup-catalog", true)
         .await;
@@ -560,15 +623,7 @@ async fn backup_catalog_of_an_unused_workspace_is_empty_and_read_only() {
         !root.join(".backups").exists(),
         "the read-only route created the managed backup directory"
     );
-
-    // The original creates the directory and answers the same empty catalog.
-    let oracle_root = tempfile::tempdir().expect("oracle workspace");
-    let expected = empty_catalog_oracle(oracle_root.path());
-    assert_eq!(normalize(&body_text(&body)), normalize(&expected));
-    assert!(
-        oracle_root.path().join(".backups").is_dir(),
-        "the oracle fixture did not exercise the creating branch"
-    );
+    assert_eq!(normalize(&body_text(&body)), EMPTY_CATALOG_BODY);
 }
 
 /// Calling `GET /api/workspace/backup-catalog?targetId=fs-1` on an uninitialized
@@ -582,29 +637,38 @@ async fn backup_catalog_reads_registered_target_without_writing_the_control_stor
     let fixture = Fixture::new();
     let root = fixture.path().to_path_buf();
 
-    let script = r#"
-import json, os
-from pathlib import Path
-from deepseek_infra.infra.workspace import backup_control
-root = Path(os.environ["DEEPSEEK_INFRA_ROOT"])
-target = root / "external-target"
-target.mkdir(parents=True, exist_ok=True)
-# `upsert_target` opens and closes the control store, so the writer's `-wal` and
-# `-shm` side files are gone once it returns.
-record = backup_control.upsert_target({
-    "targetId": "fs-1",
-    "kind": "filesystem",
-    "path": str(target),
-    "label": "external disk",
-})
-print(json.dumps(record))
-"#;
-    let child = spawn_oracle(&root, script);
-    let output = write_and_wait(child, "{}");
-    let record: Value = serde_json::from_slice(&output).expect("the control store was not seeded");
-
+    let target = root.join("external-target");
+    std::fs::create_dir_all(&target).unwrap();
     let control_dir = root.join(".backup-control");
+    std::fs::create_dir_all(&control_dir).unwrap();
     let control_file = control_dir.join("control.sqlite3");
+    let target_nonce = "nonce-fs-1-seeded";
+    let record = json!({
+        "targetId": "fs-1",
+        "kind": "filesystem",
+        "path": target.to_str().expect("utf-8"),
+        "label": "external disk",
+        "targetNonce": target_nonce,
+        "topologyGeneration": 1,
+    });
+    {
+        let conn = Connection::open(&control_file).expect("open control db");
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS control_targets (
+                target_id TEXT PRIMARY KEY,
+                generation INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );",
+        )
+        .expect("schema");
+        conn.execute(
+            "INSERT INTO control_targets(target_id, generation, payload_json, updated_at) \
+             VALUES ('fs-1', 1, ?1, '2026-10-01T00:00:00Z')",
+            [serde_json::to_string(&record).unwrap()],
+        )
+        .expect("insert target");
+    }
     assert!(control_file.is_file(), "the control store was not seeded");
     let before = tree(&control_dir);
 

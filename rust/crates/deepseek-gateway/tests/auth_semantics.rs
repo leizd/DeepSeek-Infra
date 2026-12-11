@@ -212,9 +212,9 @@ const CASES: &[Case] = &[
         token: false,
     },
     Case {
-        name: "backup-policies-no-token",
+        name: "workspace-projects-no-token",
         method: "GET",
-        path: "/api/workspace/backup-policies",
+        path: "/api/workspace/projects",
         host: "127.0.0.1",
         token: false,
     },
@@ -469,4 +469,23 @@ async fn public_auth_refusals_match_the_oracle_without_creating_a_store() {
     }
 
     assert_eq!(tree(&root), baseline, "native auth requests created files");
+
+    // Native-only backup governance routes enforce the same fail-closed 401 refusal.
+    let (status, native_body, content_type) = fixture
+        .request("GET", "/api/workspace/backup-policies", "127.0.0.1", false)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        parse_body(&native_body),
+        json!({"error": "Auth required", "code": "unauthorized"})
+    );
+    assert!(
+        content_type.contains("application/json"),
+        "backup-policies refusal content type {content_type}"
+    );
+    assert_eq!(
+        tree(&root),
+        baseline,
+        "native backup-policies auth check created files"
+    );
 }

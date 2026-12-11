@@ -21,7 +21,6 @@ omit = [
     "tests/*",
     "static/*",
     "*/__pycache__/*",
-    "deepseek_infra/infra/workspace/backup_dr_readiness_legacy.py",
 ]
 branch = true
 

@@ -82,27 +82,11 @@ def test_workspace_routes_are_registered() -> None:
         "/api/workspace/artifacts/{artifact_id}/download",
         "/api/workspace/exports",
         "/api/workspace/exports/{export_id}/download",
-        "/api/workspace/backups/capabilities",
-        "/api/workspace/backups",
-        "/api/workspace/backups/{backup_id}/frontend-state",
-        "/api/workspace/backups/{backup_id}/finalize",
-        "/api/workspace/backups/{backup_id}",
-        "/api/workspace/backups/{backup_id}/download",
-        "/api/workspace/restores/inspect",
-        "/api/workspace/restores",
-        "/api/workspace/restores/cleanup",
-        "/api/workspace/restores/{restore_id}",
-        "/api/workspace/restores/{restore_id}/prepare",
-        "/api/workspace/restores/{restore_id}/frontend-prepared",
-        "/api/workspace/restores/{restore_id}/commit",
-        "/api/workspace/restores/{restore_id}/complete",
-        "/api/workspace/restores/{restore_id}/abort",
-        "/api/workspace/restores/{restore_id}/pause",
-        "/api/workspace/restores/{restore_id}/resume",
-        "/api/workspace/restores/{restore_id}/preflight",
-        "/api/workspace/restores/{restore_id}/apply",
     }:
         assert expected in paths
+
+    retired_prefixes = ("/api/workspace/backups", "/api/workspace/restores", "/api/workspace/backup-mirrors")
+    assert all(not path.startswith(retired_prefixes) for path in paths)
 
 
 # --- auth enforcement ---
