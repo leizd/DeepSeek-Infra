@@ -1,10 +1,4 @@
-"""Documentation and architecture asset tests.
-
-These tests guard the v4.1.1 stable hybrid-architecture contract:
-- English and Simplified Chinese architecture SVGs are valid XML.
-- README.md exposes both language variants and links to ARCHITECTURE.md.
-- ARCHITECTURE.md contains a Mermaid diagram and the required ownership statements.
-"""
+"""Guard the current bilingual architecture and its historical references."""
 
 from __future__ import annotations
 
@@ -21,36 +15,57 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def test_architecture_svg_version() -> None:
-    svg_text = _read(ROOT / "docs" / "assets" / "architecture.svg")
-    assert f"v{VERSION}" in svg_text
-    assert "v2.1.6" not in svg_text
+SVG = {"svg": "http://www.w3.org/2000/svg"}
+VERSIONED_PROTOCOL = "gRPC / Protobuf v1"
 
 
 @pytest.mark.parametrize(
-    ("substring", "should_contain"),
+    ("filename", "language", "offline_label"),
     [
-        ("Optional Rust Sidecar", True),
-        ("Python Default Runtime", True),
-        ("Python fallback", True),
-        ("POST /gateway/request/prepare", True),
-        ("POST /mcp/request/prepare", True),
-        ("POST /rag/vectors/rank", True),
-        ("POST /rag/vectors/rank-binary", True),
-        ("RAG Vector Ranking · JSON / compact binary", True),
-        ("POST /rag/documents/prepare", True),
+        ("architecture.svg", "en", "Offline Python tooling"),
+        ("architecture.zh-CN.svg", "zh-CN", "Python 离线工具"),
     ],
 )
-def test_architecture_svg_content(substring: str, should_contain: bool) -> None:
-    svg_text = _read(ROOT / "docs" / "assets" / "architecture.svg")
-    assert (substring in svg_text) is should_contain, (
-        f"Expected {'to find' if should_contain else 'not to find'} {substring!r} in architecture.svg"
-    )
+def test_architecture_svg_models_the_native_boundaries(filename: str, language: str, offline_label: str) -> None:
+    path = ROOT / "docs" / "assets" / filename
+    svg = ET.parse(path).getroot()
+    assert svg.get("role") == "img"
+    assert svg.get("{http://www.w3.org/XML/1998/namespace}lang") == language
+    assert svg.find("svg:title", SVG) is not None
+    assert svg.find("svg:desc", SVG) is not None
+
+    runtime = svg.find("svg:g[@id='native-runtime']", SVG)
+    assert runtime is not None
+    runtime_ids = {item.get("id") for item in runtime.iter()}
+    assert {"gateway", "control", "worker", "workspace-state", "control-state", "worker-state"} <= runtime_ids
+    assert {"gateway-control", "control-worker"} <= runtime_ids
+    offline = svg.find("svg:g[@id='offline-python']", SVG)
+    assert offline is not None and offline_label in "".join(offline.itertext())
+    assert "offline-python" not in runtime_ids
+
+    labels = " ".join(svg.itertext())
+    for label in (
+        f"v{VERSION}", "deepseek-launch", "deepseek-gateway", "deepseekd", "deepseek-worker",
+        "CGO_ENABLED=0", "go-control/", "actionId + executionEpoch", VERSIONED_PROTOCOL,
+        "/v1", "/mcp", "/a2a", ":8000", ":8090", ":8092", ":50052",
+        "deepseek-stateless-mcp", "Redis",
+    ):
+        assert label in labels, f"{filename}: missing {label}"
+    assert not any(term in labels for term in (
+        "Python Default Runtime", "Optional Rust Sidecar", "Python fallback",
+        "Python 默认运行时", "可选 Rust 旁车", "Python 回退", "Chaquopy", "pywebview",
+    ))
 
 
-@pytest.mark.parametrize("filename", ["architecture.svg", "architecture.zh-CN.svg"])
-def test_architecture_svg_is_valid_xml(filename: str) -> None:
-    ET.parse(ROOT / "docs" / "assets" / filename)
+def test_editable_architecture_models_the_native_call_path() -> None:
+    diagram = _read(ROOT / "docs" / "assets" / "architecture.mmd")
+    for label in (
+        "deepseek-launch", "deepseek-gateway", "deepseekd", "deepseek-worker",
+        "gateway -->", "control -->", "go-control/", VERSIONED_PROTOCOL, "actionId + executionEpoch",
+        "offline_python", "deepseek-stateless-mcp",
+    ):
+        assert label in diagram
+    assert "Python 默认权威运行时" not in diagram
 
 
 def test_readme_offers_bilingual_architecture_svgs() -> None:
@@ -62,22 +77,6 @@ def test_readme_offers_bilingual_architecture_svgs() -> None:
     assert "English architecture" in readme
 
 
-def test_chinese_architecture_svg_preserves_runtime_boundaries() -> None:
-    svg_text = _read(ROOT / "docs" / "assets" / "architecture.zh-CN.svg")
-    assert "Python 默认运行时" in svg_text
-    assert "可选 Rust 旁车" in svg_text
-    assert "Python 回退始终权威" in svg_text
-    assert "React 应用 · /" in svg_text
-    assert "React 别名 · /ui/" in svg_text
-    assert "数据默认不出端" in svg_text
-
-
-def test_english_architecture_svg_uses_english_external_boundary() -> None:
-    svg_text = _read(ROOT / "docs" / "assets" / "architecture.svg")
-    assert "Data stays local by default" in svg_text
-    assert "数据默认不出端" not in svg_text
-
-
 def test_readme_links_to_architecture_md() -> None:
     readme = _read(ROOT / "README.md")
     assert "docs/ARCHITECTURE.md" in readme
@@ -87,6 +86,8 @@ def test_architecture_md_contains_mermaid_diagram() -> None:
     doc = _read(ROOT / "docs" / "ARCHITECTURE.md")
     assert "```mermaid" in doc
     assert "flowchart TB" in doc
+    assert "(assets/architecture.zh-CN.svg)" in doc
+    assert "(assets/architecture.mmd)" in doc
 
 
 def test_architecture_md_states_native_5_0_authority() -> None:

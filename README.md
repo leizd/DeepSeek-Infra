@@ -111,7 +111,7 @@ DeepSeek Infra 是一个**本地优先的 Agentic AI Infra 平台**：由原生 
 
 ## 架构分层
 
-总览见第一屏架构图；分层细节、模块职责与数据流的文字版见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+上方架构图展示 5.0 原生运行时。进程职责、协议、持久状态与离线工具详见[架构说明](docs/ARCHITECTURE.md)。
 
 ## 亮点
 
@@ -213,15 +213,15 @@ curl http://127.0.0.1:8000/v1/models -H "Authorization: Bearer <本地访问 tok
 - **多 Provider**：启用 Ollama（`OLLAMA_ENABLED=1`）后，`/v1/models` 会额外列出 `ollama/<本地模型>`，请求该模型即走本地 Ollama；DeepSeek 专属的工具 / 搜索 / 多 Agent 仍只在 DeepSeek 模型上可用。
 - 完整字段见 [docs/API.md](docs/API.md)。
 
-## Rust Gateway Sidecar
+## Rust 网关
 
-Rust Gateway sidecar（3.0.3 起）已迁移为独立文档：RAG 向量排序（JSON 与 `f64le` 二进制传输）、Gateway / MCP / RAG 请求准备委托、语义缓存二进制嵌入、Rust Policy、sidecar 性能基准与 Docker Compose 启动方式，详见 [docs/RUST_GATEWAY_SIDECAR.md](docs/RUST_GATEWAY_SIDECAR.md)。
+5.0 由 `deepseek-gateway` 提供公开 HTTP/SSE 入口，承载模型、工作区和协议服务。[原生架构说明](docs/ARCHITECTURE.md) · [v3/v4 旁车历史](docs/RUST_GATEWAY_SIDECAR.md)
 
 ## 协议端点（MCP / A2A）
 
 - `POST /mcp` — MCP JSON-RPC 2.0 端点（本地 token 鉴权）。把 MCP 客户端的 Streamable HTTP server 地址指向它即可使用本地工具面；`GET /api/mcp` 查看 Hub 状态。
 
-需要横向扩展、任务恢复和故障演练时，可使用独立的 [无状态 MCP Server](docs/STATELESS_MCP.md)：官方 TypeScript SDK + Redis 持久任务/幂等索引 + 双实例 NGINX 轮询 + OpenTelemetry。现有 Python `/mcp` 保留为兼容端点。
+需要横向扩展与任务恢复时，可部署独立的 Rust `deepseek-stateless-mcp`，由 Redis 保存任务状态与幂等索引。[独立 MCP 服务](docs/STATELESS_MCP.md)
 - `GET /.well-known/agent-card.json` — A2A 发现：orchestrator 的 Agent Card（仅元数据，不鉴权）。
 - `GET /a2a/agents` — 全部本地 Agent Card；`POST /a2a` 与 `POST /a2a/agents/{agentId}` — A2A JSON-RPC（`message/send` / `message/stream` / `tasks/resubscribe` / `tasks/get` / `tasks/cancel` / `tasks/list`，本地 token 鉴权）。
 - `GET /api/taint` — Context Taint 防火墙状态。
