@@ -333,7 +333,7 @@ fn concurrent_installers_commit_exactly_one_identical_epoch() {
     let directory = tempfile::tempdir().unwrap();
     let (config, bytes, fence) = fixture();
     let first = Worker::open_with_authority(config.clone(), directory.path()).unwrap();
-    let second = Worker::open_with_authority(config, directory.path()).unwrap();
+    let second = Worker::open_with_authority(config.clone(), directory.path()).unwrap();
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
     let handles: Vec<_> = [first, second]
         .into_iter()
@@ -352,13 +352,36 @@ fn concurrent_installers_commit_exactly_one_identical_epoch() {
         .map(|handle| handle.join().unwrap())
         .collect();
     assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    let rejection = results
+        .iter()
+        .find_map(|result| result.as_ref().err())
+        .unwrap();
+    // The SQLite busy timeout can expire while the other installer holds the write lock.
+    assert!(
+        matches!(
+            rejection.code,
+            "STALE_EXECUTION_EPOCH" | "WORKER_AUTHORITY_STORE_UNAVAILABLE"
+        ),
+        "unexpected concurrent rejection: {}",
+        rejection.code
+    );
+
+    let mut restarted = Worker::open_with_authority(config, directory.path()).unwrap();
+    assert_eq!(restarted.admit(&fence), Ok(()));
     assert_eq!(
-        results
-            .iter()
-            .filter_map(|result| result.as_ref().err())
-            .next()
-            .unwrap()
+        restarted
+            .install_signed_epoch(&fence, &bytes)
+            .unwrap_err()
             .code,
         "STALE_EXECUTION_EPOCH"
     );
+    let journal = rusqlite::Connection::open_with_flags(
+        directory.path().join("rust-worker/authority.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let persisted: i64 = journal
+        .query_row("SELECT COUNT(*) FROM epoch_installs", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(persisted, 1);
 }
