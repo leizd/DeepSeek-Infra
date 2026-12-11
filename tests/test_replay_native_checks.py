@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,11 +14,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_replay_exposes_candidate_browser_and_media_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("tool", ["browser-engine-parity", "probe-pairs"])
+def test_replay_uses_candidate_fixtures(monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     script = ROOT / "scripts/replay_native_checks.py"
     main = runpy.run_path(str(script))["main"]
-    monkeypatch.setattr(sys, "argv", [str(script), "browser-engine-parity"])
+    monkeypatch.setattr(sys, "argv", [str(script), tool])
     monkeypatch.setitem(main.__globals__, "sys", SimpleNamespace(platform="linux", executable=sys.executable))
     revision = "f" * 40
     monkeypatch.setenv("GITHUB_ACTIONS", "true")
@@ -38,6 +40,16 @@ def test_replay_exposes_candidate_browser_and_media_fixtures(monkeypatch: pytest
         assert fixtures == ROOT / "tests/fixtures"
         assert (fixtures / "browser/basic.html").is_file()
         assert (fixtures / "native_media_library_read_v1.json").is_file()
+        if tool == "probe-pairs":
+            browser = snapshot / "tasks/native-runtime/browser_page_parity_probe.py"
+            reference = browser.with_suffix(".archived.py")
+            assert reference.is_file()
+            reference.write_text("def main():\n    print(REPO.as_posix())\n    return 0\n", encoding="utf-8")
+            replayed = subprocess.run(
+                [sys.executable, str(browser)], cwd=cwd, env=env,
+                capture_output=True, text=True, timeout=30, check=True,
+            )
+            assert replayed.stdout.strip() == ROOT.as_posix()
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(Path, "symlink_to", remember_link)

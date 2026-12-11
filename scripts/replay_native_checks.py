@@ -76,6 +76,18 @@ def main() -> int:
             "DEEPSEEK_INFRA_ROOT": str(snapshot),
             "PYTHONPATH": str(snapshot),
         }
+        if args.tool == "probe-pairs":
+            # Both page probes must resolve file URLs from the candidate checkout.
+            browser = snapshot / "tasks/native-runtime/browser_page_parity_probe.py"
+            reference = browser.rename(browser.with_suffix(".archived.py"))
+            browser.write_text(
+                "from pathlib import Path\n"
+                "from runpy import run_path\n"
+                f"main = run_path({str(reference)!r})['main']\n"
+                f"main.__globals__['REPO'] = Path({str(ROOT)!r})\n"
+                "raise SystemExit(main())\n",
+                encoding="utf-8",
+            )
         path = snapshot / TOOLS[args.tool]
         if args.tool == "media-loopback-preflight":
             return subprocess.run(
