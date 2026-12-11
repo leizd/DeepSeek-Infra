@@ -40,7 +40,10 @@ for tool in (
 
 # Only the harness is historical. Its executable inputs, fixtures, and Git
 # provenance come from the checked-out candidate.
-CANDIDATE_PATHS = ("VERSION", "go", "rust", "frontend", "static", "skills", "compat", "proto", "release", "docs", "fixtures")
+CANDIDATE_PATHS = (
+    "VERSION", "go", "rust", "frontend", "static", "skills", "compat", "proto",
+    "release", "docs", "fixtures", "tests/fixtures", "tests/native",
+)
 
 
 def git_value(*args: str) -> str:
@@ -66,7 +69,6 @@ def main() -> int:
         for name in CANDIDATE_PATHS:
             target = ROOT / name
             (snapshot / name).symlink_to(target, target_is_directory=target.is_dir())
-        (snapshot / "tests/native").symlink_to(ROOT / "tests/native", target_is_directory=True)
         (snapshot / ".git").write_text(f"gitdir: {git_value('rev-parse', '--absolute-git-dir')}\n", encoding="utf-8")
         env = {
             **os.environ,
