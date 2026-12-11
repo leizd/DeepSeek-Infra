@@ -40,7 +40,9 @@ workload and platform jobs.
 
 The cloud replay command stages the pinned verifier with an isolated profile and
 uses the candidate's native binaries, frontend build, and contract fixtures.
-Its log identifies the verifier and candidate revisions. The native Docker
+Its log identifies the verifier and candidate revisions. The Agent process
+checks materialize the candidate's tracked Go module under the replay directory
+so the compiler and test overlays use the same package path. The native Docker
 evidence manifest carries the real image, browser, package, full-stack workload,
 and both cutover reports. The remaining historical hybrid jobs run on the
 archive ref, with reports bound to that ref.

@@ -8,7 +8,7 @@ import os
 import subprocess
 import sys
 
-from archived_workspace_oracle import ROOT, WAVE2_COMMIT, archived_checkout
+from archived_workspace_oracle import ROOT, WAVE2_COMMIT, archived_checkout, extract_tracked_paths
 
 
 TOOLS = {
@@ -41,9 +41,16 @@ for tool in (
 # Only the harness is historical. Its executable inputs, fixtures, and Git
 # provenance come from the checked-out candidate.
 CANDIDATE_PATHS = (
-    "VERSION", "go", "rust", "frontend", "static", "skills", "compat", "proto",
+    "VERSION", "rust", "frontend", "static", "skills", "compat", "proto",
     "release", "docs", "fixtures", "tests/fixtures", "tests/native",
 )
+GO_OVERLAY_TOOLS = {
+    "verify_agent_signing_process",
+    "verify_native_agent_daemon_public",
+    "verify_native_agent_failed_tasks",
+    "verify_native_agent_public_driver",
+    "verify_native_agent_terminal_failures",
+}
 
 
 def git_value(*args: str) -> str:
@@ -66,6 +73,11 @@ def main() -> int:
         WAVE2_COMMIT, "scripts", "benchmarks", "deepseek_infra", "tasks/native-runtime",
         "tests/__init__.py", "tests/test_web_media_routes.py", "tests/test_native_media_patch_verifier.py",
     ) as snapshot:
+        if args.tool in GO_OVERLAY_TOOLS:
+            # Go matches overlays against canonical package paths.
+            extract_tracked_paths(revision, snapshot, "go")
+        else:
+            (snapshot / "go").symlink_to(ROOT / "go", target_is_directory=True)
         for name in CANDIDATE_PATHS:
             target = ROOT / name
             (snapshot / name).symlink_to(target, target_is_directory=target.is_dir())

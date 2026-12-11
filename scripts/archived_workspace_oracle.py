@@ -43,24 +43,28 @@ def archived_file_bytes(relative: str) -> bytes:
     return subprocess.check_output(["git", "show", f"{ARCHIVE_COMMIT}:{relative}"], cwd=ROOT, timeout=30)
 
 
-@contextmanager
-def archived_checkout(revision: str, *paths: str) -> Iterator[Path]:
-    """Materialize named paths from an immutable oracle revision in a temporary directory."""
-    if revision not in (ARCHIVE_COMMIT, WAVE2_COMMIT):
-        raise ValueError("unrecognized historical oracle revision")
+def extract_tracked_paths(revision: str, snapshot: Path, *paths: str) -> None:
     files = subprocess.check_output(
         ["git", "archive", "--format=zip", revision, *paths],
         cwd=ROOT,
         timeout=45,
     )
+    with zipfile.ZipFile(io.BytesIO(files)) as archive:
+        for entry in archive.infolist():
+            target = (snapshot / entry.filename).resolve()
+            if not target.is_relative_to(snapshot) or stat.S_ISLNK(entry.external_attr >> 16):
+                raise ValueError(f"unsafe archive entry: {entry.filename}")
+        archive.extractall(snapshot)
+
+
+@contextmanager
+def archived_checkout(revision: str, *paths: str) -> Iterator[Path]:
+    """Materialize named paths from an immutable oracle revision in a temporary directory."""
+    if revision not in (ARCHIVE_COMMIT, WAVE2_COMMIT):
+        raise ValueError("unrecognized historical oracle revision")
     with tempfile.TemporaryDirectory(prefix="deepseek-archived-oracle-") as directory:
         snapshot = Path(directory).resolve()
-        with zipfile.ZipFile(io.BytesIO(files)) as archive:
-            for entry in archive.infolist():
-                target = (snapshot / entry.filename).resolve()
-                if not target.is_relative_to(snapshot) or stat.S_ISLNK(entry.external_attr >> 16):
-                    raise ValueError(f"unsafe archive entry: {entry.filename}")
-            archive.extractall(snapshot)
+        extract_tracked_paths(revision, snapshot, *paths)
         yield snapshot
 
 
