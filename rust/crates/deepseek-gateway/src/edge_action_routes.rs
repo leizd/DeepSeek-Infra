@@ -143,6 +143,21 @@ pub(crate) fn forces_local(payload: &Value) -> bool {
     EDGE_LOCAL_MODES.contains(&edge_mode(payload).as_str())
 }
 
+pub(crate) fn prefers_local_in_auto_mode(payload: &Value) -> bool {
+    let requested = ["edgeMode", "localMode"]
+        .iter()
+        .any(|key| payload.get(*key).is_some_and(python_truthy));
+    let operator_auto =
+        std::env::var("EDGE_MODE").is_ok_and(|mode| mode.trim().eq_ignore_ascii_case("auto"));
+    (requested || operator_auto)
+        && edge_mode(payload) == "auto"
+        && edge_payload_supported(payload)
+        && edge_simple_enough(
+            payload,
+            crate::edge_status_routes::simple_query_limit(payload),
+        )
+}
+
 fn edge_payload_supported(payload: &Value) -> bool {
     if matches!(payload.get("agentMode"), Some(Value::Bool(true))) {
         return false;

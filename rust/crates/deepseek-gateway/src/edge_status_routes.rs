@@ -94,9 +94,7 @@ pub(crate) fn status_for_payload(
     let default_max_tokens = env_int_clamped("EDGE_MAX_TOKENS", 1024, 16, 16_384);
     let default_temperature = env_float_clamped("EDGE_TEMPERATURE", 0.7, 0.0, 2.0);
     let default_top_p = env_float_clamped("EDGE_TOP_P", 0.95, 0.05, 1.0);
-    let default_simple_max_chars = env_int_clamped("EDGE_SIMPLE_MAX_CHARS", 6000, 256, 120_000);
-    let simple_max_chars =
-        positive_int(payload.get("edgeSimpleMaxChars"), default_simple_max_chars) as usize;
+    let simple_max_chars = simple_query_limit(payload);
     let edge = json!({
         "enabled": enabled,
         "provider": provider,
@@ -139,6 +137,11 @@ pub(crate) fn status_for_payload(
         );
     }
     (edge, simple_max_chars)
+}
+
+pub(crate) fn simple_query_limit(payload: &Value) -> usize {
+    let default_limit = env_int_clamped("EDGE_SIMPLE_MAX_CHARS", 6000, 256, 120_000);
+    positive_int(payload.get("edgeSimpleMaxChars"), default_limit) as usize
 }
 
 fn payload_nonempty_str(value: Option<&Value>) -> String {

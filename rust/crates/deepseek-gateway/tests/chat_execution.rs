@@ -1645,6 +1645,31 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
     .unwrap();
     assert_eq!(body["model"], "llama/offline-chat");
     assert_eq!(body["content"], "local answer");
+    let mut automatic = forced_local.clone();
+    automatic["edgeMode"] = json!("auto");
+    let selected = app
+        .clone()
+        .oneshot(request("POST", "/api/chat", automatic.clone()))
+        .await
+        .unwrap();
+    assert_eq!(selected.status(), StatusCode::OK);
+    let selected: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(selected.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(selected["model"], "llama/offline-chat");
+    automatic["messages"][0]["content"] = json!("What is the latest weather forecast today?");
+    let cloud_required = app
+        .clone()
+        .oneshot(request("POST", "/api/chat", automatic))
+        .await
+        .unwrap();
+    assert!(
+        !cloud_required.status().is_success(),
+        "cloud provider has no configured key"
+    );
     {
         let _disabled = EnvGuard::set(&[("EDGE_INFERENCE_ENABLED", "0")]);
         let response = app
@@ -1674,7 +1699,7 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     {
         let sent = received.lock().unwrap();
-        assert_eq!(sent.len(), 5);
+        assert_eq!(sent.len(), 6);
         assert!(sent.iter().all(|(auth, body)| {
             auth.as_deref() == Some("Bearer local-provider-fixture")
                 && body["model"] == "llama/offline-chat"
@@ -1744,7 +1769,7 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
     let _changed_model = EnvGuard::set(&[("EDGE_MODEL_SHA256", &"c".repeat(64))]);
     let response = send(paraphrase).await.unwrap();
     assert_eq!(response.headers()["x-deepseek-semantic-cache"], "miss");
-    assert_eq!(received.lock().unwrap().len(), 9);
+    assert_eq!(received.lock().unwrap().len(), 10);
 }
 
 #[tokio::test]

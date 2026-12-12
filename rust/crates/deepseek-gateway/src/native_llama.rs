@@ -415,6 +415,13 @@ pub(crate) fn supports_request(body: &Value, model: &str) -> bool {
     prepare_payload(body, model).is_ok()
 }
 
+pub(crate) async fn can_route_workbench(body: &Value) -> bool {
+    let Some(server) = LlamaServer::from_env() else {
+        return false;
+    };
+    prepare_workbench_payload(body, &server.model).is_ok() && server.ready().await
+}
+
 pub(crate) async fn complete_agent_text(
     model: &str,
     messages: Vec<Value>,

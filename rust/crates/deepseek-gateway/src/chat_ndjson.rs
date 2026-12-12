@@ -106,7 +106,10 @@ pub async fn api_chat(
             });
         }
     };
-    if crate::edge_action_routes::forces_local(&raw) {
+    if crate::edge_action_routes::forces_local(&raw)
+        || (crate::edge_action_routes::prefers_local_in_auto_mode(&raw)
+            && crate::native_llama::can_route_workbench(&raw).await)
+    {
         return crate::native_llama::workbench_chat(&raw, &state.root).await;
     }
     let started = Instant::now();
