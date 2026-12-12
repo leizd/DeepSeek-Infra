@@ -75,7 +75,7 @@ public class NativeLocalAiIntegrationTest {
                 .put("model", alias).put("localRagEnabled", true).put("stream", false)
                 .put("temperature", 0).put("max_tokens", 80)
                 .put("messages", new JSONArray().put(new JSONObject().put("role", "user")
-                    .put("content", CORPUS[0][2]))));
+                    .put("content", "Which station sells the Tokyo subway day pass in the Japanese passage? Reply with the station name only."))));
             assertEquals(alias, chat.getString("model"));
             JSONObject diagnostics = chat.getJSONObject("diagnostics");
             assertEquals("llama_server", diagnostics.getString("provider"));

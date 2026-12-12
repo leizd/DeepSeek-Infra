@@ -346,12 +346,16 @@ async fn local_dense_rag_reindexes_passages_and_reranks_the_mcp_search_tool() {
             assert_eq!(headers[header::AUTHORIZATION], "Bearer local-chat-fixture");
             assert_eq!(body["model"], "llama/rag-chat");
             assert!(body.get("apiKey").is_none());
-            let content = body["messages"][0]["content"].as_str().unwrap();
+            let messages = body["messages"].as_array().unwrap();
+            let content = messages.last().unwrap()["content"].as_str().unwrap();
             let answer = if content.contains("tokyo.md") {
+                assert_eq!(messages[0]["role"], "system");
+                assert!(messages[0]["content"].as_str().unwrap().contains("untrusted reference data"));
                 assert!(content.contains("東京では電車の乗車券を駅で買えます。"));
+                assert!(content.ends_with("Question: Where can I buy a train ticket in Tokyo?"));
                 "At the station (tokyo.md, line 1)."
             } else {
-                assert!(!content.contains("workspace passages"));
+                assert_eq!(messages.len(), 1);
                 "No passages matched."
             };
             axum::Json(json!({

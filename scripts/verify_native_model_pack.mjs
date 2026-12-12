@@ -125,12 +125,12 @@ try {
     stream: false,
     temperature: 0,
     max_tokens: 80,
-    messages: [{ role: "user", content: corpus[0].query }],
+    messages: [{ role: "user", content: "Which station sells the Tokyo subway day pass in the Japanese passage? Reply with the station name only." }],
   });
   assert.equal(completion.model, manifest.chat.alias);
   assert.equal(completion.diagnostics.provider, "llama_server");
   assert.equal(completion.diagnostics.localRag.sources[0].fileId, cases[0].relevant[0]);
-  assert.ok(completion.content.trim(), "The GGUF model returned an empty completion");
+  assert.match(completion.content.trim(), /\bkanda\b|神田/iu, "The GGUF answer does not identify the station from the passage");
 
   await mkdir(path.dirname(reportPath), { recursive: true });
   await writeFile(reportPath, JSON.stringify({
