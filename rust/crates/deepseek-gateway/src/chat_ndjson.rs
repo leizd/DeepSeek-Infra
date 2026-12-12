@@ -107,7 +107,7 @@ pub async fn api_chat(
         }
     };
     if crate::edge_action_routes::forces_local(&raw) {
-        return crate::native_llama::workbench_chat(&raw).await;
+        return crate::native_llama::workbench_chat(&raw, &state.root).await;
     }
     let started = Instant::now();
     let PreparedChat {

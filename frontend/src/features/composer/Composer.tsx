@@ -22,6 +22,8 @@ export function Composer({ initialPrompt, onInitialPromptUsed }: { initialPrompt
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const busy = chat.state.requestStatus === "streaming";
   const local = isLocalChatModel(settings.model);
+  const retrievalEnabled = local ? settings.localRagEnabled : settings.searchEnabled;
+  const setRetrievalEnabled = local ? settings.setLocalRagEnabled : settings.setSearchEnabled;
 
   useEffect(() => {
     if (!initialPrompt) return;
@@ -124,13 +126,12 @@ export function Composer({ initialPrompt, onInitialPromptUsed }: { initialPrompt
             思考
           </button>
           <button
-            className={!local && settings.searchEnabled ? "option-button active" : "option-button"}
+            className={retrievalEnabled ? "option-button active" : "option-button"}
             type="button"
-            aria-pressed={!local && settings.searchEnabled}
-            disabled={local}
-            onClick={() => settings.setSearchEnabled(!settings.searchEnabled)}
+            aria-pressed={retrievalEnabled}
+            onClick={() => setRetrievalEnabled(!retrievalEnabled)}
           >
-            联网
+            {local ? "本地检索" : "联网"}
           </button>
           <button
             className={!local && settings.agentMode ? "option-button active" : "option-button"}

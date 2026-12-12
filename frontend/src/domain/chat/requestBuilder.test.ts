@@ -63,6 +63,7 @@ describe("buildChatPayload", () => {
       apiKey: "cloud-key",
       tavilyApiKey: "search-key",
       searchEnabled: true,
+      localRagEnabled: true,
       memoryEnabled: true,
     }, { memoryScope: "project:private" });
 
@@ -70,12 +71,28 @@ describe("buildChatPayload", () => {
       model: "llama/local",
       searchMode: "off",
       searchEnabled: false,
+      localRagEnabled: true,
       memoryEnabled: false,
       agentMode: false,
     });
     expect(payload).not.toHaveProperty("apiKey");
     expect(payload).not.toHaveProperty("tavilyApiKey");
     expect(payload).not.toHaveProperty("memoryScope");
+  });
+
+  it("scopes local retrieval to the project and leaves attachment expansion to the index", () => {
+    const user = {
+      ...message("user", "在哪买票？"),
+      projectId: "rail",
+      attachments: [{ name: "tickets.md", kind: "text" as const, fileId: "tickets", text: "indexed passage" }],
+    };
+    const local = { ...settings, model: "llama/local", localRagEnabled: true };
+    const payload = buildChatPayload([], user, local);
+    expect(payload.messages).toEqual([{ role: "user", content: "在哪买票？", projectId: "rail" }]);
+    expect(payload.localRagEnabled).toBe(true);
+    expect(buildChatPayload([], user, { ...settings, localRagEnabled: true }).localRagEnabled).toBeUndefined();
+    const continued = buildContinuationPayload([user], message("assistant", "车票"), local);
+    expect(continued.messages.at(-1)).toMatchObject({ role: "user", projectId: "rail" });
   });
 
   it("attaches normalized attachments to their message", () => {

@@ -313,7 +313,7 @@ async fn rag_reindex_rebuilds_files_memories_and_media_and_rejects_bad_action() 
 
 #[tokio::test]
 async fn local_dense_rag_reindexes_passages_and_reranks_the_mcp_search_tool() {
-    use axum::routing::post;
+    use axum::routing::{get, post};
 
     let _lock = EnvLock::acquire();
     let root = tempfile::tempdir().unwrap();
@@ -338,6 +338,28 @@ async fn local_dense_rag_reindexes_passages_and_reranks_the_mcp_search_tool() {
     }
 
     let model = axum::Router::new()
+        .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
+        .route("/v1/models", get(|| async {
+            axum::Json(json!({"data": [{"id": "llama/rag-chat"}]}))
+        }))
+        .route("/v1/chat/completions", post(|headers: axum::http::HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+            assert_eq!(headers[header::AUTHORIZATION], "Bearer local-chat-fixture");
+            assert_eq!(body["model"], "llama/rag-chat");
+            assert!(body.get("apiKey").is_none());
+            let content = body["messages"][0]["content"].as_str().unwrap();
+            let answer = if content.contains("tokyo.md") {
+                assert!(content.contains("東京では電車の乗車券を駅で買えます。"));
+                "At the station (tokyo.md, line 1)."
+            } else {
+                assert!(!content.contains("workspace passages"));
+                "No passages matched."
+            };
+            axum::Json(json!({
+                "id": "local-rag-chat", "model": "llama/rag-chat",
+                "choices": [{"message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 32, "completion_tokens": 8, "total_tokens": 40},
+            }))
+        }))
         .route("/v1/embeddings", post(|axum::Json(body): axum::Json<Value>| async move {
             assert_eq!(body["model"], "llama/rag-embed");
             let vectors = body["input"].as_array().unwrap().iter().enumerate()
@@ -373,7 +395,12 @@ async fn local_dense_rag_reindexes_passages_and_reranks_the_mcp_search_tool() {
         ("LOCAL_RAG_EMBEDDING_MODEL_SHA256", "a".repeat(64)),
         ("LOCAL_RAG_LLAMA_BASE_URL", loopback.clone()),
         ("LOCAL_RAG_RERANKER_MODEL", "llama/rag-rerank".to_string()),
-        ("LOCAL_RAG_RERANKER_BASE_URL", loopback),
+        ("LOCAL_RAG_RERANKER_BASE_URL", loopback.clone()),
+        ("EDGE_INFERENCE_ENABLED", "1".to_string()),
+        ("EDGE_INFERENCE_PROVIDER", "llama_server".to_string()),
+        ("EDGE_MODEL_NAME", "llama/rag-chat".to_string()),
+        ("EDGE_LLAMA_BASE_URL", loopback),
+        ("EDGE_LLAMA_TOKEN", "local-chat-fixture".to_string()),
     ]);
     let query = "Where can I buy a train ticket in Tokyo?";
     let evaluation = json!({"k": 1, "cases": [{"query": query, "relevant": ["tokyo"]}]});
@@ -413,6 +440,26 @@ async fn local_dense_rag_reindexes_passages_and_reranks_the_mcp_search_tool() {
         body["result"]["structuredContent"]["result"]["matches"][0]["fileId"],
         "tokyo"
     );
+
+    let mut chat = json!({
+        "model": "llama/rag-chat",
+        "localRagEnabled": true,
+        "stream": false,
+        "apiKey": "cloud-key-fixture",
+        "messages": [{"role": "user", "content": query}],
+    });
+    let (status, body) = call_rag(&app, "POST", "/api/chat", Some(chat.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["content"], "At the station (tokyo.md, line 1).");
+    assert_eq!(
+        body["diagnostics"]["localRag"]["sources"][0]["fileId"],
+        "tokyo"
+    );
+    chat["messages"][0]["projectId"] = json!("unrelated-project");
+    let (status, body) = call_rag(&app, "POST", "/api/chat", Some(chat)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["content"], "No passages matched.");
+    assert_eq!(body["diagnostics"]["localRag"]["sources"], json!([]));
 
     let _different_model = EnvGuard::set(&[("LOCAL_RAG_EMBEDDING_MODEL_SHA256", "b".repeat(64))]);
     let (status, body) = eval().await;

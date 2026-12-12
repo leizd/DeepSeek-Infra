@@ -119,6 +119,7 @@ fn settings_edge_mode() -> String {
 
 fn edge_mode(payload: &Value) -> String {
     if payload["privacy"] == "local_only"
+        || payload["localRagEnabled"] == true
         || crate::native_llama::requests_local_model(payload.get("model"))
     {
         return "local".to_string();

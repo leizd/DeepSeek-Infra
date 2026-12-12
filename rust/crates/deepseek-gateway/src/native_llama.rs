@@ -1,6 +1,7 @@
 //! Chat with an explicitly configured native llama-server on this host.
 
 use std::net::IpAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use axum::{
@@ -363,6 +364,20 @@ fn malformed_response() -> LocalError {
     }
 }
 
+fn retrieval_error(error: deepseek_policy::app_error::AppError) -> LocalError {
+    let message = if error.code == "LOCAL_RAG_REINDEX_REQUIRED" {
+        "Reindex the workspace with the configured local embedding model"
+    } else {
+        "The local workspace index is unavailable"
+    };
+    LocalError {
+        status: StatusCode::from_u16(error.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE),
+        kind: "local_retrieval_error",
+        code: error.code,
+        message,
+    }
+}
+
 pub(crate) fn requests_local_model(model: Option<&Value>) -> bool {
     model
         .and_then(Value::as_str)
@@ -392,7 +407,14 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCod
     async fn complete(body: &Value) -> Result<Response, LocalError> {
         let server = LlamaServer::from_env().ok_or_else(local_unavailable)?;
         server.check_model(body)?;
-        let payload = prepare_payload(body, &server.model)?;
+        let mut payload = prepare_payload(body, &server.model)?;
+        crate::native_rag::attach_chat_context(
+            &crate::data_routes::workspace_root(),
+            body,
+            &mut payload,
+        )
+        .await
+        .map_err(retrieval_error)?;
         let response = server.open_chat(&payload).await?;
         if payload["stream"] == true {
             return Ok((
@@ -411,16 +433,23 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCod
     complete(body).await.map_err(LocalError::openai)
 }
 
-pub(crate) async fn workbench_chat(body: &Value) -> Response {
-    async fn complete(body: &Value) -> Result<Response, LocalError> {
+pub(crate) async fn workbench_chat(body: &Value, root: &Path) -> Response {
+    async fn complete(body: &Value, root: &Path) -> Result<Response, LocalError> {
         let server = LlamaServer::from_env().ok_or_else(local_unavailable)?;
         if requests_local_model(body.get("model")) {
             server.check_model(body)?;
         }
-        let payload = prepare_workbench_payload(body, &server.model)?;
+        let mut payload = prepare_workbench_payload(body, &server.model)?;
+        let mut diagnostics = json!({"provider": "llama_server"});
+        if let Some(rag) = crate::native_rag::attach_chat_context(root, body, &mut payload)
+            .await
+            .map_err(retrieval_error)?
+        {
+            diagnostics["localRag"] = rag;
+        }
         let response = server.open_chat(&payload).await?;
         if payload["stream"] == true {
-            return Ok(workbench_stream(response, server.model));
+            return Ok(workbench_stream(response, server.model, diagnostics));
         }
         let (_, turn) = server.read_completion(response).await?;
         Ok(Json(json!({
@@ -429,12 +458,14 @@ pub(crate) async fn workbench_chat(body: &Value) -> Response {
             "content": turn.content(),
             "reasoning": turn.reasoning_content(),
             "usage": turn.usage,
-            "diagnostics": {"provider": "llama_server"},
+            "diagnostics": diagnostics,
         }))
         .into_response())
     }
 
-    complete(body).await.unwrap_or_else(LocalError::workbench)
+    complete(body, root)
+        .await
+        .unwrap_or_else(LocalError::workbench)
 }
 
 fn prepare_workbench_payload(body: &Value, model: &str) -> Result<Value, LocalError> {
@@ -470,7 +501,7 @@ fn prepare_workbench_payload(body: &Value, model: &str) -> Result<Value, LocalEr
     Ok(payload)
 }
 
-fn workbench_stream(response: reqwest::Response, model: String) -> Response {
+fn workbench_stream(response: reqwest::Response, model: String, diagnostics: Value) -> Response {
     let stream = async_stream::stream! {
         let received = bounded_body(response, COMPLETION_BYTES);
         futures_util::pin_mut!(received);
@@ -500,9 +531,7 @@ fn workbench_stream(response: reqwest::Response, model: String) -> Response {
                             accumulator.observe_finish_reason(Some(&json!(reason)));
                         }
                         UpstreamDelta::Done if !accumulator.content().is_empty() => {
-                            yield Ok(Bytes::from(encode_stream_event(&accumulator.done(
-                                json!({"provider": "llama_server"}),
-                            ))));
+                            yield Ok(Bytes::from(encode_stream_event(&accumulator.done(diagnostics))));
                             return;
                         }
                         UpstreamDelta::Done | UpstreamDelta::Error { .. } | UpstreamDelta::ToolCalls(_) => {

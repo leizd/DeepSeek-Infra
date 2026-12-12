@@ -388,8 +388,15 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, RouteError
     };
     if let Some(model) = local.filter(|model| crate::native_llama::supports_request(&routed, model))
     {
-        routed["model"] = json!(model);
-        return crate::native_llama::chat_completion(&routed).await;
+        let mut local_request = body.clone();
+        local_request["model"] = json!(model);
+        return crate::native_llama::chat_completion(&local_request).await;
+    }
+    if body["localRagEnabled"] == true {
+        return Err(unavailable(
+            "LOCAL_MODEL_UNAVAILABLE",
+            "Local retrieval requires an available llama-server model",
+        ));
     }
     let model = select_provider(&input, local_only, simple, prefer_latency, budget)?;
     routed["model"] = json!(model);
@@ -484,6 +491,11 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
         return Err(unknown_model());
     }
     let model = ProviderModel::for_id(model_id)?;
+    if body["localRagEnabled"] == true {
+        return Err(invalid_request(
+            "Select a llama-server model for local retrieval",
+        ));
+    }
     if requires_local(body)? && model.protocol != Protocol::ChatCompletions {
         return Err(privacy_required());
     }
@@ -817,8 +829,8 @@ pub(crate) fn privacy_required() -> RouteError {
 
 pub(crate) fn requires_local(body: &Value) -> Result<bool, RouteError> {
     match body.get("privacy").filter(|value| !value.is_null()) {
-        None => Ok(false),
-        Some(value) if value == "cloud_allowed" => Ok(false),
+        None => Ok(body["localRagEnabled"] == true),
+        Some(value) if value == "cloud_allowed" => Ok(body["localRagEnabled"] == true),
         Some(value) if value == "local_only" => Ok(true),
         _ => Err(invalid_request(
             "privacy must be local_only or cloud_allowed",

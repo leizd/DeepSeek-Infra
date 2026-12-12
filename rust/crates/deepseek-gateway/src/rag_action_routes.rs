@@ -326,7 +326,7 @@ fn eval_recall_payload(payload: &Value) -> Result<Value, AppError> {
         }
         evaluated += 1;
         let results = match (&native_rag, &index) {
-            (Some(native), _) => native.search(&root, &query, k_value)?,
+            (Some(native), _) => native.search(&root, &query, k_value, None)?,
             (None, Some(opened)) => {
                 opened
                     .search_files(&query, k_value)

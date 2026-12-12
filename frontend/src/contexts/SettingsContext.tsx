@@ -8,6 +8,7 @@ const preferenceKeys = {
   model: "deepseek-infra.model",
   thinking: "deepseek-infra.thinking-enabled",
   search: "deepseek-infra.search-enabled",
+  localRag: "deepseek-infra.local-rag-enabled",
   agentMode: "deepseek-infra.agent-mode",
   agentPreset: "deepseek-infra.agent-preset",
   memory: "deepseek-infra.memory-enabled",
@@ -19,6 +20,7 @@ export interface SettingsContextValue {
   model: string;
   thinkingEnabled: boolean;
   searchEnabled: boolean;
+  localRagEnabled: boolean;
   agentMode: boolean;
   agentPreset: string;
   memoryEnabled: boolean;
@@ -30,6 +32,7 @@ export interface SettingsContextValue {
   setModel(value: string): void;
   setThinkingEnabled(value: boolean): void;
   setSearchEnabled(value: boolean): void;
+  setLocalRagEnabled(value: boolean): void;
   setAgentMode(value: boolean): void;
   setAgentPreset(value: string): void;
   setMemoryEnabled(value: boolean): void;
@@ -49,6 +52,7 @@ export function SettingsProvider({ children }: PropsWithChildren) {
   const [model, setModelState] = useState(() => storedPreference(preferenceKeys.model, DEFAULT_MODEL));
   const [thinkingEnabled, setThinkingState] = useState(() => storedPreference(preferenceKeys.thinking, "1") !== "0");
   const [searchEnabled, setSearchState] = useState(() => storedPreference(preferenceKeys.search, "0") === "1");
+  const [localRagEnabled, setLocalRagState] = useState(() => storedPreference(preferenceKeys.localRag, "0") === "1");
   const [agentMode, setAgentModeState] = useState(() => storedPreference(preferenceKeys.agentMode, "0") === "1");
   const [agentPreset, setAgentPresetState] = useState(() => storedPreference(preferenceKeys.agentPreset, "full"));
   const [memoryEnabled, setMemoryState] = useState(() => storedPreference(preferenceKeys.memory, "1") !== "0");
@@ -91,6 +95,11 @@ export function SettingsProvider({ children }: PropsWithChildren) {
     window.localStorage.setItem(preferenceKeys.search, value ? "1" : "0");
   }
 
+  function setLocalRagEnabled(value: boolean) {
+    setLocalRagState(value);
+    window.localStorage.setItem(preferenceKeys.localRag, value ? "1" : "0");
+  }
+
   function setAgentMode(value: boolean) {
     setAgentModeState(value);
     window.localStorage.setItem(preferenceKeys.agentMode, value ? "1" : "0");
@@ -113,6 +122,7 @@ export function SettingsProvider({ children }: PropsWithChildren) {
       model,
       thinkingEnabled,
       searchEnabled,
+      localRagEnabled,
       agentMode,
       agentPreset,
       memoryEnabled,
@@ -124,12 +134,13 @@ export function SettingsProvider({ children }: PropsWithChildren) {
       setModel,
       setThinkingEnabled,
       setSearchEnabled,
+      setLocalRagEnabled,
       setAgentMode,
       setAgentPreset,
       setMemoryEnabled,
       reloadRuntime,
     }),
-    [apiKey, tavilyApiKey, model, thinkingEnabled, searchEnabled, agentMode, agentPreset, memoryEnabled, runtime, loading, error],
+    [apiKey, tavilyApiKey, model, thinkingEnabled, searchEnabled, localRagEnabled, agentMode, agentPreset, memoryEnabled, runtime, loading, error],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

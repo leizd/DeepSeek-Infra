@@ -486,6 +486,7 @@ export function useChatController(options: ChatControllerOptions = {}) {
     model: settings.model,
     thinkingEnabled: settings.thinkingEnabled,
     searchEnabled: settings.searchEnabled,
+    localRagEnabled: settings.localRagEnabled,
     memoryEnabled: settings.memoryEnabled,
   }), [settings]);
 
@@ -600,7 +601,8 @@ export function useChatController(options: ChatControllerOptions = {}) {
       submissionGuardRef.current = true;
       const existingMessages = selectCurrentMessages(state);
       const projectContext = projects.chatContext();
-      const newUserMessage = applyProjectContext(userMessage(quotedContent, attachments), projectContext);
+      const newUserMessage = applyProjectContext(userMessage(quotedContent, attachments),
+        local ? { projectId: projectContext.projectId } : projectContext);
       setQuoteDraft(null);
       maybeCreateReminder(input.trim());
       const assistantMessage = createAssistantMessage(createId("assistant"));
