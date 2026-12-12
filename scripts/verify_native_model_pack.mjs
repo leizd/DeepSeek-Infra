@@ -42,7 +42,9 @@ async function request(route, payload, timeout = 90_000) {
   });
   if (!response.ok) {
     const detail = await response.json().catch(() => null);
-    throw new Error(`${route} returned ${response.status} (${detail?.error?.code ?? detail?.code ?? "unknown"})`);
+    const note = typeof detail?.error === "string" ? detail.error : detail?.error?.message;
+    const explanation = typeof note === "string" ? ` ${note.slice(0, 200)}` : "";
+    throw new Error(`${route} returned ${response.status} (${detail?.error?.code ?? detail?.code ?? "unknown"})${explanation}`);
   }
   return response.json();
 }
