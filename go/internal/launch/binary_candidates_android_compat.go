@@ -7,6 +7,7 @@ func platformBinaryCandidates(name string) []string {
 		"deepseekd":        "libdeepseek_control.so",
 		"deepseek-worker":  "libdeepseek_worker.so",
 		"deepseek-gateway": "libdeepseek_gateway.so",
+		"llama-server":     "libdeepseek_llama_server.so",
 	}
 	if path, ok := packaged[name]; ok {
 		return []string{path, name}

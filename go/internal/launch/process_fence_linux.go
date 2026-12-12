@@ -29,7 +29,8 @@ func (f processFence) close() {
 
 func guardianProcessAllowed(process Process) bool {
 	switch process.Name {
-	case "deepseekd", "deepseek-worker", "deepseek-gateway", "deepseek-desktop":
+	case "deepseekd", "deepseek-worker", "deepseek-gateway", "deepseek-desktop",
+		localChatProcess, localEmbeddingProcess, localRerankingProcess:
 		return filepath.IsAbs(process.Path) && !legacyCommand(process.Path)
 	default:
 		return false

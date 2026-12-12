@@ -29,6 +29,22 @@ EDGE_MODEL_NAME=llama/local
 
 [llama-server 参数与 HTTP 接口](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
 
+## 由原生启动器托管模型包
+
+将平台对应的 `llama-server` 放入启动器的原生二进制目录。Windows 使用 `llama-server.exe`，Android 使用 `libdeepseek_llama_server.so`。在发行包的 `models/local-inference.json` 配置模型，或通过 `DEEPSEEK_LOCAL_AI_PROFILE` 指定模型包清单。每个 GGUF 路径相对于清单所在目录。
+
+```json
+{
+  "schemaVersion": 1,
+  "serverSha256": "<llama-server SHA-256>",
+  "chat": {"file": "chat.gguf", "sha256": "<SHA-256>", "alias": "llama/local"},
+  "embeddings": {"file": "embed.gguf", "sha256": "<SHA-256>", "alias": "llama/embed", "dimensions": 1024},
+  "reranker": {"file": "reranker.gguf", "sha256": "<SHA-256>", "alias": "llama/rerank"}
+}
+```
+
+启动器先校验二进制和模型文件的 SHA-256，再托管配置中的模型进程。默认端口依次为 8081、8082 和 8083，均监听回环地址。每项模型可以配置 `port`、`contextTokens` 和 `threads`。启动器为每个进程生成独立令牌，并将连接配置交给 Rust 网关。
+
 ## 配置本地语义检索和缓存
 
 启动第二个 `llama-server`，加载具有池化配置的多语言 embedding GGUF。

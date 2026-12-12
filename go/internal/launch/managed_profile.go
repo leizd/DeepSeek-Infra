@@ -450,7 +450,8 @@ func runManagedRuntimeWith(ctx context.Context, processes []Process, environment
 			return errManagedProfile
 		}
 		switch process.Name {
-		case "deepseekd", "deepseek-worker", "deepseek-gateway", "deepseek-desktop":
+		case "deepseekd", "deepseek-worker", "deepseek-gateway", "deepseek-desktop",
+			localChatProcess, localEmbeddingProcess, localRerankingProcess:
 		default:
 			return errManagedProfile
 		}
@@ -573,7 +574,8 @@ func runManagedRuntimeWith(ctx context.Context, processes []Process, environment
 	// duplicate or foreign roles. Retain the optional prepared UI as the fourth
 	// supervised child, regardless of the caller's original order.
 	ordered := make([]Process, 0, len(plan.Processes))
-	for _, role := range []string{"deepseek-worker", "deepseekd", "deepseek-gateway", "deepseek-desktop"} {
+	for _, role := range []string{"deepseek-worker", "deepseekd", localChatProcess, localEmbeddingProcess,
+		localRerankingProcess, "deepseek-gateway", "deepseek-desktop"} {
 		for _, process := range plan.Processes {
 			if process.Name == role {
 				ordered = append(ordered, process)
