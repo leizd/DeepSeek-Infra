@@ -237,15 +237,13 @@ fn prepare_payload(body: &Value, model: &str) -> Result<Value, LocalError> {
         .as_array()
         .filter(|messages| !messages.is_empty())
         .ok_or_else(|| invalid_request("messages must be a non-empty array"))?;
-    if [
-        "tools",
-        "tool_choice",
-        "functions",
-        "function_call",
-        "response_format",
-    ]
-    .iter()
-    .any(|key| body.get(*key).is_some_and(|value| !value.is_null()))
+    if ["functions", "function_call", "response_format"]
+        .iter()
+        .any(|key| body.get(*key).is_some_and(|value| !value.is_null()))
+        || (!body["tool_choice"].is_null() && body["tool_choice"] != "none")
+        || body["tools"]
+            .as_array()
+            .map_or(!body["tools"].is_null(), |tools| !tools.is_empty())
     {
         return Err(invalid_request("This local model accepts text completions"));
     }
@@ -269,6 +267,8 @@ fn prepare_payload(body: &Value, model: &str) -> Result<Value, LocalError> {
     }) {
         return Err(invalid_request("A non-empty user message is required"));
     }
+    let messages =
+        crate::provider_protocol::apply_summary(messages, body).map_err(invalid_request)?;
     let stream = match body.get("stream").filter(|value| !value.is_null()) {
         Some(value) => value
             .as_bool()
@@ -280,7 +280,11 @@ fn prepare_payload(body: &Value, model: &str) -> Result<Value, LocalError> {
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (1..=MAX_OUTPUT_TOKENS).contains(value))
         .unwrap_or(1024);
-    let max_tokens = match body.get("max_tokens").filter(|value| !value.is_null()) {
+    let max_tokens = match body
+        .get("max_completion_tokens")
+        .filter(|value| !value.is_null())
+        .or_else(|| body.get("max_tokens").filter(|value| !value.is_null()))
+    {
         Some(value) => value
             .as_u64()
             .filter(|value| (1..=limit).contains(value))
@@ -305,7 +309,7 @@ fn prepare_payload(body: &Value, model: &str) -> Result<Value, LocalError> {
     Ok(payload)
 }
 
-fn bounded_body(
+pub(crate) fn bounded_body(
     response: reqwest::Response,
     mut remaining: usize,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> {
@@ -318,7 +322,7 @@ fn bounded_body(
     })
 }
 
-async fn read_json(response: reqwest::Response, limit: usize) -> Option<Value> {
+pub(crate) async fn read_json(response: reqwest::Response, limit: usize) -> Option<Value> {
     if !response.status().is_success() {
         return None;
     }
@@ -378,6 +382,10 @@ pub(crate) async fn available_model() -> Option<String> {
 
 pub(crate) fn configured_model() -> Option<String> {
     LlamaServer::from_env().map(|server| server.model)
+}
+
+pub(crate) fn supports_request(body: &Value, model: &str) -> bool {
+    prepare_payload(body, model).is_ok()
 }
 
 pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCode, Json<Value>)> {

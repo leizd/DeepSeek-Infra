@@ -118,7 +118,9 @@ fn settings_edge_mode() -> String {
 }
 
 fn edge_mode(payload: &Value) -> String {
-    if crate::native_llama::requests_local_model(payload.get("model")) {
+    if payload["privacy"] == "local_only"
+        || crate::native_llama::requests_local_model(payload.get("model"))
+    {
         return "local".to_string();
     }
     let raw = if payload.get("edgeMode").is_some_and(python_truthy) {
@@ -153,7 +155,7 @@ fn edge_payload_supported(payload: &Value) -> bool {
     !has_image_attachment(payload)
 }
 
-fn edge_simple_enough(payload: &Value, simple_max_chars: usize) -> bool {
+pub(crate) fn edge_simple_enough(payload: &Value, simple_max_chars: usize) -> bool {
     let query = latest_user_query(payload);
     if query.is_empty() {
         return false;

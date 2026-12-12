@@ -1673,3 +1673,212 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
     );
     assert_eq!(sent[2].1["messages"][1], base_request["messages"][0]);
 }
+
+#[tokio::test]
+async fn configured_provider_aliases_translate_json_sse_and_circuit_failures() {
+    use axum::http::{HeaderMap, Uri};
+
+    let _lock = EnvLock::acquire();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let server = Router::new().fallback({
+        let sent = sent.clone();
+        move |uri: Uri, headers: HeaderMap, axum::Json(body): axum::Json<serde_json::Value>| {
+            let sent = sent.clone();
+            async move {
+                let path = uri.path();
+                sent.lock().unwrap().push(path.to_string());
+                let text = "Normalized answer";
+                let streaming = match path {
+                    "/v1beta/models/test-gemini:streamGenerateContent" => {
+                        assert_eq!(uri.query(), Some("alt=sse"));
+                        true
+                    }
+                    _ => body["stream"] == true,
+                };
+                let (nonstream, events) = match path {
+                    "/v1/responses" => {
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer mock-openai-key");
+                        assert_eq!(body["store"], false);
+                        assert_eq!(body["model"], "test-responses");
+                        assert_eq!(body["max_output_tokens"], 128);
+                        if body["input"].as_array().unwrap().last().unwrap()["content"] == "Simulate provider outage." {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        let answer = json!({
+                            "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}],
+                            "usage": {"input_tokens": 10, "output_tokens": 5},
+                        });
+                        (answer.clone(), vec![
+                            json!({"type": "response.output_text.delta", "delta": text}),
+                            json!({"type": "response.completed", "response": answer}),
+                        ])
+                    }
+                    "/v1/messages" => {
+                        assert_eq!(headers["x-api-key"], "mock-claude-key");
+                        assert_eq!(headers["anthropic-version"], "2023-06-01");
+                        assert_eq!(body["system"], "Answer briefly.");
+                        assert_eq!(body["messages"][0]["role"], "user");
+                        (json!({
+                            "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
+                            "usage": {"input_tokens": 8, "cache_read_input_tokens": 2, "output_tokens": 5},
+                        }), vec![
+                            json!({"type": "message_start", "message": {"usage": {"input_tokens": 8, "cache_read_input_tokens": 2}}}),
+                            json!({"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}),
+                            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+                            json!({"type": "message_stop"}),
+                        ])
+                    }
+                    "/v1beta/models/test-gemini:generateContent" | "/v1beta/models/test-gemini:streamGenerateContent" => {
+                        assert_eq!(headers["x-goog-api-key"], "mock-gemini-key");
+                        assert_eq!(body["systemInstruction"]["parts"][0]["text"], "Answer briefly.");
+                        assert_eq!(body["generationConfig"]["maxOutputTokens"], 128);
+                        let answer = json!({
+                            "candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": "STOP"}],
+                            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 4, "thoughtsTokenCount": 1, "totalTokenCount": 15},
+                        });
+                        (answer.clone(), vec![answer])
+                    }
+                    "/v1/chat/completions" => {
+                        let token = match body["model"].as_str() {
+                            Some("test-vllm") => "Bearer mock-vllm-key",
+                            Some("test-ollama") => "Bearer mock-ollama-key",
+                            model => panic!("unexpected local provider model {model:?}"),
+                        };
+                        assert_eq!(headers[header::AUTHORIZATION], token);
+                        let usage = json!({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15});
+                        (json!({
+                            "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+                            "usage": usage,
+                        }), vec![
+                            json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}),
+                            json!({"choices": [], "usage": usage}),
+                        ])
+                    }
+                    _ => return StatusCode::NOT_FOUND.into_response(),
+                };
+                if !streaming {
+                    return axum::Json(nonstream).into_response();
+                }
+                let mut stream = events.iter().map(|event| format!("data: {event}\r\n\r\n")).collect::<String>();
+                if path == "/v1/chat/completions" {
+                    stream.push_str("data: [DONE]\r\n\r\n");
+                }
+                ([(header::CONTENT_TYPE, "text/event-stream")], stream).into_response()
+            }
+        }
+    });
+    let stub = start_stub(server).await;
+    let origin = stub.strip_suffix("/chat/completions").unwrap();
+    let _env = EnvGuard::set(&[
+        ("AUTH_DISABLED", "0"),
+        ("AUTH_TOKEN", "provider-gateway-test"),
+        ("DEEPSEEK_RUNTIME_MODE", "shadow"),
+        (
+            "DEEPSEEK_PROVIDER_MODELS",
+            "openai/test-responses,anthropic/test-messages,gemini/test-gemini,vllm/test-vllm,ollama/test-ollama",
+        ),
+        ("DEEPSEEK_PROVIDER_CIRCUIT_FAILURES", "1"),
+        ("DEEPSEEK_PROVIDER_AUTO_ENABLED", "1"),
+        (
+            "DEEPSEEK_PROVIDER_PRICES",
+            r#"{"openai/test-responses":{"input":2,"output":6}}"#,
+        ),
+        ("EDGE_INFERENCE_ENABLED", "0"),
+        ("DEEPSEEK_OPENAI_ORIGIN", origin),
+        ("DEEPSEEK_ANTHROPIC_ORIGIN", origin),
+        ("DEEPSEEK_GEMINI_ORIGIN", origin),
+        ("DEEPSEEK_VLLM_ORIGIN", origin),
+        ("DEEPSEEK_OLLAMA_ORIGIN", origin),
+        ("OPENAI_API_KEY", "mock-openai-key"),
+        ("ANTHROPIC_API_KEY", "mock-claude-key"),
+        ("GEMINI_API_KEY", "mock-gemini-key"),
+        ("VLLM_API_KEY", "mock-vllm-key"),
+        ("OLLAMA_API_KEY", "mock-ollama-key"),
+    ]);
+    let app = deepseek_gateway::create_app();
+    let payload = |model, streaming| {
+        json!({
+            "model": model,
+            "messages": [{"role":"system","content":"Answer briefly."},{"role":"user","content":"Hello"}],
+            "max_completion_tokens": 128,
+            "stream": streaming,
+            "stream_options": {"include_usage": true},
+        })
+    };
+    let request = |body: serde_json::Value| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header(header::AUTHORIZATION, "Bearer provider-gateway-test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    for id in [
+        "openai/test-responses",
+        "anthropic/test-messages",
+        "gemini/test-gemini",
+        "vllm/test-vllm",
+        "ollama/test-ollama",
+    ] {
+        for streaming in [false, true] {
+            let response = request(payload(id, streaming)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{id}");
+            let body = axum::body::to_bytes(response.into_body(), 65_536)
+                .await
+                .unwrap();
+            let text = std::str::from_utf8(&body).unwrap();
+            assert!(text.contains("Normalized answer"), "{id}: {text}");
+            assert!(text.contains("\"total_tokens\":15"), "{id}: {text}");
+            if streaming {
+                assert!(text.ends_with("data: [DONE]\n\n"), "{id}: {text}");
+            }
+        }
+    }
+    let mut private = payload("openai/test-responses", false);
+    private["privacy"] = json!("local_only");
+    assert_eq!(
+        request(private).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(sent.lock().unwrap().len(), 10);
+
+    let mut capped = payload("openai/test-responses", false);
+    capped["maxEstimatedCostUsd"] = json!(0);
+    assert_eq!(
+        request(capped).await.unwrap().status(),
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(sent.lock().unwrap().len(), 10);
+
+    let mut failed = payload("openai/test-responses", false);
+    failed["messages"][1]["content"] = json!("Simulate provider outage.");
+    assert_eq!(
+        request(failed).await.unwrap().status(),
+        StatusCode::BAD_GATEWAY
+    );
+    let open = request(payload("openai/test-responses", false))
+        .await
+        .unwrap();
+    assert_eq!(open.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(sent.lock().unwrap().len(), 11);
+
+    let mut automatic = payload("route/auto", false);
+    automatic["privacy"] = json!("local_only");
+    automatic["maxEstimatedCostUsd"] = json!(0);
+    let response = request(automatic).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        body["model"].as_str(),
+        Some("vllm/test-vllm" | "ollama/test-ollama")
+    ));
+    assert_eq!(sent.lock().unwrap().len(), 12);
+}

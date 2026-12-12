@@ -381,6 +381,16 @@ impl StreamChunkEncoder {
         self.chunk(json!({"content": text}), None)
     }
 
+    pub(crate) fn usage_frame(&self, usage: &Value) -> Vec<u8> {
+        sse_frame_json(
+            &json!({
+                "id": self.completion_id, "object": "chat.completion.chunk",
+                "created": self.created, "model": self.model, "choices": [], "usage": usage,
+            })
+            .to_string(),
+        )
+    }
+
     /// The final `{}` + `finish_reason: "stop"` frame.
     pub fn stop_frame(&self) -> Vec<u8> {
         self.chunk(json!({}), Some("stop"))
@@ -730,17 +740,23 @@ pub(crate) fn streaming_response_with_telemetry(
 pub(crate) fn cached_stream_response(
     hit: &crate::semantic_cache::CacheHit,
     created: i64,
+    include_usage: bool,
 ) -> Response {
     let encoder = StreamChunkEncoder::new(hit.id.clone(), created, hit.model.clone());
     let mut events = encoder.role_frame();
     events.extend(encoder.content_frame(&hit.content));
     events.extend(encoder.stop_frame());
+    if include_usage {
+        events.extend(encoder.usage_frame(&json!({
+            "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+        })));
+    }
     events.extend(encoder.done_frame());
     sse_headers(Body::from(events))
 }
 
 /// SSE headers matching the oracle's streaming response.
-fn sse_headers(body: Body) -> Response {
+pub(crate) fn sse_headers(body: Body) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),

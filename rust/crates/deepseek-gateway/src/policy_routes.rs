@@ -5,7 +5,7 @@ use deepseek_core::TraceId;
 use deepseek_policy::PolicyDecision;
 use deepseek_policy::audit::{redact_path_target, redact_url_target};
 use deepseek_policy::budget_ledger::{LedgerDeps, budget_status};
-use deepseek_policy::budget_manager::{BudgetSettings, today};
+use deepseek_policy::budget_manager::today;
 use deepseek_policy::budget_store::BudgetStore;
 use deepseek_policy::capability::{Capability, RiskLevel, is_capability_allowed};
 use deepseek_policy::context_manager::ContextManagerSettings;
@@ -81,7 +81,13 @@ pub async fn api_budget(Query(query): Query<BudgetQuery>) -> Json<Value> {
         read_spend_row: &read_spend_row,
         write_spend_row: &write_spend_row,
     };
-    let budget = budget_status(scope, &json!({}), &BudgetSettings::default(), &deps, "");
+    let budget = budget_status(
+        scope,
+        &json!({}),
+        &crate::provider_gateway::budget_settings(),
+        &deps,
+        "",
+    );
     Json(json!({"ok": true, "budget": budget}))
 }
 

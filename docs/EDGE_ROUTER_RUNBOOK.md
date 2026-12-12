@@ -39,7 +39,7 @@ llama-server --host 127.0.0.1 --port 8082 --model /path/to/embedding-model.gguf 
 
 将 `LOCAL_RAG_EMBEDDING_PROVIDER` 设为 `llama_server`，将 `LOCAL_RAG_LLAMA_BASE_URL` 设为 `http://127.0.0.1:8082`。在 `LOCAL_RAG_EMBEDDING_MODEL` 中填写别名，在 `LOCAL_RAG_EMBEDDING_DIMENSIONS` 和 `LOCAL_RAG_EMBEDDING_MODEL_SHA256` 中分别填写模型的向量维数和文件 SHA-256。更新模型文件时同步更新 SHA-256。模型服务需要认证时，使用专用的 `LOCAL_RAG_LLAMA_TOKEN`。
 
-语义缓存只向回环向量服务发送最新一轮用户文本。重用回答要求会话上下文、模型文件版本和向量维数都匹配。向量服务不可用时，重复文本的精确缓存仍可命中，语义复用会跳过并记录 `embedding_unavailable`。
+语义缓存只向回环向量服务发送最新一轮用户文本。复用要求会话上下文、模型文件版本和向量维数一致。系统生成的时间上下文按小时归组，时效性问题和需要外部查证的问题会绕过缓存。向量服务不可用时，匹配当前上下文的重复文本仍可命中精确缓存，语义复用会跳过并记录 `embedding_unavailable`。
 
 `/v1/chat/completions` 的纯文本请求可以设置 `tool_choice: "none"` 启用语义缓存。JSON 和 SSE 响应共用缓存，命中时直接返回已完成的文本，trace 记录 `semanticCacheHit`。
 
@@ -58,6 +58,26 @@ llama-server --host 127.0.0.1 --port 8083 --model /path/to/reranker.gguf --alias
 3. 通过 `/v1/chat/completions` 发起一次请求。端侧路由配置用 `GET /api/edge/status` 核对，`POST /api/edge/route-preview` 用于查看给定请求的路由判断。
 
 [状态路由](../rust/crates/deepseek-gateway/src/edge_status_routes.rs) · [预览路由](../rust/crates/deepseek-gateway/src/edge_action_routes.rs) · [公开 API](API.md)
+
+## SDK 多模型网关
+
+通过 `DEEPSEEK_PROVIDER_MODELS` 登记允许调用的完整模型 ID。网关会在 `/v1/models` 列出已配置的模型。使用 `/v1/chat/completions` 发起纯文本请求，网关将 JSON 或 SSE 转换为 SDK 使用的 Chat Completions 格式。
+
+| 模型 ID | 上游接口 | 网关环境变量 |
+| --- | --- | --- |
+| `openai/<model-id>` | OpenAI Responses | `OPENAI_API_KEY` |
+| `anthropic/<model-id>` | Anthropic Messages | `ANTHROPIC_API_KEY` |
+| `gemini/<model-id>` | Gemini GenerateContent | `GEMINI_API_KEY` |
+| `vllm/<model-id>` | vLLM Chat Completions | `DEEPSEEK_VLLM_ORIGIN`、按需设置 `VLLM_API_KEY` |
+| `ollama/<model-id>` | Ollama OpenAI 兼容接口 | `DEEPSEEK_OLLAMA_ORIGIN`、按需设置 `OLLAMA_API_KEY` |
+
+[OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Anthropic Messages 流](https://platform.claude.com/docs/en/build-with-claude/streaming) · [Gemini GenerateContent](https://ai.google.dev/api/generate-content) · [vLLM Chat Completions](https://docs.vllm.ai/en/stable/serving/online_serving/openai_compatible_server/) · [Ollama OpenAI 兼容接口](https://docs.ollama.com/api/openai-compatibility)
+
+启用 `DEEPSEEK_PROVIDER_AUTO_ENABLED=1` 后可使用 `route/auto`。简单文本优先使用可用的端侧模型。复杂任务优先挑选符合预算的云端候选。通过 `DEEPSEEK_PROVIDER_PRICES` 配置每百万输入和输出 token 的美元估算价，未配置价格的云端模型仍可显式选择。`maxEstimatedCostUsd` 为单次路由估算上限，`routingPriority` 可设为 `cost` 或 `latency`。
+
+请求中设置 `privacy: "local_only"` 后，网关只会向回环推理服务发送文本。上游连续出现传输错误、限流或服务端错误时，网关会暂停向该模型发起请求，冷却后允许一次探测。预算账本使用上游返回的 token 用量，估算金额取决于已配置的价格表。
+
+SDK 请求可传入 `context_summary`，使用 [上下文压缩 API](API.md) 返回的摘要，并附上最近消息。网关使用现有的上下文窗口和 token 裁剪策略。
 
 ## 证据与故障排查
 

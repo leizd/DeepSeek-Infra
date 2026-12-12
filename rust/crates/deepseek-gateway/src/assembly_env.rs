@@ -92,7 +92,10 @@ impl NativeAssembly {
                 code: codes::INTERNAL,
                 status: 500,
             })?;
-        Ok(Self::with_root(root).with_router_settings(ModelRouterSettings::from_env()))
+        let mut assembly =
+            Self::with_root(root).with_router_settings(ModelRouterSettings::from_env());
+        assembly.budget = crate::provider_gateway::budget_settings();
+        Ok(assembly)
     }
 
     /// Bind the assembly to an explicit root — what the tests use, and what a caller that

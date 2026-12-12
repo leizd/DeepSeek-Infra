@@ -104,6 +104,8 @@ pub mod openai_facade;
 pub mod policy_routes;
 pub mod project_files_route;
 pub mod project_routes;
+mod provider_gateway;
+mod provider_protocol;
 mod rag_action_routes;
 pub mod request_assembly;
 pub mod request_preparation;
@@ -802,6 +804,13 @@ async fn models() -> (StatusCode, Json<serde_json::Value>) {
             "owned_by": "local"
         }));
     }
+    if let Some(models) = catalog["data"].as_array_mut() {
+        for id in provider_gateway::model_ids() {
+            if !models.iter().any(|model| model["id"] == id) {
+                models.push(json!({"id": id, "object": "model", "created": created, "owned_by": "configured"}));
+            }
+        }
+    }
     (StatusCode::OK, Json(catalog))
 }
 
@@ -990,8 +999,15 @@ async fn chat_completions(
         )
     })?;
 
+    let local_only = provider_gateway::requires_local(&raw)?;
     if native_llama::requests_local_model(raw.get("model")) {
         return native_llama::chat_completion(&raw).await;
+    }
+    if provider_gateway::recognizes(raw.get("model")) {
+        return provider_gateway::chat_completion(&raw).await;
+    }
+    if local_only {
+        return Err(provider_gateway::privacy_required());
     }
 
     // The body is built the way the oracle builds it: the OpenAI facade translates the
@@ -1012,6 +1028,11 @@ async fn chat_completions(
             .map_err(openai_app_error)?;
     if raw["tool_choice"] == "none" {
         prepared.payload["toolsEnabled"] = json!(false);
+    }
+    if let Some(summary) = provider_protocol::request_summary(&raw)
+        .map_err(|message| openai_app_error(AppError::invalid_payload(message)))?
+    {
+        prepared.payload["contextSummary"] = json!(summary);
     }
 
     let assembly = assembly_env::NativeAssembly::from_env().map_err(openai_app_error)?;
@@ -1158,6 +1179,7 @@ async fn chat_completions(
             return Ok(chat_stream::cached_stream_response(
                 &hit,
                 now_unix_seconds(),
+                raw["stream_options"]["include_usage"] == true,
             ));
         }
         let result = chat_execution::ChatCompletionResult {
