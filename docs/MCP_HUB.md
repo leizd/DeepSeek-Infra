@@ -35,13 +35,9 @@ Configure the gateway with a public HTTPS resource URL ending in `/mcp`. The MCP
 
 The authorization server must report the access token as active and return its issuer, audience, expiry, and scopes. Once OAuth is configured, MCP requests use OAuth access tokens. Local installations can continue using the gateway's existing token by leaving the OAuth settings unset. [OAuth protected resource metadata](https://www.rfc-editor.org/rfc/rfc9728.html) · [Token introspection](https://www.rfc-editor.org/rfc/rfc7662.html)
 
-## Honest gaps
+## Stateless task service
 
-- External `mcp__*` bridging is **not** a silent success: the hub returns a
-  tool error (`external MCP bridging is not wired on the native hub`).
-- `runtime://capabilities` is a reduced document (capability name only, not
-  the full Python `tool_policy_status` blob).
-- In 5.0, the Rust gateway serves the workspace MCP endpoint. The separate [stateless MCP service](STATELESS_MCP.md) provides Redis-backed tasks.
+Set `MCP_STATELESS_SERVICE_URL` to the task service's `/mcp` endpoint and set `MCP_STATELESS_SERVICE_TOKEN` to its service credential. Use HTTPS for a remote service or HTTP on loopback. The gateway validates the service identity and adds its supported tools to the modern `tools/list` under the `mcp__stateless__` prefix. The gateway applies the Tool Policy to calls and the task service owns the durable Redis state. Supply the existing `idempotencyKey` when starting a test run. [Stateless MCP service](STATELESS_MCP.md)
 
 ## Verification
 

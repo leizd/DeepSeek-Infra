@@ -225,6 +225,12 @@ async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
         return (StatusCode::NOT_FOUND, Json(response)).into_response();
     }
     if let Some(result) = response.get_mut("result") {
+        if method == "tools/list" {
+            let managed_tools = crate::external_mcp_routes::stateless_tool_definitions().await;
+            if let Some(tools) = result["tools"].as_array_mut() {
+                tools.extend(managed_tools);
+            }
+        }
         result["resultType"] = json!("complete");
         result["_meta"][SERVER_META] = server["serverInfo"].clone();
     }

@@ -92,6 +92,7 @@ func productionChildEnvironment(name string, environment []string) []string {
 		denied := name != "deepseekd" && (strings.HasPrefix(key, "DEEPSEEKD_INTERNAL_RPC_") || strings.HasPrefix(key, "DEEPSEEKD_A2A_"))
 		denied = denied || name != "deepseek-gateway" && strings.HasPrefix(key, "DEEPSEEK_A2A_")
 		denied = denied || name != "deepseek-gateway" && strings.HasPrefix(key, "MCP_OAUTH_")
+		denied = denied || name != "deepseek-gateway" && strings.HasPrefix(key, "MCP_STATELESS_SERVICE_")
 		denied = denied || name != "deepseek-worker" && name != "deepseek-gateway" && strings.HasPrefix(key, "DEEPSEEK_GO_CONTROL_RPC_")
 		denied = denied || name != "deepseek-worker" && strings.HasPrefix(key, "DEEPSEEK_WORKER_CONTROL_SIGNER_")
 		denied = denied || name != "deepseek-worker" && strings.HasPrefix(key, "DEEPSEEK_WORKER_MANAGED_")

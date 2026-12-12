@@ -68,6 +68,7 @@ struct ServerConfig {
     name: String,
     url: String,
     timeout_seconds: i64,
+    protected_stateless: bool,
 }
 
 struct RpcFailure {
@@ -109,6 +110,8 @@ struct RegistryEnvKey {
     enabled: bool,
     servers_raw: String,
     timeouts_raw: String,
+    stateless_url: String,
+    stateless_token_configured: bool,
     default_timeout: i64,
     max_retries: i64,
     retry_backoff_milli: u64,
@@ -128,6 +131,8 @@ impl RegistryEnvKey {
             enabled: env_bool("MCP_CLIENT_ENABLED", false),
             servers_raw: std::env::var("MCP_CLIENT_SERVERS").unwrap_or_default(),
             timeouts_raw: std::env::var("MCP_CLIENT_SERVER_TIMEOUTS").unwrap_or_default(),
+            stateless_url: std::env::var("MCP_STATELESS_SERVICE_URL").unwrap_or_default(),
+            stateless_token_configured: stateless_token().is_some(),
             default_timeout,
             max_retries,
             retry_backoff_milli: (retry_backoff * 1000.0).round() as u64,
@@ -177,6 +182,39 @@ async fn dispatch(method: Method) -> Response {
     }
 }
 
+fn stateless_token() -> Option<String> {
+    std::env::var("MCP_STATELESS_SERVICE_TOKEN")
+        .ok()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+}
+
+fn stateless_server(timeout_seconds: i64) -> Option<ServerConfig> {
+    let mut url =
+        reqwest::Url::parse(std::env::var("MCP_STATELESS_SERVICE_URL").ok()?.trim()).ok()?;
+    if url.path() != "/mcp"
+        || url.host_str().is_none()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    if url.scheme() != "https" {
+        url.set_path("/");
+        url = crate::native_llama::loopback_origin(url.as_str())?;
+        url.set_path("/mcp");
+    }
+    stateless_token()?;
+    Some(ServerConfig {
+        name: "stateless".to_owned(),
+        url: url.to_string(),
+        timeout_seconds,
+        protected_stateless: true,
+    })
+}
+
 fn configured_server_list() -> (bool, Vec<ServerConfig>, i64, f64, i64) {
     let enabled = env_bool("MCP_CLIENT_ENABLED", false);
     let default_timeout = env_int_clamped("MCP_CLIENT_TIMEOUT_SECONDS", 30, 1, 600);
@@ -184,7 +222,7 @@ fn configured_server_list() -> (bool, Vec<ServerConfig>, i64, f64, i64) {
     let retry_backoff = env_float_clamped("MCP_CLIENT_RETRY_BACKOFF_SECONDS", 0.25, 0.0, 10.0);
     let cb_failures = env_int_clamped("MCP_CLIENT_CIRCUIT_BREAKER_FAILURES", 3, 1, 20);
     let (servers, timeouts) = parse_client_servers();
-    let list = servers
+    let mut list: Vec<_> = servers
         .into_iter()
         .map(|(name, url)| {
             let trimmed_url = url.trim_end_matches('/').to_string();
@@ -193,10 +231,20 @@ fn configured_server_list() -> (bool, Vec<ServerConfig>, i64, f64, i64) {
                 name,
                 url: trimmed_url,
                 timeout_seconds: timeout,
+                protected_stateless: false,
             }
         })
         .collect();
-    (enabled, list, max_retries, retry_backoff, cb_failures)
+    let stateless = stateless_server(default_timeout);
+    let active = enabled || stateless.is_some();
+    if let Some(server) = stateless {
+        if !enabled {
+            list.clear();
+        }
+        list.retain(|existing| existing.name != server.name);
+        list.push(server);
+    }
+    (active, list, max_retries, retry_backoff, cb_failures)
 }
 
 pub(crate) async fn build_external_tools_body() -> Value {
@@ -252,6 +300,9 @@ pub(crate) async fn build_external_tools_body() -> Value {
                 continue;
             }
             let profile = infer_profile(&server.name, &tool_def);
+            if server.protected_stateless && stateless_description(&profile.tool).is_none() {
+                continue;
+            }
             let profile = collision_safe_profile(profile, &mut existing_names);
             tools_out.push(json!({
                 "server": profile.server,
@@ -353,6 +404,18 @@ async fn open_server_session(
         retry_backoff,
     )
     .await?;
+    if server.protected_stateless
+        && init_resp.body["result"]["serverInfo"]["name"] != "deepseek-infra-stateless-mcp"
+    {
+        return Err(RpcFailure {
+            message: "The configured service did not identify as the stateless MCP task plane"
+                .into(),
+            error_type: "invalid_response",
+            retry_count: 0,
+            latency_ms: init_resp.latency_ms,
+            timed_out: false,
+        });
+    }
 
     let session_id = init_resp.session_id.unwrap_or_default();
     let protocol_version = init_resp
@@ -378,14 +441,32 @@ async fn open_server_session(
     Ok((protocol_version, session_id))
 }
 
+fn server_client(server: &ServerConfig) -> Result<reqwest::Client, String> {
+    let timeout = Duration::from_secs(server.timeout_seconds.max(1) as u64);
+    let mut builder = reqwest::Client::builder().timeout(timeout);
+    if server.protected_stateless {
+        use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+        let token = stateless_token().ok_or("Missing stateless MCP service credential")?;
+        let mut authorization = HeaderValue::from_str(&format!("Bearer {token}"))
+            .map_err(|_| "Invalid stateless MCP service credential")?;
+        authorization.set_sensitive(true);
+        let mut headers = HeaderMap::new();
+        headers.insert(AUTHORIZATION, authorization);
+        builder = builder
+            .default_headers(headers)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none());
+    }
+    builder.build().map_err(|error| error.to_string())
+}
+
 async fn fetch_server_tools(
     server: &ServerConfig,
     max_retries: i64,
     retry_backoff: f64,
     cb_failures: i64,
 ) -> (Value, Vec<Value>) {
-    let timeout = Duration::from_secs(server.timeout_seconds.max(1) as u64);
-    let client = match reqwest::Client::builder().timeout(timeout).build() {
+    let client = match server_client(server) {
         Ok(client) => client,
         Err(error) => {
             return (
@@ -798,7 +879,7 @@ fn collision_safe_profile(mut profile: ToolProfile, existing: &mut HashSet<Strin
     profile
 }
 
-async fn resolve_entry_and_circuit(bridged_name: &str) -> (Option<CachedToolEntry>, bool) {
+async fn refresh_registry() {
     let env_key = RegistryEnvKey::from_env();
     let needs_refresh = {
         let cell = REGISTRY_CACHE.get_or_init(|| Mutex::new(None));
@@ -815,6 +896,57 @@ async fn resolve_entry_and_circuit(bridged_name: &str) -> (Option<CachedToolEntr
     if needs_refresh {
         let _ = build_external_tools_body().await;
     }
+}
+
+fn stateless_description(name: &str) -> Option<&'static str> {
+    match name {
+        "server_info" => Some("Inspect the stateless MCP task service"),
+        "code_search" => Some("Search literal text in the task service workspace"),
+        "start_test_run" => Some("Queue a test run with an idempotency key"),
+        "get_task" => Some("Read the durable status and result of a test run"),
+        "query_logs" => Some("Read selected output lines from a test run"),
+        _ => None,
+    }
+}
+
+pub(crate) async fn stateless_tool_definitions() -> Vec<Value> {
+    if stateless_server(30).is_none() {
+        return Vec::new();
+    }
+    refresh_registry().await;
+    let cache = REGISTRY_CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(cache) = cache.as_ref() else {
+        return Vec::new();
+    };
+    let mut tools: Vec<_> = cache
+        .entries
+        .values()
+        .filter(|entry| entry.server.protected_stateless)
+        .filter_map(|entry| {
+            let description = stateless_description(&entry.profile.tool)?;
+            Some((
+                &entry.profile.bridged_name,
+                json!({
+                    "name": entry.profile.bridged_name,
+                    "description": description,
+                    "inputSchema": entry.profile.input_schema,
+                    "annotations": {
+                        "readOnlyHint": entry.profile.tool != "start_test_run",
+                        "idempotentHint": true,
+                    },
+                }),
+            ))
+        })
+        .collect();
+    tools.sort_unstable_by_key(|(name, _)| *name);
+    tools.into_iter().map(|(_, tool)| tool).collect()
+}
+
+async fn resolve_entry_and_circuit(bridged_name: &str) -> (Option<CachedToolEntry>, bool) {
+    refresh_registry().await;
     let cell = REGISTRY_CACHE.get_or_init(|| Mutex::new(None));
     let guard = cell
         .lock()
@@ -995,8 +1127,7 @@ pub(crate) async fn execute_bridged_tool(
         });
     }
 
-    let timeout = Duration::from_secs(item.server.timeout_seconds.max(1) as u64);
-    let client = match reqwest::Client::builder().timeout(timeout).build() {
+    let client = match server_client(&item.server) {
         Ok(client) => client,
         Err(error) => {
             return json!({

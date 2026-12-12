@@ -495,3 +495,103 @@ async fn external_mcp_tools_execute_via_hub_and_chat_with_policy_sanitization_an
 
     server_task.abort();
 }
+
+#[tokio::test]
+async fn modern_hub_exposes_the_authenticated_stateless_service() {
+    let _lock = EnvLock::acquire();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let router = Router::new().route(
+        "/mcp",
+        post(
+            |headers: HeaderMap, axum::Json(body): axum::Json<Value>| async move {
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer task-plane-fixture");
+                let result = match body["method"].as_str().unwrap() {
+                    "notifications/initialized" => return StatusCode::ACCEPTED.into_response(),
+                    "initialize" => json!({
+                        "protocolVersion": "2025-06-18",
+                        "serverInfo": {"name":"deepseek-infra-stateless-mcp", "version":"1.0.0"},
+                        "capabilities": {"tools":{}},
+                    }),
+                    "tools/list" => json!({"tools": [
+                        {"name":"server_info", "inputSchema":{"type":"object","properties":{}}},
+                        {"name":"unlisted", "inputSchema":{"type":"object","properties":{}}},
+                    ]}),
+                    "tools/call" => {
+                        assert_eq!(body["params"]["name"], "server_info");
+                        json!({"content":[{"type":"text","text":"Redis task service"}]})
+                    }
+                    _ => panic!("unexpected MCP operation"),
+                };
+                axum::Json(json!({"jsonrpc":"2.0","id":body["id"],"result":result})).into_response()
+            },
+        ),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let static_root = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[
+        ("AUTH_TOKEN", TEST_TOKEN.into()),
+        ("AUTH_DISABLED", String::new()),
+        ("AUTH_ALLOWED_HOSTS", String::new()),
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled".into()),
+        ("MCP_CLIENT_ENABLED", "0".into()),
+        ("MCP_STATELESS_SERVICE_URL", endpoint),
+        ("MCP_STATELESS_SERVICE_TOKEN", "task-plane-fixture".into()),
+    ]);
+    let app = build_app(static_root.path());
+    let call = |method: &str, mut params: Value| {
+        params["_meta"] = json!({
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities": {},
+        });
+        let mut builder = Request::post("/mcp")
+            .header("host", "127.0.0.1")
+            .header(header::AUTHORIZATION, format!("Bearer {TEST_TOKEN}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", method);
+        if let Some(name) = params["name"].as_str() {
+            builder = builder.header("mcp-name", name);
+        }
+        let body = json!({"jsonrpc":"2.0","id":27,"method":method,"params":params});
+        app.clone()
+            .oneshot(builder.body(Body::from(body.to_string())).unwrap())
+    };
+    let response = call("tools/list", json!({})).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let tools = body["result"]["tools"].as_array().unwrap();
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "mcp__stateless__server_info")
+    );
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool["name"] == "mcp__stateless__unlisted")
+    );
+
+    let response = call(
+        "tools/call",
+        json!({"name":"mcp__stateless__server_info","arguments":{}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["result"]["isError"], false, "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["result"]["content"][0]["text"],
+        "Redis task service"
+    );
+    server.abort();
+}
