@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> These are the original SSE parity measurements. Production streaming is served by the Rust gateway in 5.0. [Architecture](ARCHITECTURE.md) · [Current evidence](EVIDENCE_INDEX.md)
+
 
 Status: **locally verified byte-identical**. Not yet exercised by exact-head CI.
 

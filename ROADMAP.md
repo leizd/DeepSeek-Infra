@@ -5,7 +5,7 @@
 <!-- docs-language-switcher:end -->
 
 
-已完成的能力以 [实现状态矩阵](docs/IMPLEMENTATION_STATUS.md) 为准（含各模块成熟度与明确缺口）；下面是接下来的计划，完成一项勾一项：
+5.0.0 已完成 Rust/Go 原生所有权迁移。当前交付范围见[实现状态矩阵](docs/IMPLEMENTATION_STATUS.md)，原生验收见[发布证据](docs/EVIDENCE_INDEX.md)。以下保留 2.x–4.x 的版本路线、当时的文件路径和验收记录。
 
 ### v4.4.4: Scheduled Encrypted Backups & Retention Governance
 

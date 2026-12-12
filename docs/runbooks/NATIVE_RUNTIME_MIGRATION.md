@@ -4,8 +4,7 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
-Applies to 4.8.1 contract freeze through 5.0.0. Production mutation authority
-in 4.8.1 remains Python.
+This runbook records the 4.8.1 contract freeze through the 5.0.0 cutover. The released 5.0 topology uses Rust and Go, and the reports bind authority to the release revision. [Current architecture](../ARCHITECTURE.md) · [GA qualification](../../release/native_runtime_5_0_evidence_v1.json)
 
 The native worker's control-key provisioning, scoped gRPC issuance and durable
 signature replay are described in [Native control signer custody](NATIVE_CONTROL_SIGNER.md).
@@ -57,6 +56,9 @@ Stop the original writer first and use explicit disposable or approved migration
 roots. The source must exist; empty inventory requires an explicit `--allow-empty`.
 Neither root may overlap the other. Restore locks/fences, changed bytes, unknown
 candidate contents, symlinks and unfinished generations deny the operation.
+
+
+The mirror handoff and handback commands below are the historical procedures from the [pinned Wave 2 source](../../scripts/archive/README.md). Run those commands in that archived checkout with the intended migration fixtures.
 
 ```powershell
 python scripts/native_mirror_handoff.py --source D:/migration/python-mirror --target D:/migration/rust-mirror --transfer-id mirror-transfer-001 --output D:/migration/mirror-transfer-001.json

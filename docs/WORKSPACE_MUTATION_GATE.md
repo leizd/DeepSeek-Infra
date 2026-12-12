@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> The 5.0 gateway uses the native mutation gate for workspace state. Go has a separate control store. The status below came from the initial porting checkpoint. [Current architecture](ARCHITECTURE.md)
+
 
 Status: **ported and byte-verified; not wired.**
 

@@ -4,43 +4,36 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+DeepSeek Infra 5.0.0 serves the React workspace through the Rust gateway. The Go launcher supervises the gateway, Go control plane and Rust worker. Use a separate data directory for each installation. [Architecture](ARCHITECTURE.md)
 
-Applicable version: v4.8.0.
+## Start with Docker Compose
 
-DeepSeek Infra 4.4.13 uses the React workspace as the default UI and keeps projects, memory, skills, media, browser snapshots, automations, saved items, artifacts and exports in the local runtime root unless you explicitly call an upstream API. Workspace Backup can create plaintext or standard age v1 encrypted Full + Delta chains using a passphrase or X25519 Recovery Identity. Index v3 stores only changed/deleted path operations for Incrementals, while `incremental-v5` writes small Whole payloads and every unmatched CDC payload into snapshot-local packs without publishing plaintext hashes. Remote restore can be frozen into a Contributor/Project projection whose `selectionDigest` is durable across retries; the full logical Merkle chain is always verified while only selected payload bytes are materialized, and unselected contributors are never mutated. Because the remote archive stays a single whole-age object, the API/UI report `networkSelective: false` and never claim network-level selective fetch. The packaged `deepseek-backup` helper uses a bounded persistent worker pool with Python per-file fallback; the optional general Rust sidecar remains disabled by default. A separate stateless MCP stack is available for horizontally scaled code search and durable test tasks, and its Redis-backed durable state can be included through the optional logical-snapshot Contributor.
+Prepare `.env` from `.env.example` and set `DEEPSEEK_API_KEY` if you use DeepSeek as the model provider. The default Compose publishes the gateway on loopback.
 
-## Local Run
+```bash
+cp .env.example .env
+docker compose up -d --build
+curl --fail http://127.0.0.1:8000/healthz
+```
+
+Open `http://127.0.0.1:8000/`. Set `AUTH_TOKEN` in `.env` or retrieve the generated local token from the data volume.
+
+```bash
+docker compose exec deepseek-infra cat /data/.auth-token
+```
+
+The gateway serves the workspace at `/`, the OpenAI-compatible API at `/v1`, MCP at `/mcp` and A2A at `/a2a`. [Deployment and native packages](DEPLOYMENT.md) · [Android APK](APK.md) · [API reference](API.md)
+
+## Data and verification
+
+Docker mounts the `deepseek-data` volume at `/data`. For a native host install, set `DEEPSEEK_INFRA_ROOT` to the intended writable profile. The Rust runtime owns workspace data and the Go control plane owns its SQLite state under `go-control/`. Start upgrades with a verified backup of the profile. [Managed native bootstrap](NATIVE_MANAGED_BOOTSTRAP.md)
+
+From a source checkout, Python runs the offline evaluation and release tools.
 
 ```bash
 python -m pip install -r requirements.txt -r requirements-dev.txt
-npm ci --prefix frontend
-npm run build --prefix frontend
-python app.py
+python evals/runners/run_offline_eval_suite.py --include-agent --strict
+python scripts/production_runtime_inventory.py --check
 ```
 
-Open `http://127.0.0.1:8000` for the workspace.
-
-To run the optional two-instance stateless MCP stack:
-
-```powershell
-$env:MCP_AUTH_TOKEN = '<replace-with-a-long-random-token>'
-docker compose -f docker-compose.stateless-mcp.yml up -d --build
-```
-
-Connect the MCP client to `http://127.0.0.1:8010/mcp`. See [STATELESS_MCP.md](STATELESS_MCP.md) for the five-tool boundary and failover demo.
-
-## Release Smoke
-
-```bash
-python scripts/doctor.py --offline
-python scripts/smoke_ga.py --offline --out docs/evidence/ga-v4.4.13.json
-npm ci --prefix stateless-mcp
-npm run check --prefix stateless-mcp
-python scripts/preflight_release.py --version 4.4.13 --ga
-```
-
-The GA smoke creates an isolated project chain: Project -> Skill -> Media -> Browser Snapshot -> Saved Item -> Artifact -> Automation -> Export.
-
-## Data Location
-
-Set `DEEPSEEK_INFRA_ROOT` to move all writable default-runtime data. Release archives exclude local runtime state such as `.projects`, `.memory`, `.media`, `.automation`, `.generated`, `.local-rag`, `.traces`, `.skills` and secret files. The optional stateless MCP Redis volume is separate and must be backed up or removed independently.
+[Offline evaluations](../evals/README.md) · [Release checklist](RELEASE_CHECKLIST.md)

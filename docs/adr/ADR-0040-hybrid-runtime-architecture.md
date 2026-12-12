@@ -5,7 +5,7 @@
 <!-- docs-language-switcher:end -->
 
 
-- Status: Approved
+- Status: Superseded for production by [ADR-0049](ADR-0049-native-runtime-ownership-inversion.md)
 - Date: 2026-07-11
 - Target: `4.0.0` / `4.0.0-rc.1`
 - Approver: leizd

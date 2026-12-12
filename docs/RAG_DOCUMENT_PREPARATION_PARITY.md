@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> Current `rag-document-preparation-parity` CI consumes frozen compatibility cases for the native implementation. The Python callers and flags below describe the historical contract. [Main CI](../.github/workflows/ci.yml) · [Pinned replay source](../scripts/archive/README.md)
+
 
 DeepSeek Infra 3.7.0 adds an optional Rust delegate for deterministic preparation of text that Python has already parsed. The stable development line remains 3.x. The published `v4.0.0-rc.1` is a historical architecture preview, not the active release target.
 

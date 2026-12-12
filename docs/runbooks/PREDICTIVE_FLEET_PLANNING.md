@@ -4,6 +4,8 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+This runbook preserves the 4.7.6 predictive-control evidence procedure. The current ownership and fresh release reports are listed in the [evidence index](../EVIDENCE_INDEX.md). Run retired Python proof commands from the [pinned archive](../../scripts/archive/README.md).
+
 4.7.6 connects predictive planning to production observations and execution.
 It does not authorize destructive optimizer decisions or cross-fleet writes.
 

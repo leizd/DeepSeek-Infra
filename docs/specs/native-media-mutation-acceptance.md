@@ -4,6 +4,8 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> This is the original migration acceptance contract. Current media evidence is collected in the [native workflows](../NATIVE_CLOUD_VERIFICATION.md), with the earlier Python caller available in the [pinned archive](../../scripts/archive/README.md).
+
 This is an implementation acceptance slice of
 [ADR-0049](../adr/ADR-0049-native-runtime-ownership-inversion.md) and the
 [5.0 native runtime specification](5.0-native-rust-go-runtime.md). It retains

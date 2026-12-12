@@ -4,6 +4,18 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+## 5.0 原生连接
+
+按[入门指南](../GETTING_STARTED.md)启动 Rust 网关。使用 `http://127.0.0.1:8000/mcp` 作为 MCP 服务端地址，并发送 `Authorization: Bearer <local-token>`。无头客户端使用原生网关的 MCP 协议。先调用 `initialize`，再检查 `tools/list`。在互操作报告中记录网关提交、客户端版本与检查结果。
+
+[公开 MCP 接口](../API.md) · [MCP Hub](../MCP_HUB.md)
+
+## 历史客户端示例
+
+下列示例按记录当时的客户端和 Python 服务版本保留。早期服务、桥接 smoke 和演示脚本在[固定归档](../../scripts/archive/README.md)中重放。
+
+<details>
+<summary>查看历史配置与结果</summary>
 
 适用版本：DeepSeek Infra v4.8.0。
 
@@ -79,3 +91,5 @@ python scripts/generate_mcp_client_config.py --client claude --stdio-bridge --to
 - 缺少 `bridge.start`、`mcp.initialize`、`mcp.tools_list`、`mcp.tools_call` 或 `mcp.policy_denial`：`FAIL`。
 
 在 GUI runbook 完成之前，Claude Desktop / Cursor 的 GUI 证据仅作为单独的警告检查项。
+
+</details>

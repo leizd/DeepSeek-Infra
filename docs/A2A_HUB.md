@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> In 5.0 the Rust gateway exposes A2A and the Go control plane owns durable task state. The status and individual probes below record the earlier porting checkpoint. [Current API](API.md) · [Release evidence](EVIDENCE_INDEX.md)
+
 Status: **wired for discovery, Go-owned durable task lifecycle, native chat execution, and SSE.**
 Exact-head CI has not run.
 

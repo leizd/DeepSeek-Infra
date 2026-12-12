@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> Current `rag-parity` CI consumes frozen compatibility cases for the native implementation. The Python callers and flags below describe the historical contract. [Main CI](../.github/workflows/ci.yml) · [Pinned replay source](../scripts/archive/README.md)
+
 
 This document records the deterministic RAG hot-path parity baseline introduced in 3.2.4. It compares one shared fixture against a pure Python reference contract and the live Rust sidecar HTTP routes.
 

@@ -4,6 +4,8 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> This specification preserves the original browser-engine delivery and evidence contract. Use [Browser](../BROWSER.md) for current configuration and [CI](../../.github/workflows/ci.yml) for current qualification.
+
 - Status: Accepted direction, **stages 1–3 implemented and probe-verified locally**
 - Date: 2026-09-20
 - Delivery line: after 4.8.0

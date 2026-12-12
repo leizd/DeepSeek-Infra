@@ -6,7 +6,9 @@
 
 适用版本：v4.8.0。
 
-Release v4.4.13 — **Projected Recovery & Production Remote Restore**。本版让远端恢复冻结为明确的 Contributor/Project 投影：`selectionDigest` 跨重试不可变，跨文件 `parent-range` 依赖进入只读 Support 集，Metadata 平面完整校验而 Payload 平面选择性物化；未选中 Contributor 不被改动。API/UI 如实上报 `networkSelective: false`（Whole-Age Object）。真实 MinIO + 真实 Age Helper + Executor + Slot Commit + Receipt/Catalog + Federated Complete 全链路成为 CI 门禁。根 `VERSION` 仍是版本事实源；正式 PASS 只来自对应提交的 CI 与 exact-merge Evidence。
+适用版本：v5.0.0。
+
+5.0.0 的发布验收已交付，报告绑定 `v5.0.0` 的发布提交。后续候选按自己的提交汇编并校验报告。[5.0.0 交付证据](../release/native_runtime_5_0_evidence_v1.json)
 
 ## 当前原生候选验证
 
@@ -19,7 +21,12 @@ python scripts/check_release_version.py --strict-branch --require-release-note
 python scripts/preflight_release.py --ga --provenance-strict --expected-revision (git rev-parse HEAD) --json
 ```
 
-下列历史流程及其原始检查程序可在 [归档工作区](../scripts/archive/README.md) 重放。
+## 历史发布流程
+
+以下记录涵盖 4.4.13 的投影式恢复和更早的发布验收。复跑命令使用 [归档工作区](../scripts/archive/README.md) 中对应的源版本。
+
+<details>
+<summary>查看历史发布流程</summary>
 
 ## 1. Release Preflight — 版本一致性体检
 
@@ -58,7 +65,7 @@ python scripts/preflight_release.py --version 4.4.13
 
 退出码：`1` 表示有 `FAIL`；GUI、本地模型、第三方生态这类 `WARNING` 不阻断 CI。`--json` 输出机器可读摘要。
 
-实现：[`scripts/preflight_release.py`](../scripts/preflight_release.py)；测试：[`tests/test_preflight_release.py`](../tests/test_preflight_release.py)。
+实现：[`scripts/preflight_release.py`](../scripts/preflight_release.py)；测试：[`tests/test_preflight_release.py`](https://github.com/leizd/DeepSeek-Infra/blob/dcd5ebb832c292826de83fdc49228e1b3ee66085/tests/test_preflight_release.py)。
 
 ## 2. Release Smoke Suite — 一键编排
 
@@ -75,7 +82,7 @@ python scripts/smoke_release.py --with-server --base-url http://127.0.0.1:8000 -
 
 `smoke_release.py` 只编排，不持有新逻辑。任意阶段非零退出则整体退出 `1`。可用 `--skip-doctor` / `--skip-workspace` / `--skip-evals` / `--skip-security` / `--skip-agent` / `--skip-compare` / `--skip-mcp` / `--skip-a2a` 裁剪。
 
-实现：[`scripts/smoke_release.py`](../scripts/smoke_release.py)；测试：[`tests/test_smoke_release.py`](../tests/test_smoke_release.py)。
+实现：[`scripts/smoke_release.py`](https://github.com/leizd/DeepSeek-Infra/blob/dcd5ebb832c292826de83fdc49228e1b3ee66085/scripts/smoke_release.py)；测试：[`tests/test_smoke_release.py`](https://github.com/leizd/DeepSeek-Infra/blob/dcd5ebb832c292826de83fdc49228e1b3ee66085/tests/test_smoke_release.py)。
 
 ## 3. Release Manifest & Checksum — 发布产物证明
 
@@ -801,3 +808,5 @@ npm run smoke:failover --prefix stateless-mcp
 ```
 
 也可以直接用 `python scripts/smoke_release.py --offline` 刷新离线质量证据；本地模型和第三方生态 evidence 需要在具备对应环境时单独补齐。
+
+</details>

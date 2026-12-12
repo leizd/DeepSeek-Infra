@@ -6,7 +6,7 @@
 
 
 ![Version](https://img.shields.io/badge/version-5.0.0-blue)
-![Python](https://img.shields.io/badge/python-3.10%2B-green)
+![Offline Python tooling](https://img.shields.io/badge/python-3.10%2B-green)
 ![Coverage Gate](https://img.shields.io/badge/coverage%20gate-95%25-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-black)
 
@@ -18,9 +18,9 @@ DeepSeek Infra is a local-first Agentic AI infrastructure platform that combines
 
 - All 82 production and client domains in `release/native_runtime_ownership_v1.json` are formally owned by Rust, Go (`CGO_ENABLED=0`), and React/Vite (`current_production_authority: "rust_go"`).
 - Production runtimes and release bundles carry zero Python interpreter, service, or fallback; Python remains strictly for offline compatibility verification, evals, and migration tooling.
-- All 12 Go control domains, 40 Rust durable stores, 28 full-stack zero-Python feature categories, and real 5-MinIO provider recovery + two-fleet signed federation pass against real native binaries.
+- The ownership inventory assigns 21 control domains to Go and 40 durable data stores to Rust. The release evidence covers native full-stack workloads, real MinIO provider recovery and two-fleet signed federation.
 
-## 4.8.0 at a glance
+## Historical baseline 4.8.0
 
 - Gate A was completed before Federation writes: schedule identity and long-running
   runner ownership are proven under a real process kill.
@@ -71,7 +71,7 @@ The standalone MCP stack uses its own Compose file.
 
 ```bash
 docker compose -f docker-compose.stateless-mcp.yml up -d
-curl http://127.0.0.1:8080/health
+curl http://127.0.0.1:8010/healthz
 ```
 
 Run the offline evaluation and tooling checks from the repository root.

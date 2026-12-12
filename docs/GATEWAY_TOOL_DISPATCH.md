@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> The seam tests below are native porting measurements. Production enforcement and verification are recorded in the [current security model](THREAT_MODEL.md) and [evidence index](EVIDENCE_INDEX.md).
+
 
 Status: **seam ported and byte-verified; all 18 branches now run.**
 `browser_*` is the safety gate + static HTML controller (see

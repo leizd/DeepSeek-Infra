@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> The 5.0 Rust gateway serves reminders. The status below records the pre-wiring store port. [Native data routes](DATA_ROUTES.md) · [Ownership](../release/native_runtime_ownership_v1.json)
+
 
 Status: **ported and byte-verified; not wired.**
 

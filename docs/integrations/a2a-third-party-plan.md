@@ -4,6 +4,16 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+## 5.0 原生互操作
+
+Rust 网关公开 Agent Card 和 `/a2a`，Go 控制面持有耐久任务状态。验证第三方 peer 时，从实际网关读取 `/.well-known/agent-card.json`，再用受支持的请求验证任务与流式事件。记录双方版本、候选提交和实际结果。[A2A Hub](../A2A_HUB.md) · [公开 API](../API.md)
+
+## 历史 Peer 与验收
+
+下列 Peer、脚本和验收记录属于早期 Python 运行时。要复跑原始互操作用例，使用[固定归档](../../scripts/archive/README.md)。
+
+<details>
+<summary>查看历史步骤和结果</summary>
 
 适用版本：DeepSeek Infra v4.8.0。
 
@@ -116,3 +126,5 @@
 - SSE 最终事件必须是 `kind=status-update` 且 `final=true`，否则 `sseFinalEvent` FAIL。
 - 如果外部 peer 只实现 `send` / `get`，可以先归类为 adapter path；不要把不完整结果写成 `status=PASS`。
 - CI 默认不启动真实第三方 server；release preflight 对缺失 evidence 只给 WARNING，适合在具备环境的本机补证据。
+
+</details>

@@ -4,6 +4,16 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+## 5.0 原生客户端
+
+Rust 网关在 `MCP_CLIENT_ENABLED=1` 且配置 `MCP_CLIENT_SERVERS` 时发现已配置的外部 MCP 工具。启动原生服务后，用带本地 token 的 `GET /api/mcp/external/tools` 核对外部工具目录。工作区策略继续约束工具执行。[原生外接路由](../../rust/crates/deepseek-gateway/src/external_mcp_routes.rs) · [部署](../DEPLOYMENT.md)
+
+## 历史互操作记录
+
+下列 SSE、测试伙伴与 Python smoke 记录在[固定归档](../../scripts/archive/README.md)中可重放。
+
+<details>
+<summary>查看历史伙伴和验收结果</summary>
 
 适用版本：DeepSeek Infra v4.8.0。
 
@@ -117,3 +127,5 @@ python scripts/smoke_mcp_compat.py --external-server-url http://127.0.0.1:9001/m
 - 本次验证的 partner 使用**官方 MCP Python SDK** 构建，是真实的 MCP 协议实现（非手写 mock），但它不是第三方**产品**（如 GitHub MCP server、Slack MCP server 等）。它的价值在于验证 DeepSeek Infra 与官方 SDK 的 Streamable HTTP transport 真正互通。
 - 验证在 Windows 11 本地完成；未在 CI 环境中自动执行（CI 不安装 `mcp` 包）。
 - Session 管理（`Mcp-Session-Id`）、`MCP-Protocol-Version` header 和 `notifications/initialized` 通知均由 `MCPClient` 自动处理。
+
+</details>

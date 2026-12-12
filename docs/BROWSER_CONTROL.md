@@ -106,6 +106,13 @@ type is supported.
 
 ## Verification
 
+Current CI exercises the Rust browser engine, the gateway and Chromium against real fixtures in `native-browser-engine`. [Native browser configuration](BROWSER.md) · [Main CI](../.github/workflows/ci.yml)
+
+<details>
+<summary>Historical verification</summary>
+
+Use the [pinned Python archive](../scripts/archive/README.md) for the older commands and fixtures.
+
 Offline smoke:
 
 ```bash
@@ -129,3 +136,5 @@ Preflight checks `docs/evidence/browser-v<version>.json` for:
 - snapshot to Media
 - snapshot to RAG
 - audit log
+
+</details>

@@ -111,7 +111,16 @@ The Skill runner expands media IDs into segment/citation context before invoking
 
 ## Evidence
 
+Current CI runs native media checks, including reads and writes against the native gateway. See the current verifier roster and device reports. [Rust cloud verification](NATIVE_CLOUD_VERIFICATION.md) · [Android evidence](APK.md)
+
+<details>
+<summary>Historical verification</summary>
+
+Use the [pinned Python archive](../scripts/archive/README.md) for the older commands and fixtures.
+
 ```bash
 python scripts/smoke_media.py --offline --out docs/evidence/media-v2.9.1.json
 python evals/runners/run_media_eval.py --strict --out evals/reports/media-v2.9.1.json
 ```
+
+</details>

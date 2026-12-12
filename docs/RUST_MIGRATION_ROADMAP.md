@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> Historical 3.x/4.x Rust Core rollout. Use the [5.0 deployment guide](DEPLOYMENT.md) for current operations and the [pinned archive](../scripts/archive/README.md) to replay the original commands.
+
 
 This document records the incremental path to stable `4.0.0`, promoted from the validated `4.0.0-rc.2` Python-first hybrid candidate after its observation period. The promotion does not change runtime ownership or defaults.
 

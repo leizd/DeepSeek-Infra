@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> Historical 4.x hybrid-runtime runbook. Use the [5.0 deployment guide](DEPLOYMENT.md) for current operations and the [pinned archive](../scripts/archive/README.md) to replay the original commands.
+
 
 This runbook covers day-to-day operation of the stable DeepSeek Infra 4.0.3 Python-first hybrid runtime: how to start or containerize the optional Rust sidecar, verify the complete hybrid system, enable individual delegates, understand fallback behavior, troubleshoot failures, and roll back to the Python-only runtime.
 

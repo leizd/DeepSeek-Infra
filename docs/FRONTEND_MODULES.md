@@ -23,7 +23,7 @@
 
 4.4.5 的 Frontend Replica Mirror 上传由 `backupMirror.ts` 做标签页 Leader Election：`localStorage` 租约 + `BroadcastChannel` 心跳，只有 Leader 收集 Envelope 并携带 `clientReplicaId` / 单调 `clientSequence` / `expectedHeadGenerationId`；Restore Fence 冻结上传，离线指数退避，成功后广播 `generationId`。既有 Bundle 预算不提高。
 
-服务端不再提供旧前端路由或环境变量回滚。`static/ui/index.html` 缺失时，本地启动、Android、PyInstaller、Docker、发布 ZIP、release smoke 与 preflight 都会硬失败，并提示运行 `scripts/build_frontend.py`。
+Rust 网关从 `/` 服务 React 界面。本机开发可用 `npm run build --prefix frontend` 生成 `static/ui/index.html`。Docker 与 Android 构建各自打包同一套前端资产。[原生部署](DEPLOYMENT.md) · [Android 构建](APK.md)
 
 ## React source boundaries
 
@@ -36,7 +36,7 @@
 | Chat UI | `frontend/src/features/chat/`, `frontend/src/features/composer/` | Message flow, generation controls, editing, quoting and composer actions |
 | Agent / Activity | `frontend/src/features/agent-run/`, `frontend/src/features/activity/` | Durable runs, plan confirmation, timeline and diagnostics presentation |
 | Trace | `frontend/src/features/trace/`, `frontend/src/features/diagnostics/` | Routed Trace detail, shared summary/tree/waterfall/category/error views and drawer integration |
-| Workspace | `frontend/src/features/workspace/`, `frontend/src/features/projects/`, `frontend/src/features/skills/`, `frontend/src/features/memory/`, `frontend/src/shared/runUiAction.ts`, `frontend/src/shared/useActionLocks.ts` | Typed feature registry, intent preload, active surface host, Projects/Skills/Memory workflows and contained retry/dispatch |
+| Workspace | `frontend/src/features/workspace/`, `frontend/src/features/projects/`, `frontend/src/features/skills/`, `frontend/src/features/memory/`, `frontend/src/shared/runUiAction.ts`, `frontend/src/shared/useEntityActionLocks.ts` | Typed feature registry, intent preload, active surface host, Projects/Skills/Memory workflows and contained retry/dispatch |
 | Platform features | `frontend/src/features/attachments/`, `frontend/src/features/file-reader/`, `frontend/src/features/reminders/`, `frontend/src/features/speech/` | Uploads, previews, Share Target, reminders, speech and selection quote |
 | Styling | `frontend/src/shared/styles/app.css`, `frontend/src/shared/styles/workspace-drawer-frame.css`, feature-owned `*.css` | Initial chat/frame styles plus deferred Workspace and Trace stylesheets |
 
@@ -77,4 +77,4 @@ Legacy retirement does not remove static assets with independent consumers:
 | `static/vendor/inter/` | Self-hosted font assets |
 | `static/vendor/katex/` | Self-hosted vendor assets kept for compatible document rendering |
 
-`tests/test_frontend_runtime_contract.py` prevents both the retired legacy entry and standalone Trace Viewer files from returning. React component tests, Service Worker behavior tests, the Vite bundle contract and the Chromium evidence gate additionally lock cold-load deferral, preload/query separation, cross-Provider Memory exclusion, truthful and isolated chunk recovery, immutable identity matching, controller-only warmup, resumable multi-tab caching, A→B→C Lease retention/pruning and the existing Trace/Mutation safety contracts.
+The [frontend bundle contract](../tests/test_frontend_bundle_contract.py) checks the current React build. React component tests, Service Worker behavior tests, the Vite bundle contract and the Chromium evidence gate additionally lock cold-load deferral, preload/query separation, cross-Provider Memory exclusion, truthful and isolated chunk recovery, immutable identity matching, controller-only warmup, resumable multi-tab caching, A→B→C Lease retention/pruning and the existing Trace/Mutation safety contracts.

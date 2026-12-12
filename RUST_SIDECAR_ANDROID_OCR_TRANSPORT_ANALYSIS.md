@@ -4,6 +4,8 @@
 [中文](README.md) / [English](README.en.md)
 <!-- docs-language-switcher:end -->
 
+> 历史 4.x 传输分析。当前 Android 由原生启动器、Rust/Go 服务和 ML Kit 平台 OCR 组成。[5.0 Android](docs/APK.md)
+
 
 > 分析基准：工作区 `D:\deepseek` 当前工作树（`VERSION` 主线 4.8.0，4.4.15 基础切片已在树内）。
 > 方法：以源码与 `docs/ARCHITECTURE.md`、`docs/adr/ADR-0040-*` 为准，逐文件核对，不引用规划中的能力。

@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> Historical 3.1.x hybrid release criteria. Use the [5.0 deployment guide](DEPLOYMENT.md) for current operations and the [pinned archive](../scripts/archive/README.md) to replay the original commands.
+
 
 This checklist is the go/no-go gate for the hybrid Rust runtime line through the 3.2.5 RC-readiness audit. It verifies that Rust integration is stable and safely disabled by default, then feeds those facts into the separate 4.0 RC blocker matrix.
 

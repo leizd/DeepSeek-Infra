@@ -4,6 +4,8 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+This runbook preserves the 4.7.4 coordination and proof procedure. Current Rust/Go provider, lease and recovery qualification is reported by [native transport CI](../NATIVE_S3_TRANSPORT.md). Run retired Python proof commands from the [pinned archive](../../scripts/archive/README.md).
+
 
 ## 1. Overview & Architecture
 

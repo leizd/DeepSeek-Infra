@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> 当前评测使用 `evals/runners/` 和主 CI。下面按版本记录的 Python release smoke 属于[历史归档](../scripts/archive/README.md)，现行证据汇编见[发布检查单](RELEASE_CHECKLIST.md)。
+
 
 适用版本：v4.8.0。
 

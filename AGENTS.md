@@ -15,7 +15,7 @@ Executable config (CI, `pyproject.toml`, requirements) is the source of truth; t
   - `go/` — module `github.com/leizd/DeepSeek-Infra/go` (Go 1.27, `CGO_ENABLED=0`). `cmd/deepseek-launch` supervises the native process tree (`deepseekd`, `deepseek-worker`, `deepseek-gateway`) on server, Windows/macOS desktop, and Android; `cmd/deepseekd` is the authoritative control-plane runtime on `:8090` (plus `:8092` A2A control RPC) owning `go-control/` SQLite (21 control domains); `go/internal/shadow` remains for offline parity verification.
   - `frontend/` — React + TypeScript + Vite build served exclusively at `/`. Generated assets are emitted into the gitignored `static/ui/`; build with `npm run build --prefix frontend` and never hand-edit that output. Startup and packaging require `static/ui/index.html`.
   - `android/` — Android Studio project packaging the four native Go/Rust binaries (`libdeepseek_{launch,control,worker,gateway}.so`) for `arm64-v8a` and `x86_64` with zero Python and ML Kit platform OCR.
-  - `stateless-mcp/` — standalone TypeScript + Redis MCP task plane on its own Compose stack.
+  - `stateless-mcp/` — standalone Rust `deepseek-stateless-mcp` service with Redis on its own Compose stack. The TypeScript implementation supports parity checks and failover probes.
 - **Offline Python toolkit.** `evals/` and `deepseek_infra/infra/evaluation/` own scoring and the RAG, security, and Agent reference implementations. `scripts/` and `deepseek_infra/infra/diagnostics/` own evidence, release, and device checks. `scripts/control_plane_shadow.py` and `scripts/native_codegen.py` own cross-language contract checks. `scripts/production_runtime_inventory.py --check` enforces the source budget and rejects retired production entries.
   - **Frozen vectors.** Rust and Go consume the checked-in compatibility corpora. Historical Python expectations and compatibility verifiers are pinned by the [archive instructions](scripts/archive/README.md). Docker and device jobs execute current native artifacts and report the tested revision.
 
@@ -133,7 +133,7 @@ pytest --cov --cov-fail-under=95.0 -p no:cacheprovider
 node --check static/vendor/katex/katex.min.js
 ```
 
-- Python 3.10+ (CI matrix: 3.10 / 3.11 / 3.12). `mypy` targets `python_version="3.10"`.
+- Python 3.10+ for the offline toolkit. CI runs 3.12 on pull requests and 3.10 / 3.11 / 3.12 on branch and dispatched runs. `mypy` targets `python_version="3.10"`.
 - Node 22.12+ is required for the Vite frontend; CI uses Node 24 and the committed `frontend/package-lock.json`.
 - Python coverage tests are offline and use fixture inputs. Real MinIO transport, two-fleet federation, and Go recovery are verified by the `native-s3-transport` job.
 - `VERSION` at repo root is the canonical release version; `python scripts/check_release_version.py` enforces consistency (CI gate `release-version`).

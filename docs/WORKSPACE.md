@@ -176,6 +176,13 @@ project-export.zip
 
 ## Evidence
 
+工作区的生产路由与持久状态由 Rust 管理，Go 持有其控制状态。当前原生容器工作负载核对 Projects、Skills、Media、导出与跨进程状态。 [架构](ARCHITECTURE.md) · [发布证据](EVIDENCE_INDEX.md)
+
+<details>
+<summary>Historical verification</summary>
+
+Use the [pinned Python archive](../scripts/archive/README.md) for the older commands and fixtures.
+
 Workspace Core smoke 是离线的，不需要 API key 或网络：
 
 ```bash
@@ -202,7 +209,9 @@ python scripts/smoke_workspace.py --offline --out docs/evidence/workspace-v2.9.1
 }
 ```
 
-`scripts/preflight_release.py --version 2.6.8` 会把 `workspace_core_evidence` 作为硬检查。`scripts/smoke_release.py --offline` 默认会先跑 Workspace Core smoke 与 Skill System smoke，再跑 eval / security / agent / baseline compare。
+2.6.8 的 Python smoke 和版本体检可以在[归档版本](../scripts/archive/README.md)查看。5.0 的证据按[发布检查单](RELEASE_CHECKLIST.md)汇编。
+
+</details>
 
 ## 3.0 Workspace Home and Provenance
 

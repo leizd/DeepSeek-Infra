@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> Historical 4.0 release-candidate checks. Use the [5.0 deployment guide](DEPLOYMENT.md) for current operations and the [pinned archive](../scripts/archive/README.md) to replay the original commands.
+
 
 This checklist governs the `4.0.0-rc.2` freeze from the verified `3.10.0` hybrid runtime baseline. `v4.0.0-rc.1` is superseded and retained only as a historical architecture preview; it must not be promoted directly to stable. This PR creates neither a tag nor a GitHub Release.
 

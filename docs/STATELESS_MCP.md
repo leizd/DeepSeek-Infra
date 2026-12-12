@@ -5,7 +5,7 @@
 <!-- docs-language-switcher:end -->
 
 
-适用版本：v4.8.0。
+适用版本：v5.0.0。
 
 `stateless-mcp/` 是可横向扩展的独立 MCP 服务。生产进程是 Rust 二进制 `deepseek-stateless-mcp`：每个 HTTP 请求都不在进程内保存客户端会话，任务状态放在 Redis。`stateless-mcp/src` 的 TypeScript 实现保留为行为对照和故障演练客户端，不进入生产镜像。网关自己的 `POST /mcp` 仍是另一套工具面。
 
@@ -41,11 +41,11 @@ MCP 握手、连接和客户端身份不写入进程内 Map，也不依赖粘性
 |---|---|---|
 | `server_info` | 只读 | 返回实例 ID、`clientSessionState=none` 和任务存储类型 |
 | `code_search` | 只读 | 在工作区内调用 `rg` 做定界的字面量搜索 |
-| `start_test_run` | 写入、幂等 | 创建持久 pytest 任务；必须提供 `idempotencyKey` |
+| `start_test_run` | 写入、幂等 | 创建持久测试任务，要求 `idempotencyKey` |
 | `get_task` | 只读 | 查询任务、租约所有者、尝试次数和结果 |
 | `query_logs` | 只读 | 按流、包含文本和最大行数查询持久任务日志 |
 
-`start_test_run` 不接受任意 shell 字符串。目标路径必须位于 `MCP_WORKSPACE_ROOT`，pytest 参数作为独立 argv 传入并使用 `shell=false`。同一个幂等键和相同参数返回原任务；同一个键配不同参数会返回工具错误。
+`start_test_run` 由管理员配置的 `MCP_TASK_PROGRAM` 执行。程序接收固定的 pytest 参数和 `MCP_WORKSPACE_ROOT` 内的目标路径，服务以独立参数启动进程。标准镜像只包含 Rust 服务，未配置程序的测试任务会记录 `task program is not configured`。相同幂等键和相同参数返回原任务。
 
 ## 启动双实例
 

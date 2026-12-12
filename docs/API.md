@@ -213,7 +213,7 @@ MCP（Model Context Protocol）JSON-RPC 2.0 端点：一次 POST 一条 JSON-RPC
 
 v2.2.1 起，外接方向不只做 client 回环：`MCP_CLIENT_ENABLED=1` + `MCP_CLIENT_SERVERS` 配置后，外部 MCP server 的 `tools/list` 会被桥接进本地 Agent 工具面，工具名统一为 `mcp__<server>__<tool>`。这些 bridged tools 继续走 Tool Policy、审批、结果清洗和审计；高风险或 destructive / sensitive schema 的外部工具会触发确认。`GET /api/mcp/external/tools` 返回外部 server 可用性、bridged name、risk、network/filesystem 标记和 requiresApproval，便于上线前核对工具面。v2.2.2 起，`/mcp tools/call` 调外部 bridged tool 与 Agent 调用链共享 executor 内部的防御式 `ToolPolicy.evaluate()`，远端 `isError: true` 会映射为本地 `ok: false` / `upstream_tool_error`，`network` / `filesystem` 外部工具也会扫描通用 URL/path 参数。
 
-v2.2.5 起，兼容性冒烟入口为 `python scripts/smoke_mcp_compat.py --token <local-token>`；它会验证 `initialize`、`tools/list`、`tools/call`、policy gate 和 `/api/mcp/external/tools`。真实第三方 Streamable HTTP MCP server 可用 `--external-server-url <url>` 做单独握手和 `tools/list` smoke。
+当前 MCP 协议对照由主 CI 的 `mcp-protocol-parity` 作业验证。历史第三方互操作结果按当时版本记录。[MCP Hub](MCP_HUB.md) · [兼容性记录](COMPATIBILITY.md)
 
 ### GET `/api/mcp/external/tools`
 
@@ -269,7 +269,7 @@ v2.2.5 起，兼容性冒烟入口为 `python scripts/smoke_mcp_compat.py --toke
   - `tasks/resubscribe`：用已有 `id` 重新接入 SSE；可带 `afterChunkIndex`，只补发该游标之后的 artifact chunks，并继续推送状态直到终态。
   - `tasks/get`（可带 `historyLength`）/ `tasks/cancel` / `tasks/list`：任务查询、取消（云端请求可能无法硬中断，但结果会被丢弃并记录 `discardedResult`）与最近任务列表。
 - 任务状态机：`submitted -> working -> completed | failed | canceling -> canceled`；快照持久化在 `.a2a/`，重启后磁盘上残留的非终态任务读取时标记 `failed`。错误码：`-32001` 任务不存在、`-32002` 任务不可取消，其余同 JSON-RPC 标准。
-- 兼容性冒烟：`python scripts/smoke_a2a_compat.py --token <local-token>` 会按 Agent Card、`message/send`、`message/stream`、`tasks/resubscribe`、`tasks/cancel` 走一遍 live contract；离线回归见 `tests/test_a2a_compat_contract.py`。
+- Go 控制面与 Rust 门面负责 A2A 会话及任务状态。验收用当前原生测试，早期第三方记录按来源提交保留。[A2A Hub](A2A_HUB.md) · [兼容性记录](COMPATIBILITY.md)
 
 ## GET `/api/taint`（Context Taint 防火墙，v2.1.5）
 
@@ -1109,7 +1109,7 @@ Incremental Policy 的 `scanWorkers`（1–16，默认不超过 4）和 `maxInFl
 
 ## 独立无状态 MCP 服务（v4.4.2）
 
-这是 `stateless-mcp/` 提供的专用服务，不属于默认 FastAPI 端口，也不替换上面的 Python MCP Tool Hub。默认 Compose 拓扑如下：
+独立 Rust `deepseek-stateless-mcp` 服务使用自己的 Compose 与 Redis，工作区 `/mcp` 由 Rust 网关提供。独立拓扑如下：
 
 | 地址 | 用途 | 鉴权 |
 | --- | --- | --- |
@@ -1124,13 +1124,13 @@ Incremental Policy 的 `scanWorkers`（1–16，默认不超过 4）和 `maxInFl
 | --- | --- |
 | `server_info` | 返回实例、Redis 与任务租约配置，不创建持久任务。 |
 | `code_search` | 在 `MCP_WORKSPACE_ROOT` 内运行固定字符串代码搜索，并限制文件数、输出行数与字节数。 |
-| `start_test_run` | 创建或返回一个 Redis 持久 pytest 任务；不接受任意 shell 字符串，目标必须位于工作区内。非幂等执行要求 `idempotencyKey`。 |
+| `start_test_run` | 创建或返回 Redis 持久测试任务，要求 `idempotencyKey`。由管理员配置的 `MCP_TASK_PROGRAM` 执行工作区内的测试目标。 |
 | `get_task` | 查询任务状态、owner、lease、attempts、结果摘要或失败信息。 |
 | `query_logs` | 从 Redis 读取指定任务的有界日志窗口。 |
 
 任务状态保存在 Redis，而不是实例内存。运行实例定期续租；实例退出后，其他实例在租约过期时重新认领。所有完成转换都校验 owner 和 fencing token，已失去租约的旧实例不能提交迟到结果。相同幂等键和相同参数返回同一任务；相同键与不同参数返回工具错误，避免把误重试静默解释为新执行。
 
-配置 `MCP_INTERNAL_BACKUP_TOKEN` 后，Python Workspace Backup 可通过实例直连地址使用内部逻辑快照协议：
+配置 `MCP_INTERNAL_BACKUP_TOKEN` 后，Rust 工作区备份可通过实例直连地址使用内部逻辑快照协议：
 
 | Method | Path | 作用 |
 | --- | --- | --- |

@@ -83,6 +83,13 @@ Runtime data in `.automation` is gitignored and excluded from release archives.
 
 ## Evidence
 
+Current verification runs the native full-stack workload and platform checks. Those reports bind the actual binaries and source revision. [Release evidence](EVIDENCE_INDEX.md)
+
+<details>
+<summary>Historical verification</summary>
+
+Use the [pinned Python archive](../scripts/archive/README.md) for the older commands and fixtures.
+
 Offline smoke:
 
 ```bash
@@ -96,3 +103,5 @@ python evals/runners/run_automation_eval.py --strict --out evals/reports/automat
 ```
 
 Release preflight has required Automation Runtime evidence since v2.9.0. For v2.9.1, `docs/evidence/automation-v2.9.1.json` must also prove browser check change detection, fixture path blocking, cron step/range matching, daily run limits, retry backoff, timeout evidence, rerun and template creation.
+
+</details>

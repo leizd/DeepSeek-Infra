@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> This records the original tool-round parity checkpoint. The 5.0 request path is described in the [architecture](ARCHITECTURE.md), with current results in the [evidence index](EVIDENCE_INDEX.md).
+
 
 Status: **layer 1 implemented and byte-verified; the non-streaming route now runs
 the tool loop (`chat_tool_loop`, see `GATEWAY_TOOL_DISPATCH.md`); streaming stays

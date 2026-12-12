@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+**5.0 runtime.** The Rust gateway owns the public listener. The route notes below preserve native-port measurements and comparisons with the frozen Python runtime. Product routes and current setup are listed in the [API reference](API.md) and [architecture](ARCHITECTURE.md).
+
 Status: **ported and wired on the native edge.** These routes were
 `503 GO_CONTROL_PROXY_NOT_READY` (the Go `/api/*` catch-all with no Go control plane
 configured). They are now registered ahead of that catch-all. `/api/file-text`

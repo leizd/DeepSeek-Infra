@@ -4,6 +4,8 @@
 [中文](../../../README.md) / [English](../../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> These vectors remain frozen. The named Python oracle and test file are replayed from the [archived source](../../../scripts/archive/README.md).
+
 This additive corpus freezes `control-mutation-request-v2`, the versioned
 revision of the authenticated control mutation contract that carries a **record
 body** and the `apply-mutation` operation. It contains a public RFC 8032 test

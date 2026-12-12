@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> The Rust gateway owns project data in the 5.0 production profile. The read and migration measurements below describe the earlier checkpoint. [Workspace](WORKSPACE.md) · [Ownership](../release/native_runtime_ownership_v1.json)
+
 
 Status: **E1/E2 reads are wired into native tool dispatch; Workspace project
 reads are also wired into the native public HTTP router.** Project mutation

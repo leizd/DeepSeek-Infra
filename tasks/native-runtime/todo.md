@@ -1,3 +1,5 @@
+> **5.0.0 outcome.** The [ownership inventory](../../release/native_runtime_ownership_v1.json) records Rust/Go production authority and the [GA assessment](../../release/native_runtime_5_0_evidence_v1.json) records delivery on the v5.0.0 release revision. The entries below are historical checkpoints. Use the [current architecture](../../docs/ARCHITECTURE.md) and revision-bound reports for subsequent work.
+
 <!-- native checkpoint 2026-11-05 retained media values -->
 
 Whole product migration remains ACTIVE / NOT_READY. All original server,

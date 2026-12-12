@@ -4,6 +4,8 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+The typed-proof CLI examples below run in the archived verifier checkout. Current provider and federation evidence comes from the same-revision [native S3 workflow](../NATIVE_S3_TRANSPORT.md). Run retired Python proof commands from the [pinned archive](../../scripts/archive/README.md).
+
 适用版本：v4.8.0 候选实现。
 
 本手册覆盖 Fleet federation root、在线 signer、Peer Trust、Receiver ingress、

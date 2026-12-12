@@ -7,9 +7,26 @@
 
 Applicable version: v5.0.0.
 
-## 5.0.0 native Rust/Go runtime evidence boundary (Release Candidate)
+## 5.0.0 native Rust/Go release evidence
 
-All 82 production and client runtime domains in `release/native_runtime_ownership_v1.json` have completed evidence-gated formal ownership promotion (`current_production_authority: "rust_go"`). Final 5.0.0 GA readiness requires all four workflows (`ci.yml`, `rust-cloud.yml`, `native-windows-cloud.yml`, `native-android-cloud.yml`), physical Android `arm64-v8a` device verification, and fail-closed `release/native_runtime_5_0_evidence_v1.json` assembly on the exact same `5.0.0` candidate SHA.
+The ownership inventory assigns all 82 production and client domains to Rust, Go and TypeScript. The GA assessment reports `DELIVERED` for `v5.0.0` at `ebd3b5be`. A later candidate qualifies with its own source revision, required CI, desktop and Android evidence, physical `arm64-v8a` device result and package checksums. [Ownership](../release/native_runtime_ownership_v1.json) · [GA assessment](../release/native_runtime_5_0_evidence_v1.json)
+
+| Evidence | Current entry |
+| --- | --- |
+| Native transport and recovery | `native-s3-transport` on real MinIO, including two-fleet signed federation and Go recovery |
+| Native Docker, coverage and protocol parity | Main `ci.yml`, including evidence assembly and release package validation |
+| Rust workspace and processes | `rust-cloud.yml` and its source-bound checks and coverage artifacts |
+| Windows and Android | Platform workflow reports, with separate physical Android qualification |
+| Offline references and evals | `evals/runners/run_offline_eval_suite.py`, security corpus and frozen protocol fixtures |
+
+[Cloud reports](NATIVE_CLOUD_VERIFICATION.md) · [Release checklist](RELEASE_CHECKLIST.md) · [Evidence collector](../scripts/collect_native_cloud_evidence.py)
+
+## Historical evidence
+
+The following release evidence is retained at its original source revision. Replay its commands from the [pinned archive](../scripts/archive/README.md).
+
+<details>
+<summary>Earlier evidence contracts and reports</summary>
 
 ## 4.8.0 signed federation evidence boundary (candidate complete)
 
@@ -454,3 +471,5 @@ The stateless MCP service is validated by workflow checks rather than a committe
 - Release archive: `dist/deepseek-infra-4.4.13.zip`, its `.sha256`, `.manifest.json` and final preflight report.
 
 No 4.4.13 Evidence is generated or committed from a dirty working tree. Formal PASS claims belong to the exact-merge CI assembly and its downloadable artifacts.
+
+</details>
