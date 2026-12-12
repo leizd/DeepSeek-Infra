@@ -37,7 +37,18 @@ EDGE_MODEL_NAME=llama/local
 node scripts/provision_local_ai_models.mjs /path/to/native-bundle
 ```
 
-下载约 1.6 GB。脚本校验固定版本的 llama.cpp、对话模型、多语言向量模型和重排模型，再将完整文件写入发行包的 `local-ai/`。移动整个发行包即可在离线主机上运行，启动器会自动加载模型包。Android 需要按 ABI 打包原生模型服务并安装模型文件。[模型资产与校验值](../release/local_ai_model_pack_v1.json)
+下载约 1.6 GB。脚本校验固定版本的 llama.cpp、对话模型、多语言向量模型和重排模型，再将完整文件写入发行包的 `local-ai/`。移动整个发行包即可在离线主机上运行，启动器会自动加载模型包。[模型资产与校验值](../release/local_ai_model_pack_v1.json)
+
+### Android 离线模型版
+
+准备模型时使用与项目一致的 Android NDK 27.3。构建命令生成 `arm64-v8a` 和 `x86_64` 的原生模型服务，两种 ABI 共用一组 GGUF 权重。
+
+```text
+node scripts/provision_android_local_ai.mjs /path/to/ndk/27.3.13750724 /path/to/android-local-ai
+gradle -p android -PdeepseekLocalAiPack=/path/to/android-local-ai :app:assembleDebug
+```
+
+安装此 APK 后，应用会校验并流式解包模型，再通过 Go 启动器加载设备对应的 ABI 配置。工作台出现本地模型后即可离线对话。手动运行 `native-android-cloud.yml` 时启用 `local_ai_models`，会在关闭设备网络的模拟器上执行文件上传、跨语言检索和真实 GGUF 对话。
 
 ### 自定义模型包
 

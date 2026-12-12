@@ -19,7 +19,7 @@ for directory in (ROOT, ROOT / "scripts"):
     if str(directory) not in sys.path:
         sys.path.insert(0, str(directory))
 
-from scripts.build_android_native import expected_android_go_compatibility, source_identity  # noqa: E402
+from scripts.build_android_native import expected_android_go_compatibility, sha256_stream, source_identity  # noqa: E402
 from scripts.check_native_android_package import inspect_package  # noqa: E402
 
 APPLICATION = "com.deepseek.mobile.nativeverify"
@@ -27,7 +27,8 @@ RUNNER = APPLICATION + ".test/androidx.test.runner.AndroidJUnitRunner"
 
 
 def digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return sha256_stream(stream)
 
 
 def cloud_context(commit: str) -> dict[str, str]:
@@ -43,10 +44,12 @@ def cloud_context(commit: str) -> dict[str, str]:
     return context
 
 
-def instrumentation_cases(root: Path) -> set[str]:
-    directory = root / "android/app/src/androidTest/java"
+def instrumentation_cases(root: Path, local_ai_models: bool = False) -> set[str]:
+    directories = [root / "android/app/src/androidTest/java"]
+    if local_ai_models:
+        directories.append(root / "android/app/src/localAiAndroidTest/java")
     cases: set[str] = set()
-    for path in sorted(directory.rglob("*.java")):
+    for path in sorted(path for directory in directories for path in directory.rglob("*.java")):
         source = path.read_text(encoding="utf-8")
         methods = re.findall(r"@Test(?:\([^)]*\))?\s+public\s+void\s+(\w+)\s*\(", source)
         if not methods:
@@ -61,6 +64,8 @@ def instrumentation_cases(root: Path) -> set[str]:
             cases.add(case)
     if not cases:
         raise ValueError("Missing Android instrumentation inventory")
+    if local_ai_models and "com.deepseek.mobile.NativeLocalAiIntegrationTest#bundledModelsChatAndRetrieveWithConnectivityDisabled" not in cases:
+        raise ValueError("Missing Android offline model instrumentation")
     return cases
 
 
@@ -195,9 +200,13 @@ def build_report(root: Path, apk: Path, test_apk: Path, commit: str) -> dict[str
     # APK hash binds this exact manifest and every retained executable hash.
     if json.dumps(package.get("goCompatibility"), sort_keys=True) != json.dumps(expected_android_go_compatibility(), sort_keys=True):
         raise ValueError("Packaged Android Go standard-library variant is missing or unreviewed")
+    local_ai_models = package.get("localAiModels") is True
+    requested_pack = os.environ.get("DEEPSEEK_ANDROID_MODEL_PACK")
+    if requested_pack is not None and requested_pack != str(int(local_ai_models)):
+        raise ValueError("Packaged Android models differ from the workflow input")
     return {"schemaVersion": 1, "kind": "native-android-cloud-build-v1", "status": "PASS", "sourceCommit": commit,
             "sourceIdentity": identity, "workflow": cloud_context(commit), "runtimeApkSha256": digest(apk), "testApkSha256": digest(test_apk),
-            "instrumentationCases": sorted(instrumentation_cases(root)), "packageInspection": package,
+            "instrumentationCases": sorted(instrumentation_cases(root, local_ai_models)), "packageInspection": package,
             "instrumentationCustodyProbeSha256": custody_probe_hashes(apk, test_apk), "custodyFixtureInProduct": False,
             "deviceExecutionVerified": False, "releaseQualified": False, "fullMigrationQualified": False}
 
@@ -242,7 +251,8 @@ def run_device(args: argparse.Namespace) -> int:
     output.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {"schemaVersion": 1, "status": "FAIL", "sourceCommit": args.expected_commit,
                               "checkedAt": datetime.now(timezone.utc).isoformat(), "emulatorApiLevel": args.api_level,
-                              "deviceExecutionVerified": False, "releaseQualified": False, "fullMigrationQualified": False,
+                              "deviceExecutionVerified": False, "localAiModelsVerified": False,
+                              "releaseQualified": False, "fullMigrationQualified": False,
                               "productionAuthorityQualified": False, "zeroPythonWorkloadsQualified": False,
                               "arm64DeviceExecutionVerified": False, "nativeCompilationOnCloudOnly": True}
     sandbox_prepared = False
@@ -262,11 +272,15 @@ def run_device(args: argparse.Namespace) -> int:
         report.update(runtimeApkSha256=actual["runtimeApkSha256"], testApkSha256=actual["testApkSha256"],
                       sourceIdentity=actual["sourceIdentity"], workflow=actual["workflow"], packagedABIs=sorted(actual["packageInspection"]["binaries"]),
                       apkPythonEntries=actual["packageInspection"]["pythonEntries"], emulatorABI=abi)
-        adb(["install", "-r", "-t", str(args.apk)], output / "install-runtime.log")
+        local_ai_models = actual["packageInspection"]["localAiModels"]
+        adb(["install", "-r", "-t", str(args.apk)], output / "install-runtime.log", timeout=240 if local_ai_models else 120)
         adb(["install", "-r", "-t", str(args.test_apk)], output / "install-tests.log")
         if adb(["shell", "pm", "clear", APPLICATION], output / "clear-disposable-app.log") != "Success":
             raise ValueError("Disposable cloud app sandbox was not reset")
         sandbox_prepared = True
+        if local_ai_models:
+            adb(["shell", "svc", "wifi", "disable"], output / "offline-wifi.log")
+            adb(["shell", "svc", "data", "disable"], output / "offline-mobile-data.log")
         text = adb(["shell", "am", "instrument", "-w", "-r", "-e", "disableAnalytics", "true", RUNNER],
                    output / "instrumentation.log", timeout=900)
         passed = validate_instrumentation(text, set(actual["instrumentationCases"]))
@@ -274,6 +288,7 @@ def run_device(args: argparse.Namespace) -> int:
         report.update(status="PASS", deviceExecutionVerified=True, executedTests=passed, executedTestCount=len(passed),
                       actualAppUidCustodyCases=custody, instrumentationCustodyProbeSha256=actual["instrumentationCustodyProbeSha256"],
                       custodyFixtureInProduct=False, fullSandboxQualified=False, retainedTestEngineQualified=False)
+        report["localAiModelsVerified"] = local_ai_models
     except (ValueError, OSError, subprocess.SubprocessError, KeyError, TypeError, zipfile.BadZipFile, struct.error) as exc:
         report["error"] = str(exc)
     finally:

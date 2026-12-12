@@ -2,6 +2,7 @@ package com.deepseek.mobile;
 
 import android.content.Context;
 import android.net.Uri;
+import android.os.Build;
 import android.util.AtomicFile;
 import android.util.Base64;
 import android.util.Log;
@@ -96,8 +97,10 @@ final class NativeRuntime {
             }
             JSONObject entry = files.getJSONObject(index);
             String relative = entry.getString("path");
+            boolean localModelAsset = bundle.optBoolean("localAiModels")
+                && relative.matches("models/[A-Za-z0-9._-]+\\.(gguf|json|txt)");
             if ((!relative.startsWith("static/") && !relative.startsWith("skills/")
-                    && !relative.equals("evals/golden/skills/skill_eval_cases.jsonl"))
+                    && !relative.equals("evals/golden/skills/skill_eval_cases.jsonl") && !localModelAsset)
                 || relative.contains("..") || relative.contains("\\")) {
                 throw new IOException("Invalid bundled resource path");
             }
@@ -108,19 +111,32 @@ final class NativeRuntime {
             String expected = entry.getString("sha256");
             if (output.isFile()) {
                 try (InputStream stream = new FileInputStream(output)) {
-                    if (expected.equals(sha256(readAll(stream)))) {
+                    if (expected.equals(digestAsset(stream, null))) {
                         continue;
                     }
                 }
             }
-            byte[] contents;
-            try (InputStream stream = context.getAssets().open("native/" + relative)) {
-                contents = readAll(stream);
+            installAsset(relative, output, expected);
+        }
+    }
+
+    private void installAsset(String relative, File destination, String expected) throws Exception {
+        File parent = destination.getParentFile();
+        if (!parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("Cannot create bundled resource directory");
+        }
+        AtomicFile atomic = new AtomicFile(destination);
+        try (InputStream asset = context.getAssets().open("native/" + relative)) {
+            FileOutputStream output = atomic.startWrite();
+            try {
+                if (!expected.equals(digestAsset(asset, output))) {
+                    throw new IOException("Bundled resource integrity check failed");
+                }
+                atomic.finishWrite(output);
+            } catch (Exception error) {
+                atomic.failWrite(output);
+                throw error;
             }
-            if (!expected.equals(sha256(contents))) {
-                throw new IOException("Bundled resource integrity check failed");
-            }
-            writeAtomic(output, contents);
         }
     }
 
@@ -165,7 +181,8 @@ final class NativeRuntime {
         // A killed control process leaves a durable writer lease. Restart the
         // executables within a bounded readiness window; Go alone decides when
         // a successor may claim that lease. Never edit or bypass its journal.
-        long deadline = System.nanoTime() + 45_000_000_000L;
+        long startupWindow = bundle.optBoolean("localAiModels") ? 150_000_000_000L : 45_000_000_000L;
+        long deadline = System.nanoTime() + startupWindow;
         while (!stopped && System.nanoTime() < deadline) {
             awaitPreviousChildren();
             launchChildren(libraries, logs);
@@ -213,6 +230,12 @@ final class NativeRuntime {
             env.put("DEEPSEEK_INFRA_ROOT", root.getCanonicalPath());
             env.put("DEEPSEEK_INFRA_BUNDLE_ROOT", bundleRoot.getPath());
             env.put("DEEPSEEK_INFRA_STATIC_DIR", new File(bundleRoot, "static").getPath());
+            if (bundle.optBoolean("localAiModels")) {
+                env.put("DEEPSEEK_LOCAL_AI_PROFILE", localModelProfile().getPath());
+                env.put("LOCAL_RAG_LLAMA_TIMEOUT_SECONDS", "60");
+                env.put("LOCAL_RAG_RERANKER_TIMEOUT_SECONDS", "60");
+                env.put("EDGE_LLAMA_TIMEOUT_SECONDS", "120");
+            }
             env.put("DEEPSEEK_ANDROID_PARENT_PIPE", "stdin-v1");
             env.put("DEEPSEEK_ANDROID_PLATFORM_OCR_ADDR", platform.address());
             env.put("DEEPSEEK_ANDROID_PLATFORM_OCR_TOKEN", platform.credential());
@@ -223,6 +246,16 @@ final class NativeRuntime {
             parentLifetime = launcher.getOutputStream();
             pipeLog(launcher, new File(logs, "native-launcher.log"));
         }
+    }
+
+    private File localModelProfile() throws IOException {
+        for (String abi : Build.SUPPORTED_ABIS) {
+            File profile = new File(bundleRoot, "models/local-inference-" + abi + ".json");
+            if (profile.isFile()) {
+                return profile;
+            }
+        }
+        throw new IOException("Packaged local model profile is missing for this ABI");
     }
 
     private ProcessBuilder child(File binary, String... arguments) throws IOException {
@@ -262,27 +295,41 @@ final class NativeRuntime {
     }
 
     private boolean ready() {
-        HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL("http://127.0.0.1:" + SERVER_PORT + "/api/control/status").openConnection();
+            JSONObject status = localJson("/api/control/status");
+            boolean authoritative = status.optBoolean("ok") && "authoritative".equals(status.optString("mode"))
+                && "go".equals(status.optString("mutationAuthority"))
+                && !status.optBoolean("shadowStore") && status.optBoolean("productionMutation");
+            if (!authoritative || !bundle.optBoolean("localAiModels")) {
+                return authoritative;
+            }
+            JSONArray models = localJson("/v1/models").getJSONArray("data");
+            for (int index = 0; index < models.length(); index++) {
+                if (models.getJSONObject(index).optString("id").startsWith("llama/")) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private JSONObject localJson(String route) throws Exception {
+        HttpURLConnection connection = (HttpURLConnection) new URL(
+            "http://127.0.0.1:" + SERVER_PORT + route).openConnection();
+        try {
             connection.setConnectTimeout(250);
             connection.setReadTimeout(250);
             connection.setRequestProperty("Authorization", "Bearer " + authToken);
             if (connection.getResponseCode() != 200) {
-                return false;
+                throw new IOException("Native readiness request failed");
             }
             try (InputStream stream = connection.getInputStream()) {
-                JSONObject status = new JSONObject(new String(readAll(stream), StandardCharsets.UTF_8));
-                return status.optBoolean("ok") && "authoritative".equals(status.optString("mode"))
-                    && "go".equals(status.optString("mutationAuthority"))
-                    && !status.optBoolean("shadowStore") && status.optBoolean("productionMutation");
+                return new JSONObject(new String(readAll(stream), StandardCharsets.UTF_8));
             }
-        } catch (Exception ignored) {
-            return false;
         } finally {
-            if (connection != null) {
-                connection.disconnect();
-            }
+            connection.disconnect();
         }
     }
 
@@ -359,10 +406,20 @@ final class NativeRuntime {
         return output.toByteArray();
     }
 
-    private static String sha256(byte[] value) throws Exception {
-        byte[] digest = MessageDigest.getInstance("SHA-256").digest(value);
+    private String digestAsset(InputStream input, OutputStream destination) throws Exception {
+        MessageDigest hash = MessageDigest.getInstance("SHA-256");
+        byte[] buffer = new byte[65536];
+        for (int count; (count = input.read(buffer)) != -1;) {
+            if (stopped) {
+                throw new IOException("App startup cancelled");
+            }
+            hash.update(buffer, 0, count);
+            if (destination != null) {
+                destination.write(buffer, 0, count);
+            }
+        }
         StringBuilder hex = new StringBuilder();
-        for (byte item : digest) {
+        for (byte item : hash.digest()) {
             hex.append(String.format("%02x", item & 255));
         }
         return hex.toString();

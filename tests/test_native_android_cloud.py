@@ -31,7 +31,7 @@ def build_report_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tup
     monkeypatch.setattr(android_cloud, "source_identity", lambda root: identity)
     monkeypatch.setattr(android_cloud, "inspect_package", lambda path: package)
     monkeypatch.setattr(android_cloud, "cloud_context", lambda commit: dict(event="workflow_dispatch", sourceCommit=commit))
-    monkeypatch.setattr(android_cloud, "instrumentation_cases", lambda root: CASES)
+    monkeypatch.setattr(android_cloud, "instrumentation_cases", lambda root, local_ai_models=False: CASES)
     return apk, test_apk, package
 
 
@@ -44,6 +44,16 @@ def test_cloud_build_report_retains_the_exact_effective_go_variant(tmp_path: Pat
     assert not result["deviceExecutionVerified"] and not result["releaseQualified"] and not result["fullMigrationQualified"]
     assert result["instrumentationCustodyProbeSha256"] == android_cloud.custody_probe_hashes(apk, test_apk)
     assert result["custodyFixtureInProduct"] is False
+
+
+def test_requested_offline_models_cannot_be_omitted_from_the_apk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    apk, test_apk, package = build_report_fixture(tmp_path, monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_ANDROID_MODEL_PACK", "1")
+    with pytest.raises(ValueError, match="differ from the workflow input"):
+        android_cloud.build_report(tmp_path, apk, test_apk, "a" * 40)
+    package["localAiModels"] = True
+    result = android_cloud.build_report(tmp_path, apk, test_apk, "a" * 40)
+    assert result["packageInspection"]["localAiModels"] is True
 
 
 @pytest.mark.parametrize("fault", ["production-fixture", "missing-abi", "wrong-machine", "non-pie"])

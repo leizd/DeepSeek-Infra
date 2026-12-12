@@ -5,8 +5,9 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, w
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { pathToFileURL } from "node:url";
 
-const catalog = JSON.parse(await readFile(new URL("../release/local_ai_model_pack_v1.json", import.meta.url), "utf8"));
+export const catalog = JSON.parse(await readFile(new URL("../release/local_ai_model_pack_v1.json", import.meta.url), "utf8"));
 const downloadHosts = [
   "github.com",
   "githubusercontent.com",
@@ -41,7 +42,7 @@ async function openDownload(url) {
   throw new Error("Too many model pack download redirects");
 }
 
-async function downloadVerified(asset, file) {
+export async function downloadVerified(asset, file) {
   const hash = createHash("sha256");
   let received = 0;
   const verify = new Transform({
@@ -59,6 +60,23 @@ async function downloadVerified(asset, file) {
   if (received !== asset.bytes || hash.digest("hex") !== asset.sha256) {
     throw new Error(`Size or SHA-256 mismatch for ${path.basename(file)}`);
   }
+}
+
+export async function hashFile(file) {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(file)) hash.update(chunk);
+  return hash.digest("hex");
+}
+
+export async function downloadModels(directory) {
+  const profiles = {};
+  for (const [role, model] of Object.entries(catalog.models)) {
+    console.log(`Downloading ${model.file}`);
+    await downloadVerified(model, path.join(directory, model.file));
+    const { file, sha256, alias, contextTokens, dimensions } = model;
+    profiles[role] = { file, sha256, alias, contextTokens, dimensions };
+  }
+  return profiles;
 }
 
 async function findServer(dir, filename) {
@@ -105,17 +123,9 @@ async function install(bundleRoot) {
     const filename = process.platform === "win32" ? "llama-server.exe" : "llama-server";
     const server = await findServer(extract, filename);
     if (!server) throw new Error("The pinned llama.cpp archive is missing llama-server");
-    const hash = createHash("sha256");
-    for await (const chunk of createReadStream(server)) hash.update(chunk);
-    const manifest = { schemaVersion: 1, serverSha256: hash.digest("hex") };
+    const serverSha256 = await hashFile(server);
     await rename(path.dirname(server), path.join(pack, "bin"));
-
-    for (const [role, model] of Object.entries(catalog.models)) {
-      console.log(`Downloading ${model.file}`);
-      await downloadVerified(model, path.join(pack, model.file));
-      const { file, sha256, alias, contextTokens, dimensions } = model;
-      manifest[role] = { file, sha256, alias, contextTokens, dimensions };
-    }
+    const manifest = { schemaVersion: 1, serverSha256, ...await downloadModels(pack) };
     const licenseDir = path.join(pack, "licenses");
     await mkdir(licenseDir);
     for (const [filename, license] of Object.entries(catalog.licenses)) {
@@ -134,12 +144,14 @@ async function install(bundleRoot) {
   }
 }
 
-try {
-  if (process.argv.length !== 3) throw new Error("Usage: node scripts/provision_local_ai_models.mjs <native-bundle-root>");
-  const bundleRoot = await realpath(process.argv[2]);
-  if (!(await stat(bundleRoot)).isDirectory()) throw new Error("Expected a native bundle directory");
-  await install(bundleRoot);
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  try {
+    if (process.argv.length !== 3) throw new Error("Usage: node scripts/provision_local_ai_models.mjs <native-bundle-root>");
+    const bundleRoot = await realpath(process.argv[2]);
+    if (!(await stat(bundleRoot)).isDirectory()) throw new Error("Expected a native bundle directory");
+    await install(bundleRoot);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

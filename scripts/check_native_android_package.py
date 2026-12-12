@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from build_android_native import PYTHON_SUFFIXES, STAGED_EXECUTABLES, inspect_executable
+from build_android_native import LOCAL_AI_EXECUTABLE, PYTHON_SUFFIXES, STAGED_EXECUTABLES, inspect_executable, sha256_stream
 
 
 def inspect_package(apk: Path) -> dict[str, Any]:
@@ -35,19 +35,25 @@ def inspect_package(apk: Path) -> dict[str, Any]:
         declared_assets = set()
         for entry in manifest["assets"]:
             name = "assets/native/" + entry["path"]
-            if name in declared_assets or hashlib.sha256(archive.read(name)).hexdigest() != entry["sha256"]:
+            with archive.open(name) as stream:
+                observed = sha256_stream(stream)
+            if name in declared_assets or observed != entry["sha256"]:
                 raise ValueError("Native resource integrity mismatch")
             declared_assets.add(name)
         packaged_assets = {name for name in names if name.startswith("assets/native/") and not name.endswith("/")}
         if packaged_assets != declared_assets | {"assets/native/bundle.json"}:
             raise ValueError("Undeclared or missing native resources")
         binaries: dict[str, Any] = {}
+        role, filename = LOCAL_AI_EXECUTABLE
+        executable_roles = STAGED_EXECUTABLES.copy()
+        if manifest.get("localAiModels") is True:
+            executable_roles[role] = ("llama", filename)
         with tempfile.TemporaryDirectory(prefix="deepseek-apk-inspect-") as temp:
             for abi in manifest["binaries"]:
                 binaries[abi] = {}
-                if set(manifest["binaries"][abi]) != set(STAGED_EXECUTABLES):
+                if set(manifest["binaries"][abi]) != set(executable_roles):
                     raise ValueError("APK requires the complete native process tree")
-                for role, (kind, filename) in STAGED_EXECUTABLES.items():
+                for role, (kind, filename) in executable_roles.items():
                     content = archive.read(f"lib/{abi}/{filename}")
                     path = Path(temp) / filename
                     path.write_bytes(content)
@@ -55,8 +61,11 @@ def inspect_package(apk: Path) -> dict[str, Any]:
                     if inspected["sha256"] != manifest["binaries"][abi][role]["sha256"]:
                         raise ValueError(f"Packaged executable hash mismatch: {abi}/{role}")
                     binaries[abi][role] = inspected
+        with apk.open("rb") as stream:
+            apk_digest = sha256_stream(stream)
         return {"status": "PASS", "checkedAt": datetime.now(timezone.utc).isoformat(), "releaseQualified": False,
-                "apkSha256": hashlib.sha256(apk.read_bytes()).hexdigest(), "apkBytes": apk.stat().st_size,
+                "apkSha256": apk_digest, "apkBytes": apk.stat().st_size,
+                "localAiModels": manifest.get("localAiModels") is True,
                 "pythonEntries": [], "pythonDexBridge": False, "assets": len(declared_assets), "binaries": binaries,
                 "toolchains": manifest["toolchains"], "sourceIdentity": manifest["sourceIdentity"],
                 "bundleManifestSha256": hashlib.sha256(manifest_bytes).hexdigest(), "goCompatibility": manifest.get("goCompatibility"),

@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      local_ai_models:
+        description: Package and verify the pinned offline GGUF models on Android
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -21,12 +26,13 @@ concurrency:
 jobs:
   package:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.local_ai_models && 90 || 60 }}
     env:
       GIT_OPTIONAL_LOCKS: "0"
       GOTOOLCHAIN: local
       CGO_ENABLED: "0"
       DEEPSEEK_ANDROID_CARGO_TARGET: ${{ github.workspace }}/.cloud-android-target
+      DEEPSEEK_ANDROID_MODEL_PACK: ${{ inputs.local_ai_models && '1' || '0' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
@@ -82,10 +88,18 @@ jobs:
           rustc +1.85.0 --version >> artifacts/android-build/toolchains.log
           java -version >> artifacts/android-build/toolchains.log 2>&1
           gradle --version >> artifacts/android-build/toolchains.log
+      - name: Prepare two-ABI llama-server and verified model files
+        if: inputs.local_ai_models
+        run: |
+          node scripts/provision_android_local_ai.mjs "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/27.3.13750724" "$RUNNER_TEMP/android-local-ai" 2>&1 | tee artifacts/android-build/local-ai-pack.log
       - name: Build real two-ABI runtime and instrumentation APKs
         run: |
           npm ci --prefix frontend
-          gradle -p android --no-daemon --console=plain :app:assembleDebug :app:assembleDebugAndroidTest 2>&1 | tee artifacts/android-build/gradle.log
+          pack_args=()
+          if [[ "$DEEPSEEK_ANDROID_MODEL_PACK" == 1 ]]; then
+            pack_args+=("-PdeepseekLocalAiPack=$RUNNER_TEMP/android-local-ai")
+          fi
+          gradle -p android --no-daemon --console=plain "${pack_args[@]}" :app:assembleDebug :app:assembleDebugAndroidTest 2>&1 | tee artifacts/android-build/gradle.log
           cp android/app/build/outputs/apk/debug/app-debug.apk artifacts/android-build/native-runtime.apk
           cp android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk artifacts/android-build/native-tests.apk
           python scripts/verify_native_android_cloud.py stage --expected-commit "$GITHUB_SHA" --apk artifacts/android-build/native-runtime.apk --test-apk artifacts/android-build/native-tests.apk --output artifacts/android-build/build-context.json
@@ -113,7 +127,9 @@ jobs:
   device:
     needs: package
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: ${{ inputs.local_ai_models && 45 || 35 }}
+    env:
+      DEEPSEEK_ANDROID_MODEL_PACK: ${{ inputs.local_ai_models && '1' || '0' }}
     strategy:
       fail-fast: false
       matrix:
@@ -145,6 +161,8 @@ jobs:
           target: google_apis
           force-avd-creation: true
           emulator-boot-timeout: 300
+          ram-size: ${{ inputs.local_ai_models && '4096M' || '' }}
+          disk-size: ${{ inputs.local_ai_models && '9G' || '' }}
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           disable-animations: true
           script: python scripts/verify_native_android_cloud.py run --expected-commit "$GITHUB_SHA" --api-level ${{ matrix.api }} --apk artifacts/android-build/native-runtime.apk --test-apk artifacts/android-build/native-tests.apk --build-report artifacts/android-build/build-context.json --output artifacts/android-device-${{ matrix.api }}
