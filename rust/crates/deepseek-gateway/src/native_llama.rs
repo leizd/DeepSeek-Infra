@@ -415,6 +415,29 @@ pub(crate) fn supports_request(body: &Value, model: &str) -> bool {
     prepare_payload(body, model).is_ok()
 }
 
+pub(crate) async fn complete_agent_text(
+    model: &str,
+    messages: Vec<Value>,
+) -> Result<String, String> {
+    async fn complete(model: &str, messages: Vec<Value>) -> Result<String, LocalError> {
+        let server = LlamaServer::from_env().ok_or_else(local_unavailable)?;
+        let payload = json!({"model": model, "messages": messages, "temperature": 0});
+        server.check_model(&payload)?;
+        let payload = prepare_payload(&payload, model)?;
+        let response = server.open_chat(&payload).await?;
+        let (_, turn) = server.read_completion(response).await?;
+        let text = turn.content();
+        if text.trim().is_empty() {
+            return Err(malformed_response());
+        }
+        Ok(text)
+    }
+
+    complete(model, messages)
+        .await
+        .map_err(|error| error.code.to_string())
+}
+
 struct LocalRun {
     root: PathBuf,
     model: String,

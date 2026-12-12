@@ -1,8 +1,4 @@
-//! Default A2A task runner: native chat + capability-scoped tool loop.
-//!
-//! Injected runners (tests) still win. This path is what `POST /a2a` uses when
-//! none is attached. A missing `DEEPSEEK_API_KEY` fails the task visibly
-//! rather than inventing an answer.
+//! Native A2A execution through the configured local reasoner or the scoped tool loop.
 
 use serde_json::{Value, json};
 
@@ -69,14 +65,20 @@ fn executor_for(agent_id: &str) -> ToolRoundExecutor {
 
 /// Run one A2A agent turn through the native chat tool loop.
 pub async fn run_native_a2a(agent_id: &str, text: &str) -> Result<String, String> {
-    let config = UpstreamConfig::from_env();
-    if config.api_key.trim().is_empty() {
-        return Err("A2A upstream is not configured (DEEPSEEK_API_KEY)".to_string());
-    }
     let messages = vec![
         json!({"role": "system", "content": system_for(agent_id)}),
         json!({"role": "user", "content": text}),
     ];
+    if let Some(model) = std::env::var("DEEPSEEK_A2A_LOCAL_MODEL")
+        .ok()
+        .filter(|model| agent_id == "reasoner" && !model.trim().is_empty())
+    {
+        return crate::native_llama::complete_agent_text(model.trim(), messages).await;
+    }
+    let config = UpstreamConfig::from_env();
+    if config.api_key.trim().is_empty() {
+        return Err("A2A upstream is not configured (DEEPSEEK_API_KEY)".to_string());
+    }
     let mut body = json!({
         "model": DEFAULT_MODEL,
         "messages": messages,

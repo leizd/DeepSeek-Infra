@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 
 const corpus = [
   { id: "rail", text: "東京の神田駅の窓口で地下鉄の一日乗車券を購入できます。", query: "Where can I buy a day pass for the subway in Tokyo?" },
@@ -13,9 +14,11 @@ const corpus = [
   { id: "backup", text: "Incremental snapshots store only blocks changed after the previous backup.", query: "增量备份保存哪些数据？" },
 ];
 
-const [bundlePath, reportPath, revision] = process.argv.slice(2);
+const [bundlePath, reportPath, revision, clientPython, claudeCli] = process.argv.slice(2);
 assert.ok(bundlePath && reportPath && /^[a-f0-9]{40}$/u.test(revision ?? ""),
-  "Usage: node scripts/verify_native_model_pack.mjs <bundle-root> <report.json> <source-sha>");
+  "Usage: node scripts/verify_native_model_pack.mjs <bundle-root> <report.json> <source-sha> [client-python claude-cli]");
+assert.equal(Boolean(clientPython), Boolean(claudeCli), "Framework verification requires both client executables");
+const origin = "http://127.0.0.1:18000";
 const interfaces = Object.values(networkInterfaces()).flat();
 assert.ok(interfaces.length > 0 && interfaces.every((entry) => entry.internal),
   "Real model verification requires a loopback-only network namespace");
@@ -31,7 +34,7 @@ let tail = "";
 
 async function request(route, payload, timeout = 90_000) {
   const multipart = payload instanceof FormData;
-  const response = await fetch(`http://127.0.0.1:18000${route}`, {
+  const response = await fetch(`${origin}${route}`, {
     method: payload ? "POST" : "GET",
     headers: {
       authorization: `Bearer ${token}`,
@@ -84,6 +87,8 @@ try {
         LOCAL_RAG_LLAMA_TIMEOUT_SECONDS: "60",
         LOCAL_RAG_RERANKER_TIMEOUT_SECONDS: "60",
         SEMANTIC_CACHE_THRESHOLD: "0.90",
+        DEEPSEEK_A2A_PUBLIC_ORIGIN: origin,
+        DEEPSEEK_A2A_LOCAL_MODEL: manifest.chat.alias,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -163,6 +168,27 @@ try {
     completion: { model: completion.model, text: completion.content, usage: completion.usage },
     semanticCache: { threshold: 0.90, paraphraseHit: true, generatedTokens: paraphrase.usage.total_tokens },
   }, null, 2) + "\n");
+  if (clientPython && claudeCli) {
+    const clientReport = path.join(path.dirname(reportPath), "native-ai-clients.json");
+    try {
+      await promisify(execFile)(clientPython, [
+        "tests/native/verify_native_ai_clients.py", "--origin", origin, "--claude", claudeCli,
+        "--output", clientReport, "--revision", revision,
+      ], {
+        env: {
+          PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter),
+          OTEL_SDK_DISABLED: "true",
+          CREWAI_DISABLE_TELEMETRY: "true",
+          PYTHONIOENCODING: "utf-8",
+          DEEPSEEK_CLIENT_TEST_TOKEN: token,
+        },
+        timeout: 300_000,
+      });
+    } catch (error) {
+      const detail = String(error.stderr ?? error.message).replaceAll(token, "[token]").slice(-2000);
+      throw new Error(`Native AI client verification failed: ${detail}`);
+    }
+  }
 } catch (error) {
   console.error(tail.replaceAll(token, "[token]"));
   throw error;

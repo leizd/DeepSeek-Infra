@@ -1483,7 +1483,10 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
     let local_base = upstream_url
         .strip_suffix("/chat/completions")
         .expect("stub returns its origin with a suffix");
+    let root = tempfile::tempdir().unwrap();
     let _env = EnvGuard::set(&[
+        ("DEEPSEEK_INFRA_ROOT", root.path().to_str().unwrap()),
+        ("DEEPSEEK_RUNTIME_MODE", ""),
         ("AUTH_DISABLED", "0"),
         ("AUTH_TOKEN", "native-gateway-fixture"),
         ("DEEPSEEK_API_KEY", ""),
@@ -1684,9 +1687,7 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
         assert_eq!(sent[2].1["messages"][1], base_request["messages"][0]);
     }
 
-    let root = tempfile::tempdir().unwrap();
     let _cache = EnvGuard::set(&[
-        ("DEEPSEEK_INFRA_ROOT", root.path().to_str().unwrap()),
         ("DEEPSEEK_RUNTIME_MODE", "python_disabled"),
         ("EDGE_MODEL_SHA256", &"a".repeat(64)),
         ("LOCAL_RAG_EMBEDDING_PROVIDER", "llama_server"),
