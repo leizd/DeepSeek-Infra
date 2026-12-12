@@ -13,7 +13,7 @@ The assembly wiring plan's §4 measured that the memory vector bonus is **not bo
 actually is, so the slice was scoped by evidence rather than by the 2,676-line size of
 `local_rag.py`. It is implemented in `rust/crates/deepseek-policy/src/memory_index.rs`
 and paired with the oracle by
-[`memory_index_parity_probe.py`](memory_index_parity_probe.py) ↔
+`memory_index_parity_probe.py` ↔
 `examples/memory_index_parity_probe.rs` — see “Landed” at the end of this file.
 
 ## What the oracle path actually calls

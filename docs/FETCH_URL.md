@@ -4,12 +4,14 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> This records parity work for the native `fetch_url` tool. Current controls and production verification are described in the [security model](THREAT_MODEL.md).
+
 Status: **ported, wired into the tool loop, probe-verified locally.** Exact-head
 CI has not run against this slice.
 
 `deepseek-policy::fetch_url` mirrors `tools.fetch_url` /
 `resolve_public_url` / `fetch_public_url` in
-`deepseek_infra/infra/tool_runtime/tools.py`. The gateway's
+[the Rust policy crate](../rust/crates/deepseek-policy/src/fetch_url.rs). The gateway's
 `fetch_provider::locked_http_get` is the connection the oracle's
 `LockedHTTPConnection` performs: connect to the DNS-pinned address, send the
 original `Host` header, use the original hostname as SNI.

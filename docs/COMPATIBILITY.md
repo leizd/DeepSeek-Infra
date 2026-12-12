@@ -4,6 +4,26 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+适用版本：v5.0.0。
+
+原生网关提供 OpenAI 兼容接口、MCP Streamable HTTP 与 A2A 门面。启动方式见[入门指南](GETTING_STARTED.md)。真实第三方客户端或 Peer 的验证应记录客户端版本、网关提交与验证结果。
+
+| 表面 | 当前入口与验证 |
+| --- | --- |
+| OpenAI 兼容 | `/v1/models` 与 `/v1/chat/completions`。模型调用使用实际配置的 provider。 |
+| MCP Tool Hub | `/mcp` 使用本地 Bearer token。`initialize`、工具、资源和提示受当前能力配置约束。 |
+| A2A | Agent Card 与 `/a2a` 由 Rust 网关暴露，任务生命周期由 Go 控制面处理。 |
+| 无状态 MCP | 独立 Rust 服务用 Redis 验证持久任务与故障接管。 |
+| 跨语言协议与加密 | CI 消费已冻结的规范、黄金用例与原生互操作报告。 |
+
+[公开 API](API.md) · [独立 MCP](STATELESS_MCP.md) · [协议及发布证据](EVIDENCE_INDEX.md)
+
+## 历史互操作记录
+
+下面的结果来自各自的历史运行时与客户端版本。重放前先切换到 [归档工作区](../scripts/archive/README.md)。
+
+<details>
+<summary>早期兼容性矩阵和命令</summary>
 
 适用版本：v4.8.0。
 
@@ -158,3 +178,5 @@ v2.2.1 起，外部 MCP server 的工具会以 `mcp__<server>__<tool>` 桥接进
 | A2A trace / metrics | ✅ `a2a_task` / `a2a_peer_call` spans + `ai_a2a_*` Prometheus metrics |
 | Cancellation lifecycle | ✅ `cancelRequestedAt`、`canceling -> canceled`、`discardedResult` trace diagnostics |
 | Compatibility smoke entry | ✅ `scripts/smoke_a2a_compat.py` + `tests/test_a2a_compat_contract.py` |
+
+</details>

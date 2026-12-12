@@ -7,7 +7,7 @@
 
 Applicable version: v4.8.0.
 
-Workspace exports turn local project objects into portable Markdown, HTML, JSON or ZIP bundles. Export builders live in `deepseek_infra/infra/workspace/exports.py`.
+Workspace exports turn local project objects into portable Markdown, HTML, JSON or ZIP bundles. The native gateway serves [workspace export routes](../rust/crates/deepseek-gateway/src/workspace_export_routes.rs).
 
 ## Supported Kinds
 
@@ -32,4 +32,4 @@ POST /api/workspace/exports
 GET /api/workspace/exports/{export_id}/downloadprojectId=<projectId>
 ```
 
-The GA smoke verifies project ZIP structure and redaction with `scripts/smoke_ga.py --offline`.
+The [native route tests](../rust/crates/deepseek-gateway/tests/workspace_export_routes.rs) check export contracts. The Docker workload is listed in the [release evidence](EVIDENCE_INDEX.md).

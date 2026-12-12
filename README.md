@@ -6,7 +6,7 @@
 
 
 ![版本](https://img.shields.io/badge/version-5.0.0-blue)
-![Python](https://img.shields.io/badge/python-3.10%2B-green)
+![Offline Python tooling](https://img.shields.io/badge/python-3.10%2B-green)
 ![Coverage Gate](https://img.shields.io/badge/coverage%20gate-95%25-brightgreen)
 ![许可证](https://img.shields.io/badge/license-MIT-black)
 
@@ -16,7 +16,7 @@
 
 - **持久化 Agent DAG 运行时** — Planner → Worker → Critic → Synthesizer，支持断线恢复
 - **MCP 原生工具中心** — 17 个本地工具以标准 MCP Server 暴露，外部 MCP server 桥接带 health / retry / 熔断
-- **无状态 MCP 执行平面** — 官方 TypeScript SDK + Redis 持久任务/幂等 + 双实例轮询/租约恢复 + OpenTelemetry
+- **无状态 MCP 执行平面** — Rust 服务与 Redis 持久任务、幂等索引和租约恢复
 - **A2A 风格 Agent 网格** — Agent Card 发现 + 任务生命周期，跨 Agent 委派
 - **本地 RAG 数据层** — 混合检索 + 引用回链，零外部依赖
 - **工具策略引擎** — 按能力的权限控制，SSRF / 路径 / 注入防护逐次生效
@@ -68,22 +68,22 @@ DeepSeek Infra 是一个**本地优先的 Agentic AI Infra 平台**：由原生 
 
 | # | 模块 | 代码位置 | 职责 |
 | --- | --- | --- | --- |
-| 1 | **LLM Gateway** | [`infra/gateway/`](deepseek_infra/infra/gateway/) | OpenAI 兼容 `/v1` 门面、模型路由、流式转发、Prompt Cache 友好的上下文管理、请求队列重试与 fallback。 |
-| 2 | **Agent DAG Runtime** | [`infra/agent_runtime/`](deepseek_infra/infra/agent_runtime/) | Planner 动态生成执行图、依赖调度、同层并行、Critic 修订环、token 预算护栏、事件持久化与断线重放。 |
-| 3 | **Local RAG Data Layer** | [`infra/rag/`](deepseek_infra/infra/rag/) | 文档解析 / 分块 / 本地 embedding / SQLite·sqlite-vec 向量索引 / 混合检索 / 引用回链。 |
-| 4 | **Tool Calling Runtime** | [`infra/tool_runtime/`](deepseek_infra/infra/tool_runtime/) | 受控本地工具执行（数学沙箱、文件检索、URL 精读、PPT / Word / PDF / 思维导图生成等），前置 Capability-based **Tool Policy Engine**：schema 校验、按角色的能力权限、风险分级、SSRF / 路径越界 / 敏感写入防护、人工确认、结果 prompt injection 清洗与审计日志。 |
-| 5 | **Observability & Trace** | [`infra/observability/`](deepseek_infra/infra/observability/) | 每轮请求的 trace run/span、瀑布图、`/metrics` Prometheus 指标、`/healthz`·`/readyz` 探针。 |
-| 6 | **Edge-Cloud Model Router** | [`infra/gateway/edge_inference.py`](deepseek_infra/infra/gateway/edge_inference.py) | 简单任务路由到本地端侧模型，复杂任务走云端 DeepSeek，云端失败可回退本地。 |
-| 7 | **MCP Tool Hub** | [`infra/mcp/`](deepseek_infra/infra/mcp/) | 把本地工具面封装成 MCP server（JSON-RPC 2.0：`tools` / `resources` / `prompts`），Claude Desktop、Cursor 等任意 MCP 客户端可直接复用；外接 MCP server 可桥接进本地 Agent 工具面。 |
-| 7.5 | **Stateless MCP Task Service** | [`stateless-mcp/`](stateless-mcp/) | 请求级 TypeScript MCP server factory；Redis 保存任务、日志、租约与幂等索引，双实例故障后可接管恢复，默认 Python Hub 不受影响。 |
-| 8 | **A2A Agent Mesh** | [`infra/agent_runtime/a2a.py`](deepseek_infra/infra/agent_runtime/a2a.py) | 为每个本地 Agent 暴露 Agent Card 与 A2A 任务生命周期（`message/send`·`message/stream`·`tasks/resubscribe`·`tasks/get`·`tasks/cancel`），支持 artifact chunks 与跨 Agent 委派。 |
-| 9 | **Context Taint Firewall** | [`infra/gateway/context_taint.py`](deepseek_infra/infra/gateway/context_taint.py) | 上下文按来源打信任标签（网页 / 文件 / 工具结果 = 不可信），扫描注入 / 密钥外泄 / 工具指令，隔离包装不可信块，污染轮高危工具升级人工确认。 |
-| 10 | **Workspace Core** | [`infra/workspace/`](deepseek_infra/infra/workspace/) | Project 2.0、Saved Items、Artifact Hub 与 Markdown / HTML / JSON / ZIP 导出，统一本地 AI 工作台对象模型。 |
-| 11 | **Multimodal Media Layer** | [`infra/media/`](deepseek_infra/infra/media/) | Image / PDF / 音频 / 视频 / 网页 snapshot 的导入、分段、citation、project export 与 media-to-RAG 生命周期。 |
-| 12 | **Browser Control Runtime** | [`infra/browser/`](deepseek_infra/infra/browser/) | 受控浏览器会话、安全门控动作、私有地址拦截、Browser-to-Media snapshot、网页内容 RAG 索引与审计日志。 |
-| 13 | **Automation Runtime** | [`infra/automation/`](deepseek_infra/infra/automation/) | 本地自动化定义、trigger/condition/action/policy、run history、trace linkage 与 release-gated smoke/eval evidence。 |
+| 1 | **LLM Gateway** | [Rust 网关](rust/crates/deepseek-gateway/) | OpenAI 兼容 `/v1` 门面、模型路由、流式转发、Prompt Cache 友好的上下文管理、请求队列重试与 fallback。 |
+| 2 | **Agent DAG Runtime** | [Go Agent 控制](go/internal/agent/) | Planner 动态生成执行图、依赖调度、同层并行、Critic 修订环、token 预算护栏、事件持久化与断线重放。 |
+| 3 | **Local RAG Data Layer** | [Rust RAG](rust/crates/deepseek-rag/) | 文档解析 / 分块 / 本地 embedding / SQLite·sqlite-vec 向量索引 / 混合检索 / 引用回链。 |
+| 4 | **Tool Calling Runtime** | [Rust 工具策略](rust/crates/deepseek-policy/src/tool_policy.rs) | 受控本地工具执行（数学沙箱、文件检索、URL 精读、PPT / Word / PDF / 思维导图生成等），前置 Capability-based **Tool Policy Engine**：schema 校验、按角色的能力权限、风险分级、SSRF / 路径越界 / 敏感写入防护、人工确认、结果 prompt injection 清洗与审计日志。 |
+| 5 | **Observability & Trace** | [Rust 追踪路由](rust/crates/deepseek-gateway/src/trace_routes.rs) | 每轮请求的 trace run/span、瀑布图、`/metrics` Prometheus 指标、`/healthz`·`/readyz` 探针。 |
+| 6 | **Edge-Cloud Model Router** | [模型路由](docs/EDGE_ROUTER_RUNBOOK.md) | 简单任务路由到本地端侧模型，复杂任务走云端 DeepSeek，云端失败可回退本地。 |
+| 7 | **MCP Tool Hub** | [Rust MCP](rust/crates/deepseek-mcp/) | 把本地工具面封装成 MCP server（JSON-RPC 2.0：`tools` / `resources` / `prompts`），Claude Desktop、Cursor 等任意 MCP 客户端可直接复用；外接 MCP server 可桥接进本地 Agent 工具面。 |
+| 7.5 | **Stateless MCP Task Service** | [独立 Compose](docker-compose.stateless-mcp.yml) | Rust 服务使用 Redis 保存持久任务、日志、租约与幂等索引。 |
+| 8 | **A2A Agent Mesh** | [A2A 互通](docs/A2A_HUB.md) | 为每个本地 Agent 暴露 Agent Card 与 A2A 任务生命周期（`message/send`·`message/stream`·`tasks/resubscribe`·`tasks/get`·`tasks/cancel`），支持 artifact chunks 与跨 Agent 委派。 |
+| 9 | **Context Taint Firewall** | [Rust Context Taint](rust/crates/deepseek-policy/src/context_taint.rs) | 上下文按来源打信任标签（网页 / 文件 / 工具结果 = 不可信），扫描注入 / 密钥外泄 / 工具指令，隔离包装不可信块，污染轮高危工具升级人工确认。 |
+| 10 | **Workspace Core** | [工作区路由](docs/WORKSPACE.md) | Project 2.0、Saved Items、Artifact Hub 与 Markdown / HTML / JSON / ZIP 导出，统一本地 AI 工作台对象模型。 |
+| 11 | **Multimodal Media Layer** | [原生媒体](docs/MEDIA.md) | Image / PDF / 音频 / 视频 / 网页 snapshot 的导入、分段、citation、project export 与 media-to-RAG 生命周期。 |
+| 12 | **Browser Control Runtime** | [Rust 浏览器](rust/crates/deepseek-browser/) | 受控浏览器会话、安全门控动作、私有地址拦截、Browser-to-Media snapshot、网页内容 RAG 索引与审计日志。 |
+| 13 | **Automation Runtime** | [自动化](docs/AUTOMATION.md) | 本地自动化定义、trigger/condition/action/policy、run history、trace linkage 与 release-gated smoke/eval evidence。 |
 
-> 每个模块落地到什么程度（Status / Code / Tests / Demo，含明确写出的缺口）见 [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md)。跨端运行打包（Desktop WebView / Android APK / 单文件 exe / 手机控制台启动器）由 `web/`、`launcher/`、`android_entry.py` 与 `desktop_app.py` 承载。
+> 各模块的所有权与验收见[实现状态](docs/IMPLEMENTATION_STATUS.md)。容器、桌面和 Android 通过同一套原生进程交付。[部署](docs/DEPLOYMENT.md) · [Android](docs/APK.md)
 
 ## Screenshots（截图）
 
@@ -115,7 +115,7 @@ DeepSeek Infra 是一个**本地优先的 Agentic AI Infra 平台**：由原生 
 
 ## 亮点
 
-- **一套后端，多种形态**：同一份 Python 后端既能作为桌面本地应用窗口（内嵌 WebView，不跳外部浏览器）运行，也能打包成 Android APK，或作为本机 / 局域网服务启动。
+- **一套原生运行时，多种形态**。容器、桌面 WebView 和 Android APK 使用 Rust 网关、Go 控制面与 Rust worker。
 - **本地优先、数据不出端**：对话历史、草稿、文件缓存、向量索引、长期记忆、追踪与缓存全部保存在本机；DeepSeek / Tavily API Key 可以只用环境变量、不落库。
 - **OpenAI 兼容网关**：`POST /v1/chat/completions` + `GET /v1/models`，任何 OpenAI SDK / 工具把 `base_url` 指向本机即可复用整套运行时。
 - **标准协议互操作**：本地工具经 `POST /mcp` 以 MCP 协议暴露（不再只是内部工具，Claude Desktop / Cursor / 其他 Agent 客户端可直接接入）；本地 Agent 经 `/.well-known/agent-card.json` 与 `/a2a` 以 A2A 风格协议对外提供任务委派。
@@ -150,7 +150,7 @@ DeepSeek Infra 是一个**本地优先的 Agentic AI Infra 平台**：由原生 
 - OCR 作为「提取文字」的降级路径：优先调用 DeepSeek API 转写，API 不可用时桌面端回退本地 Tesseract / Windows OCR，Android APK 走内置 ML Kit；公式截图可接入 `pix2tex` 等本地公式 OCR 择优。
 
 ### 生成式产物
-- DeepSeek function calling 可调用本地工具直接产出可下载文件：`create_pptx` 用 `python-pptx` 渲染真实 `.pptx`、`create_document` 生成排版精美的 `.docx` / `.pdf`、`create_mindmap` 生成可下载 `.svg` 思维导图并在正文内嵌预览。
+- DeepSeek function calling 可以调用本地工具生成可下载文件，包括 `create_pptx` 的 PPTX、`create_document` 的文档与 `create_mindmap` 的 SVG。
 - 还内建 `python_eval`、`search_files`、`fetch_url`、`web_search`、数据转换、图表、提醒、记忆等工具；终态文件工具成功后直接回传本地下载链接，不再把完整工具结果二次发回模型，保护 prompt cache 命中率。
 
 ### Workspace Core（项目 / 保存项 / 产物 / 导出）
@@ -161,15 +161,15 @@ DeepSeek Infra 是一个**本地优先的 Agentic AI Infra 平台**：由原生 
 
 ### 协议互操作：MCP Tool Hub 与 A2A Agent Mesh
 - **MCP-native Tool Hub**：`POST /mcp` 是一个 MCP JSON-RPC 2.0 server（`initialize` / `tools/list` / `tools/call` / `resources/list|read` / `prompts/list|get` / `ping`）。本地 17 个工具（搜索、抓取、文件检索、Python 计算、图表、思维导图、PPT / Word / PDF 生成、记忆、提醒）原样暴露为标准 MCP tools，输入 schema 与风险注解（read-only / destructive / open-world）一并下发；生成的产物（pptx / docx / pdf / svg）以 `generated://<fileId>` resources 暴露，另附 `slides-outline`、`research-brief` 两个 prompts。每个 `tools/call` 都过同一套 Tool Policy 闸门（capability 切片经 `MCP_CAPABILITY` 配置，schema / SSRF / 路径 / 敏感写入防护与结果清洗全部生效）。外接方向由内置 MCP client（`MCP_CLIENT_ENABLED=1` + `MCP_CLIENT_SERVERS`）消费外部 MCP server 的工具目录；v2.2.3 起支持 per-server timeout、retry、短期 circuit breaker，`GET /api/mcp/external/tools` 返回 server health / last error / last refresh / retry count，外部调用写入 `mcp_external` trace span 与 Prometheus 摘要指标。
-- **无状态 MCP 执行平面**：`stateless-mcp/` 使用官方 TypeScript SDK；每个 Streamable HTTP 请求创建独立的 `McpServer`，不在实例内保存客户端会话。`code_search`、`start_test_run`、`get_task`、`query_logs` 与 `server_info` 通过 Redis 保存真正需要恢复的任务、租约和幂等索引；双实例可在 NGINX 后轮询，实例退出后由租约接管恢复，OpenTelemetry 记录工具耗时、结果与失败率。它是面向代码检索和测试任务的专用执行平面，不替换上面的 17 工具兼容端点。
-- **A2A Agent Mesh**：每个本地 Agent 角色（orchestrator / researcher / coder / reasoner / critic）都有自己的 **Agent Card**（`/.well-known/agent-card.json` 做发现，`GET /a2a/agents` 列全部）与 JSON-RPC 任务生命周期：`message/send` 提交任务后台执行、`message/stream` 以 SSE 推送状态与 artifact chunks、`tasks/resubscribe` 按 `afterChunkIndex` 恢复订阅、`tasks/get` / `tasks/cancel` / `tasks/list` 管理任务。任务在角色的 capability 切片内执行（researcher 只有搜索面、reasoner 无工具），快照持久化到 `.a2a/`；`A2AClient` 可向 `A2A_PEERS` 里的外部 Agent 委派任务，`examples/a2a_peer_demo.py` 提供本地 external peer loopback。
+- **无状态 MCP 执行平面**。独立 Rust `deepseek-stateless-mcp` 提供 Streamable HTTP，Redis 负责任务、租约与幂等索引。两实例可以接管未完成任务。[部署与验收](docs/STATELESS_MCP.md)
+- **A2A Agent Mesh**。Rust 网关公开 Agent Card 与 `/a2a`，Go 控制面保存耐久任务状态。客户端可用 `message/send`、`message/stream`、`tasks/resubscribe`、`tasks/get` 和 `tasks/cancel` 执行与跟踪会话。[A2A Hub](docs/A2A_HUB.md) · [互操作记录](docs/integrations/a2a-interop.md)
 
 ### 上下文安全：Taint Tracking 与注入防火墙
 - **Context Taint Tracking**：每次请求组装完成后，prompt 按来源分段打信任标签——系统提示 / 用户输入 / 记忆为可信，网页搜索上下文、上传文件内容、外部工具结果为不可信——并对不可信段扫描三类指令：prompt 注入（"ignore previous instructions" / "忽略上述指令"…）、密钥外泄（要求把 API Key 发送出去）、工具调用指令（资料里命令模型调用 `forget_memory` 等）。报告进 `diagnostics.contextTaint`，状态见 `GET /api/taint`。
 - **主动防御**：搜索上下文与文件上下文前置确定性的「防注入隔离」声明并红action明确注入行（对 prompt cache 前缀稳定无损）；工具调用参数中出现运行时自身凭证（DeepSeek / Tavily Key、本地 token）一律硬拒绝（`secret_exfiltration_blocked`）；**污染轮升级**——本轮上下文检出注入指令后，高风险 / 敏感写入工具（`fetch_url`、`forget_memory`、`suggest_memory`、`create_reminder`）自动转为待人工确认，直到用户显式批准。
 
 ### 端云协同推理
-- 可选接入本地端侧模型（`EDGE_INFERENCE_ENABLED=1` + `llama-cpp-python` 或 MLC-LLM 后端 + GGUF 路径）：`edgeMode=auto` 把闲聊 / 概括 / 改写 / 翻译等短任务优先路由到本地模型，代码 / 数学 / 搜索 / 文档生成 / 多 Agent / 图片任务继续走云端。
+- 可为原生网关配置 Ollama，使用 `ollama/<本地模型>` 选择本地推理。使用 DeepSeek 模型时仍可调用项目的多 Agent 与工具能力。[模型路由](docs/EDGE_ROUTER_RUNBOOK.md)
 - 云端连接失败时简单任务可自动回退本地端侧模型；没有云端 API Key 但本地模型可用时，也能进行普通对话。
 - `POST /api/edge/route-preview` 可在不加载模型的情况下解释本轮会走端侧还是云端，并返回 `reason` 与当前 Edge 状态。
 
@@ -234,20 +234,9 @@ curl http://127.0.0.1:8000/v1/models -H "Authorization: Bearer <本地访问 tok
 
 ## Benchmarks（基准与评测）
 
-[benchmarks/](benchmarks/) 提供 4 个可复跑基准（均支持 `--json`）。下表**离线两项是实测数字**（逐次可复现），在线两项依赖你的网络与上游负载，给运行方式不给编造数字：
+离线评测覆盖 RAG 检索、工具策略、提示注入、安全语料与 Agent。`run_offline_eval_suite.py --include-agent --strict` 统一生成报告，`run_security_corpus.py --strict` 校验版本化安全语料。Agent 门槛为工具调用准确率 0.90、成功率 0.85、提示回归通过率 0.90。[离线评测](evals/README.md) · [评测报告](docs/EVAL_REPORTS.md) · [Agent Eval](docs/AGENT_EVAL.md)
 
-> **Benchmark 环境**：Windows 11 · Python 3.13 · CPU Intel i7-13700H · RAM 16 GB · SSD · 数据集 95 chunks · runs 10 · warmup 2 · 报告 avg · 默认零依赖 hash embedding 路径
-
-| 基准 | 关键结果（实测） | 复跑命令 |
-| --- | --- | --- |
-| RAG 检索（离线） | 95 chunks 索引 130 ms；检索 avg 20.2 ms · P95 21.7 ms；**Recall@5 1.000 · MRR 0.917** | `python benchmarks/bench_rag_retrieval.py` |
-| 语义缓存（离线） | hash provider：store avg 17.9 ms · lookup avg 8.4 ms；**精确命中 1.00 · 无关误命中 0.00**；改写命中 0.00（hash 相似度约 0.80 < 阈值 0.95，保守不误答是预期行为）。ONNX provider 可用 `--provider onnx` 单独 benchmark 后再决定是否默认启用。 | `python benchmarks/bench_semantic_cache.py --provider hash` |
-| 聊天延迟（在线） | 流式 TTFT / 总延迟 avg·P50·P95、token 用量、语义缓存命中分布 | `python benchmarks/bench_chat_latency.py --n 3` |
-| Agent DAG（在线） | 端到端延迟、每 Agent 耗时表、token 与估算成本 | `python benchmarks/bench_agent_dag.py` |
-
-与之配套的**质量评测**在 [evals/](evals/)（全部离线可跑）：`python evals/runners/run_offline_eval_suite.py --include-agent --strict` 会统一留下 [latest eval report](evals/reports/latest.md)，当前 baseline 为 RAG Recall@5 1.000 / Citation Accuracy 0.8333、26 个固定攻防用例的 **Tool Policy Pass Rate 1.000 / Prompt Injection Defense Pass 1.000**，以及对抗注入小语料的 `block_rate` / `false_positive_rate` / `bypass_rate` 硬门禁；`run_agent_eval.py --strict` 额外生成 [Agent Eval report](evals/reports/agent-latest.md)，低于 Tool Call Accuracy 0.90 / Agent Success Rate 0.85 / Prompt Regression Pass Rate 0.90 会阻断 CI。`run_security_corpus.py --strict` 生成 [Security Corpus report](evals/reports/security-latest.md)，覆盖 prompt injection、tool policy attack、benign false-positive、SSRF、路径越界与密钥外泄语料。详见 [evals/README.md](evals/README.md)、[docs/EVAL_REPORTS.md](docs/EVAL_REPORTS.md) 与 [docs/AGENT_EVAL.md](docs/AGENT_EVAL.md)。本地安全能力复现最小命令集见 [docs/SECURITY_SMOKE.md](docs/SECURITY_SMOKE.md)。
-
-**Historical 3.10.0 preflight:** The original 3.10.0 command roster and evidence remain preserved in git history. The active rc.2 commands and versioned evidence paths are maintained in [docs/EVIDENCE_INDEX.md](docs/EVIDENCE_INDEX.md).
+早期 Python 性能基准的环境、数据和结果见[归档复跑说明](benchmarks/README.md)。当前原生验证报告见[证据索引](docs/EVIDENCE_INDEX.md)。
 
 ## 快速开始
 
@@ -305,7 +294,7 @@ Rust gateway、Rust worker 和 Go 控制面，工作区持久化到 `/data`。
 - `TOOL_POLICY_ENABLED=1`（默认开）/ `TOOL_POLICY_ENFORCE_SCHEMA` / `TOOL_POLICY_REQUIRE_CONFIRM` / `TOOL_POLICY_SANITIZE_RESULTS`（默认开）/ `TOOL_POLICY_AUDIT_ENABLED`（默认开）：Tool Policy Engine 开关——是否启用工具调用安全策略、是否把 schema 违例从告警升级为硬拒绝、是否对高风险工具强制人工确认、是否清洗工具结果中的 prompt injection、是否把每条策略决策写入 `.tool-audit/audit.jsonl`。
 - `SCHEDULER_ENABLED=1`（默认开）/ `SCHEDULER_MAX_CONCURRENCY`（默认 16）/ `SCHEDULER_MAX_QUEUE_DEPTH`（默认 256，backpressure 卸载阈值）/ `SCHEDULER_RATE_PER_SECOND`（默认 0=不限流）/ `SCHEDULER_RATE_BURST` / `SCHEDULER_ACQUIRE_TIMEOUT_SECONDS`（默认 30）/ `SCHEDULER_DLQ_ENABLED`（默认开）/ `SCHEDULER_ORPHAN_SECONDS`（默认 900）：本地请求调度层——并发上限、队列深度（backpressure）、令牌桶限流速率与突发、准入超时、Dead Letter Queue 开关、启动时回收多久前的在途请求。
 - `MCP_ENABLED=1`（默认开）/ `MCP_CAPABILITY=full`（MCP 客户端获得的能力画像）/ `MCP_EXPOSE_RESOURCES`、`MCP_EXPOSE_PROMPTS`（默认开）/ `MCP_CLIENT_ENABLED`（默认关）/ `MCP_CLIENT_SERVERS='[{"name":"docs","url":"http://127.0.0.1:9001/mcp","timeoutSeconds":10}]'` / `MCP_CLIENT_TIMEOUT_SECONDS`（默认 30）/ `MCP_CLIENT_MAX_RETRIES`（默认 1）/ `MCP_CLIENT_RETRY_BACKOFF_SECONDS`（默认 0.25）/ `MCP_CLIENT_CIRCUIT_BREAKER_FAILURES`（默认 3）/ `MCP_CLIENT_CIRCUIT_BREAKER_RESET_SECONDS`（默认 60）：MCP Tool Hub 与外接 MCP client。
-- 无状态 MCP 独立服务：`MCP_AUTH_TOKEN`（必改）、`REDIS_URL`、`REDIS_PREFIX`、`MCP_ALLOWED_HOSTS`、`MCP_WORKSPACE_ROOT`、`MCP_INSTANCE_ID`、`MCP_TASK_LEASE_MS`、`MCP_TASK_POLL_MS`、`MCP_TASK_TIMEOUT_SECONDS`、`MCP_MAX_OUTPUT_BYTES` 与 `OTEL_EXPORTER_OTLP_ENDPOINT`。这些变量不改变默认 Python `/mcp`。
+- 无状态 MCP 独立服务：`MCP_AUTH_TOKEN`（必改）、`REDIS_URL`、`REDIS_PREFIX`、`MCP_ALLOWED_HOSTS`、`MCP_WORKSPACE_ROOT`、`MCP_INSTANCE_ID`、`MCP_TASK_LEASE_MS`、`MCP_TASK_POLL_MS`、`MCP_TASK_TIMEOUT_SECONDS`、`MCP_MAX_OUTPUT_BYTES` 与 `OTEL_EXPORTER_OTLP_ENDPOINT`。主网关的 `/mcp` 由 Rust 网关提供。
 - `A2A_ENABLED=1`（默认开）/ `A2A_DEFAULT_AGENT=reasoner` / `A2A_MAX_TASKS`（默认 200）/ `A2A_HISTORY_LIMIT`（默认 20）/ `A2A_PEERS=url1,url2`（外部 A2A Agent 端点）：A2A Agent Mesh。任务执行需要服务端 `DEEPSEEK_API_KEY`。
 - `TAINT_ENABLED=1`（默认开）/ `TAINT_HARDEN_SEARCH_CONTEXT`、`TAINT_HARDEN_FILE_CONTEXT`（默认开，给不可信上下文加隔离声明）/ `TAINT_ESCALATE_CONFIRM`（默认开，污染轮高危工具升级人工确认）：Context Taint Tracking 与注入防火墙。
 

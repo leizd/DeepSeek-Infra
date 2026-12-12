@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> Historical 4.0 upgrade contract. Use the [5.0 deployment guide](DEPLOYMENT.md) for current operations and the [pinned archive](../scripts/archive/README.md) to replay the original commands.
+
 
 This guide covers the stable 4.0.x Python-first hybrid runtime, including current patch release `4.0.3`. The upgrade is intentionally additive: no mandatory database migration, user-directory deletion, or Rust sidecar deployment is required.
 

@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> Current `rag-vector-binary-parity` CI consumes frozen compatibility cases for the native implementation. The Python callers and flags below describe the historical contract. [Main CI](../.github/workflows/ci.yml) · [Pinned replay source](../scripts/archive/README.md)
+
 
 Applicable version: v4.0.3.
 

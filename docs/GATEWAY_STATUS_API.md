@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> In 5.0 the Rust gateway owns the public status routes. The route-level observations below came from a pre-cutover checkpoint. [Current architecture](ARCHITECTURE.md)
+
 These routes are served by `deepseek-gateway` **before** the Go `/api/*`
 proxy. They use already-ported policy/ledger code. Missing stores degrade to
 empty views; they do not invent spend or audit rows.
@@ -22,5 +24,4 @@ zero counts; `GET /api/rag/status` never creates `rag.sqlite3`.
 `sqlite-vec` extension. `GET /api/gateway/status` does **not** invent queue
 counts or a job scheduler snapshot.
 
-Other `/api/*` still go to Go (`GO_CONTROL_PROXY_NOT_READY` unless
-`GO_CONTROL_ADDR` is set). Production HTTP is still Python.
+At that checkpoint the unhandled `/api/*` requests were delegated to Go when `GO_CONTROL_ADDR` was available. Current routing follows the [Rust gateway and Go control ownership](ARCHITECTURE.md).

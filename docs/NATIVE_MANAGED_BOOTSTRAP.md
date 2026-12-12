@@ -4,7 +4,9 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
-Status: implementation in progress, NOT_READY. This is part of the complete
+> The 5.0 release is delivered on the revision recorded in the [GA assessment](../release/native_runtime_5_0_evidence_v1.json). Use [Deployment](DEPLOYMENT.md) for current setup. The evidence and gaps documented below refer to their individual development revisions.
+
+Status at the development checkpoint: implementation in progress, NOT_READY. This is part of the complete
 Rust/Go product migration in ADR-0049, including server, desktop, Android,
 background recovery and all retained features. It does not qualify that migration.
 

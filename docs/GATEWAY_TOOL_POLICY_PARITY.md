@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> This describes the porting checkpoint and its frozen policy cases. Use the [Rust policy crate](../rust/crates/deepseek-policy/) and [offline security checks](SECURITY_SMOKE.md) for current behavior.
+
 
 Status: **guards, engine, and audit layer ported and byte-verified; tool execution
 still refuses.**

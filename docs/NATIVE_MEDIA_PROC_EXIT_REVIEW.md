@@ -12,8 +12,8 @@ then reports `ProcessLookupError`, errno 3, while awaiting the original
 processes' exit. The raw report does not identify which of the two stat reads
 raised the exception; it does not qualify recovery after this failure.
 
-Both [process identity](../scripts/verify_native_media_reads.py) and
-[process state](../scripts/verify_native_media_recovery.py) read
+Both [process identity](https://github.com/leizd/DeepSeek-Infra/blob/dcd5ebb832c292826de83fdc49228e1b3ee66085/scripts/verify_native_media_reads.py) and
+[process state](https://github.com/leizd/DeepSeek-Infra/blob/dcd5ebb832c292826de83fdc49228e1b3ee66085/scripts/verify_native_media_recovery.py) read
 `/proc/<pid>/stat`. They previously accepted `ENOENT` only. The
 [Linux procfs contract](https://www.kernel.org/doc/html/v6.12/filesystems/proc.html)
 also permits `ESRCH` when the process exits after its procfs descriptor is

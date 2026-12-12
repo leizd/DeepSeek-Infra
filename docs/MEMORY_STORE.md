@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+**5.0 runtime.** Rust owns workspace memory persistence in production. The porting checkpoints and Python oracle observations below predate the ownership cutover. [Ownership inventory](../release/native_runtime_ownership_v1.json)
+
 
 Status: **the store, the three branches and the turn-state half are ported and
 byte-verified; not wired.** The vector-bonus gap is now **measured, not assumed** —

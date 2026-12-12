@@ -5,8 +5,8 @@
 <!-- docs-language-switcher:end -->
 
 
-适用版本：v4.8.0。
-Applicable version: v4.8.0.
+适用版本：v5.0.0。
+Applicable version: v5.0.0.
 
 DeepSeek Infra v2.8.0 对 Skill 的定义如下：
 
@@ -373,6 +373,13 @@ Catalog API action：
 
 ## Evidence
 
+5.0 由 Rust 网关提供 Skill 路由与运行边界。原生 Skill 路由测试及全栈工作负载验证 Skill 操作，在线运行的验证步骤另见专题说明。[Skill 路由](../rust/crates/deepseek-gateway/src/skills_routes.rs) · [在线执行](NATIVE_SKILLS_ONLINE_EXECUTION.md) · [证据索引](EVIDENCE_INDEX.md)
+
+<details>
+<summary>历史 Python Skill 冒烟检查</summary>
+
+以下命令在[固定归档](../scripts/archive/README.md)中重放。
+
 运行本地离线检查：
 
 ```bash
@@ -405,3 +412,5 @@ Versioning 检查项：`skillVersionSnapshot`、`skillDiff`、`schemaMigrationPl
 Analytics 检查项：`skillRunHistory`、`runMetadataPersist`、`analyticsSummary`、`failureDiagnostics`、`projectRunHistory`、`traceLink`、`artifactLink`、`retentionCleanup` 和 `privacyRedaction`。
 Security 检查项：`securityReview`、`promptInjectionScan`、`secretExfiltrationScan`、`toolGrantRiskDiff`、`trustSkill`、`blockSkill`、`tamperDetection`、`securityManifestExport` 和 `runSecurityMetadata`。
 Catalog 检查项：`catalogManifest`、`catalogList`、`catalogSearch`、`catalogInstallPreview`、`catalogInstall`、`catalogUninstall`、`securityGateBeforeInstall`、`evalScoreShown`、`toolPermissionSummary` 和 `catalogExport`。
+
+</details>

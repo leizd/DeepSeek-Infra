@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> In 5.0 the Rust gateway owns the published memory and reminders routes. Earlier opt-in conditions and measurements below describe the migration checkpoint. [Ownership](../release/native_runtime_ownership_v1.json) · [Current API](API.md)
+
 Status: **`/api/reminders`, `/api/reminders/due` and the `/api/memory` family are
 wired on the native edge.** Reads are served; mutations are gated on their store's
 cutover. Exact-head CI has not run.
@@ -158,12 +160,11 @@ python tasks/native-runtime/memory_schema_parity_probe.py > python.json
 cd rust; cargo run -p deepseek-policy --example memory_schema_parity_probe > ../rust.json
 ```
 
-## Remaining gaps
+## Gaps recorded at the porting checkpoint
 
 - The other `/api` data surfaces the frontend calls — projects/files, media, skills,
   traces — are still Python or a Go `501`.
 - `memory_store` and `reminders_store` are declared (python → rust, cutover 4.9.4)
   but not yet cut over, so every mutation above still refuses. That is the intended
   state until the cutover lands on both sides at once.
-- Production HTTP authority is still Python; this is an opt-in native edge.
-
+- This checkpoint preceded the Rust gateway's production ownership promotion.

@@ -68,7 +68,7 @@ C 盘约 32.9 GiB、D 盘约 14.5 GiB。该数字来自清理前后整卷可用�
 
 后续 Rust 编译继续使用云端工作流。本机仅运行不编译 Rust 的签名
 生产者预检；Go 缓存与完整 Go 检查的有界内存目录单独管理。
-`scripts/verify_agent_signing_process.py` 不编译 Rust；完整验证必须显式
+`python scripts/replay_native_checks.py verify_agent_signing_process` 使用归档验证器核对已有 Rust 二进制；完整验证必须显式
 提供已构建的生产 Worker 和密钥托管初始化程序。云端 checks 任务
 准备对实际 Go ControlRPC、真实 UTC 租约、TLS、Rust 密钥托管及强杀
 重启后的不可变签名进行验证，只上传小型证据。新增验证尚未在远端

@@ -114,9 +114,7 @@ API24 的原生进程就绪失败，整组设备验收仍失败。仅有 logcat 
 `.native-runtime-logs/{native-launcher,gateway,control,worker}.log` 的末尾各最多 128 KiB；缺失日志明确标记不可用。
 源绑定失败时不读取应用私有目录。APK、数据库、凭据、缓存和镜像均不下载。
 
-[Control RPC development workflow](../.github/workflows/control-rpc-development.yml)
-供 config/lifecycle 的选定回归在云端快速运行 race 检查；报告绑定精确提交并核对四组测试确实执行、未跳过。
-它不是完整 Go 或覆盖率资格；既有37项源码 CI、原始95%Go/Python及80%Rust门槛和各平台验收仍全部保留。
+历史上的 [Control RPC development workflow](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/.github/workflows/control-rpc-development.yml) 运行了选定的 config/lifecycle race 回归。当前控制面回归、默认和 Android 版 Go race 与覆盖率由 [主 CI](../.github/workflows/ci.yml) 验证。
 
 
 ## API24 SQLite 连接诊断

@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> Historical pre-4.0 quality baseline. Use the [5.0 deployment guide](DEPLOYMENT.md) for current operations and the [pinned archive](../scripts/archive/README.md) to replay the original commands.
+
 
 This document records the verified `3.10.0` baseline from which `4.0.0-rc.2` was frozen. Stable `4.0.0` is promoted from that validated rc.2 candidate; `v4.0.0-rc.1` remains historical and is not an eligible stable promotion source.
 

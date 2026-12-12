@@ -5,9 +5,9 @@
 <!-- docs-language-switcher:end -->
 
 
-This standalone roadmap summarizes the current direction. The detailed historical checklist is preserved in the [Chinese roadmap](ROADMAP.md), while completed release behavior remains governed by the [implementation status matrix](docs/IMPLEMENTATION_STATUS.md), release notes, tests, and versioned evidence.
+Version 5.0.0 delivered Rust/Go production ownership. See the [current architecture](docs/ARCHITECTURE.md) and [release evidence](docs/EVIDENCE_INDEX.md). This document retains the earlier roadmap and frontend plans. The detailed historical checklist is preserved in the [Chinese roadmap](ROADMAP.md), while completed release behavior remains governed by the [implementation status matrix](docs/IMPLEMENTATION_STATUS.md), release notes, tests, and versioned evidence.
 
-## Current baseline: 4.4.4
+## Historical baseline 4.4.4
 
 - [x] 4.4.4 adds durable scheduled backup policies with age-sealed frontend mirrors, ephemeral-recipient unattended verification, a lease-fenced SQLite scheduler with IANA timezone/DST semantics, marker-identified atomic filesystem targets, a hash-chained catalog, and previewable GFS retention with trash grace periods.
 
@@ -23,6 +23,8 @@ This standalone roadmap summarizes the current direction. The detailed historica
 - [x] External durable stores restore through journaled two-phase participants with restore fencing, staged namespaces, and precise aborts; snapshots and age header probes stream end to end.
 
 ## Next frontend slices
+
+This section preserves the proposed frontend slices from the pre-5.0 roadmap.
 
 - [ ] Move attachment selection, upload progress, cancellation, and file-reader flows into React.
 - [ ] Move history management, search, rename, export, and destructive confirmation flows into React.

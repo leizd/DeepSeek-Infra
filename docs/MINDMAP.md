@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> The 5.0 tool dispatch is native. The status below records the initial SVG port and its fixtures. [Architecture](ARCHITECTURE.md) · [Current evidence](EVIDENCE_INDEX.md)
+
 Status: **ported, wired into the tool loop, SVG byte-verified locally.**
 Exact-head CI has not run against this slice.
 

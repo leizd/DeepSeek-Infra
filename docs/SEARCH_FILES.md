@@ -4,11 +4,13 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> This records the initial Rust `search_files` port and its fixtures. Current functionality and ownership are summarized in [Implementation status](IMPLEMENTATION_STATUS.md).
+
 Status: **ported, wired into the tool loop, json_hybrid probe-verified locally.**
 Exact-head CI has not run against this slice.
 
 `deepseek-policy::search_files` mirrors `tools.search_files` in
-`deepseek_infra/infra/tool_runtime/tools.py`. Two retrieval paths are merged by
+[the Rust policy crate](../rust/crates/deepseek-policy/src/search_files.rs). Two retrieval paths are merged by
 `(fileId, projectId, chunkIndex)`, keeping the higher score:
 
 1. **json_hybrid** — walk `<root>/.file-cache/*.json` and

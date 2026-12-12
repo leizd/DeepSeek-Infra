@@ -1,3 +1,5 @@
+> **5.0.0 outcome.** The [ownership inventory](../../release/native_runtime_ownership_v1.json) records Rust/Go production authority and the [GA assessment](../../release/native_runtime_5_0_evidence_v1.json) records delivery on the v5.0.0 release revision. The entries below are historical checkpoints. Use the [current architecture](../../docs/ARCHITECTURE.md) and revision-bound reports for subsequent work.
+
 <!-- native checkpoint 2026-11-20 whole-branch green: S5-S8 route slices first qualified end to end -->
 
 **Whole-branch green, first time for the S5-S8 slices.** Both workflows passed on

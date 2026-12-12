@@ -4,6 +4,18 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+## 5.0 原生连接
+
+按[入门指南](../GETTING_STARTED.md)启动 Rust 网关。使用 `http://127.0.0.1:8000/mcp` 作为 MCP 服务端地址，并发送 `Authorization: Bearer <local-token>`。在 Claude Desktop 对应的 MCP 配置中使用 Streamable HTTP 端点和本地 token。若当前客户端版本需要 stdio 桥接，桥接目标仍是该原生端点。
+
+[公开 MCP 接口](../API.md) · [MCP Hub](../MCP_HUB.md)
+
+## 历史客户端示例
+
+下列示例按记录当时的客户端和 Python 服务版本保留。早期服务、桥接 smoke 和演示脚本在[固定归档](../../scripts/archive/README.md)中重放。
+
+<details>
+<summary>查看历史配置与结果</summary>
 
 适用版本：DeepSeek Infra v4.8.0。
 
@@ -158,3 +170,5 @@ python examples/mcp_tool_demo.py --base-url http://127.0.0.1:8000/mcp --token <Y
 
 - Anthropic MCP 文档：<https://docs.anthropic.com/en/docs/agents-and-tools/mcp>
 - Model Context Protocol 传输协议：<https://modelcontextprotocol.io/specification>
+
+</details>

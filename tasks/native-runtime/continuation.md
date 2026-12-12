@@ -1,3 +1,5 @@
+> **5.0.0 outcome.** The [ownership inventory](../../release/native_runtime_ownership_v1.json) records Rust/Go production authority and the [GA assessment](../../release/native_runtime_5_0_evidence_v1.json) records delivery on the v5.0.0 release revision. The entries below are historical checkpoints. Use the [current architecture](../../docs/ARCHITECTURE.md) and revision-bound reports for subsequent work.
+
 ## 2026-11-20 whole-branch green on 1e90e9e3
 
 Whole product Rust/Go migration remains ACTIVE / **NOT_READY**. This entry records
@@ -13379,7 +13381,7 @@ measurement**.
 API-key-gated paths, the memory vector index is **live offline in a default deployment**:
 `save_memories` populates it through `sync_memories`, and `search_memories_index` returns real
 scores. The plan's proposed measurement was run for real
-([`memory_vector_bonus_probe.py`](memory_vector_bonus_probe.py), the actual modules, a scratch root
+(`memory_vector_bonus_probe.py`, the actual modules, a scratch root
 via `DEEPSEEK_INFRA_ROOT`):
 
 | observation | result |

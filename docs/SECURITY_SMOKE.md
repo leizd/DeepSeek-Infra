@@ -67,13 +67,13 @@ Soft Gate: PASS (all thresholds met)
 python evals/runners/run_injection_adversarial.py --strict --no-report
 ```
 
-## 4. Context Taint / Tool Policy 单元测试
+## 4. Context Taint / Tool Policy 回归
 
-纯函数与策略引擎的回归测试（含 v2.2.6 新增的 deny `reason` / `suggestion` 字段断言与 per-category `scan_text` 矩阵）：
-
-```bash
-pytest tests/test_context_taint.py tests/test_tool_policy.py -q
+```powershell
+python -m pytest tests/test_offline_tool_policy.py -p no:cacheprovider
 ```
+
+离线用例检查参考策略行为。生产实现由 Rust `deepseek-policy` 承载，其原生测试和跨语言对照由 CI 运行。[策略 crate](../rust/crates/deepseek-policy/) · [主 CI](../.github/workflows/ci.yml)
 
 ## 5. v2.4 版本化安全语料库
 
@@ -93,7 +93,7 @@ python evals/runners/run_security_corpus.py --strict --out evals/reports/securit
 
 ## 6. 运行时防火墙状态（需要本地服务）
 
-如果已起了一个本地 server（`python launch.py --server`，默认 `127.0.0.1:8000`），可以核对 Context Taint 防火墙的实时配置：
+按[部署指南](DEPLOYMENT.md) 启动本机原生网关后（默认 `127.0.0.1:8000`），可以核对 Context Taint 防火墙的实时配置：
 
 ```bash
 # 需要 .env 里的 API_TOKEN（或 DEEPSEEK_API_TOKEN）
@@ -123,6 +123,6 @@ detect-secrets scan --baseline .secrets.baseline               # 凭证扫描（
 | Injection soft gate | `run_injection_adversarial.py` | `Soft Gate: PASS` |
 | Injection hard gate（可选） | `run_injection_adversarial.py --strict` | `exit 0` |
 | Security corpus hard gate | `run_security_corpus.py --strict` | `exit 0`，全部 v2.4 metrics PASS |
-| Context Taint 单元覆盖 | `pytest tests/test_context_taint.py` | 全绿 |
-| Tool Policy 单元覆盖 | `pytest tests/test_tool_policy.py` | 全绿 |
+| Context Taint 原生回归 | [Rust 策略测试](../rust/crates/deepseek-policy/) | 主 CI 通过 |
+| Tool Policy 离线回归 | `pytest tests/test_offline_tool_policy.py` | 全绿 |
 | 防火墙运行时状态 | `GET /api/taint` | `enabled: true` |

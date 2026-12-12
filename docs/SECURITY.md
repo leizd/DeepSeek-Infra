@@ -21,7 +21,7 @@
 
 默认情况下所有 `/api/*` 路由都需要启动 token。启动服务后，请打开终端打印的带 `?token=...` 的地址；后端会设置 `HttpOnly` 的 `auth_token` Cookie，前端后续请求依赖浏览器自动携带 Cookie，不会把 token 写入 `localStorage` 或 `sessionStorage`。未显式设置 `AUTH_TOKEN` 时，服务会把生成的本地 token 保存到 `.auth-token` 并在后续启动复用，避免重启后旧 Cookie 立刻失效；该文件已加入 `.gitignore` 和发布排除。
 
-桌面 pywebview 入口会在 token URL 上追加 `desktop=1`。服务端仍先校验 token；通过后直接返回首页并设置同一个 HttpOnly Cookie，避免 302 跳转导致 WebView 丢 Cookie。这不是免登录入口，也不改变 `/api/*` 鉴权。
+桌面原生 WebView 通过本机网关完成 token 校验与 HttpOnly Cookie 登录。公共 API 的鉴权由网关执行。
 
 可用控制项：
 
@@ -64,7 +64,7 @@ DeepSeek 和 Tavily Key 可以通过环境变量提供，也可以在浏览器�
 4.4.2 的加密备份采用标准 age v1 文件格式，不自创加密算法、Nonce、分块或密钥包装协议。密码模式使用 age scrypt Recipient；Recovery Key 模式使用 X25519 Identity，并支持一个包对应多个公开 Recipient。
 
 - 密码与私钥只存在进程内 Secret Slot，默认五分钟过期，Finalize/Unlock 后立即清零；服务重启后必须重新输入。
-- Python 将秘密通过专用继承匿名管道传给 Rust helper；argv、环境变量、Session JSON、Restore Journal、文件名、日志和 Trace attribute 都不含秘密。
+- 5.0 的加密与恢复由 Rust 备份组件处理。恢复凭据按受控操作使用，备份证据只记录协议允许的公开字段。[原生备份代码](../rust/crates/backup-crypto/) · [签名联邦与灾备](runbooks/SIGNED_FEDERATION_DR.md)
 - 加密包完整认证前不会解析 ZIP。错误密码、错误 Identity、篡改和截断对外统一失败，部分明文 staging 会删除。
 - Recovery Identity 只返回一次，不写 Runtime Root、浏览器存储或备份；首次使用前 UI 要求重新导入并验证公开 Recipient。
 - Contributor staging 包含短期明文副本，目录仅供当前运行用户访问且完成后删除；SSD/闪存上不承诺物理安全擦除。
@@ -140,7 +140,7 @@ v0.9.6 新增的本地工具继续使用白名单边界：`data_transform` 只�
 
 ## Tool Policy Engine
 
-v2.1.0 起，上面这些零散的工具安全约束被收敛进一个统一的 Capability-based Tool Policy Engine（`deepseek_infra/infra/tool_runtime/tool_policy.py`）。模型不再直接命中执行器，每个 LLM 工具调用先过策略闸门：**schema 校验 → 能力/权限检查 → 风险分级 → 人工确认（如需要）→ 执行器**，再加结果注入清洗与审计两层横切。它是在既有白名单之上的纵深防御，不放宽任何原有边界。
+v2.1.0 起，上面这些零散的工具安全约束被收敛进一个统一的 Capability-based Tool Policy Engine（`rust/crates/deepseek-policy/src/tool_policy.rs`）。模型不再直接命中执行器，每个 LLM 工具调用先过策略闸门：**schema 校验 → 能力/权限检查 → 风险分级 → 人工确认（如需要）→ 执行器**，再加结果注入清洗与审计两层横切。它是在既有白名单之上的纵深防御，不放宽任何原有边界。
 
 - **能力画像（capability-based）**：每个 Agent 角色拿到不同工具权限，且这是 `multi_agent.agent_tools_for` 的单一事实源——`researcher`：`web_search` / `compare_search_results` / `fetch_url`；`coder`：`search_files` / `read_file_chunk` / `python_eval`；`reasoner` / `critic`：无工具；主聊天用 `full`。即使 worker 幻觉出能力外的工具，执行期也会被拒绝（offer 层与执行层两道一致）。
 - **SSRF 纵深防御**：策略层 `evaluate_url_safety` 做无需 DNS 的静态预判，拦 `localhost` / `.local` / `.internal`、字面私网/环回/链路本地地址、云元数据 `169.254.169.254`、URL 凭证与非 http(s) 协议并尽早拒绝；`fetch_url` 内部解析 DNS 后的权威校验仍是第二道关。
@@ -169,7 +169,7 @@ v2.1.0 起，上面这些零散的工具安全约束被收敛进一个统一的 
 
 ## 请求调度与 backpressure
 
-v2.1.2 起，所有上游模型调用先经过本地请求调度层（`deepseek_infra/infra/gateway/scheduler.py`）的进程内准入控制：优先级队列、并发上限、令牌桶限流与 **backpressure**。这层主要是稳定性/资源边界，而非鉴权边界，但有安全意义：用户连续点「生成」、多个 Agent 同时调模型或上游限流时，等待+在途请求一旦越过 `max_queue_depth` 会被**快速卸载**（503 `{"code":"rate_limited"}`），避免无界排队耗尽本机内存/连接、把瞬时尖峰放大成雪崩。被卸载或耗尽重试的请求写入本地 Dead Letter Queue（`.scheduler/scheduler.sqlite3`），只含 `kind`/原因/尝试次数等元数据，不含 prompt 正文、工具结果或模型输出；发布脚本与 `.gitignore` 排除 `.scheduler/`。准入路径不发起任何新的外部请求，也不放宽 `/api/*` 本地鉴权；默认配置（不限流、并发 16、队列 256）对正常负载透明，仅在压力下生效，可经 `SCHEDULER_*` 环境变量收紧。
+v2.1.2 起，所有上游模型调用先经过本地请求调度层（`go/internal/scheduler/`）的进程内准入控制：优先级队列、并发上限、令牌桶限流与 **backpressure**。这层主要是稳定性/资源边界，而非鉴权边界，但有安全意义：用户连续点「生成」、多个 Agent 同时调模型或上游限流时，等待+在途请求一旦越过 `max_queue_depth` 会被**快速卸载**（503 `{"code":"rate_limited"}`），避免无界排队耗尽本机内存/连接、把瞬时尖峰放大成雪崩。被卸载或耗尽重试的请求写入本地 Dead Letter Queue（`.scheduler/scheduler.sqlite3`），只含 `kind`/原因/尝试次数等元数据，不含 prompt 正文、工具结果或模型输出；发布脚本与 `.gitignore` 排除 `.scheduler/`。准入路径不发起任何新的外部请求，也不放宽 `/api/*` 本地鉴权；默认配置（不限流、并发 16、队列 256）对正常负载透明，仅在压力下生效，可经 `SCHEDULER_*` 环境变量收紧。
 
 ## 前端渲染
 
@@ -218,7 +218,7 @@ PDF 会优先读取可复制文字。OCR 是可选能力，默认关闭，以避
 ## 已知边界
 
 - 本地 HTTP 不提供传输层加密；局域网内其他设备理论上可能观察流量。
-- FastAPI/uvicorn 服务默认面向个人本地和可信局域网使用，不应直接作为公网服务暴露。
+- Rust 网关默认面向个人本地和可信局域网使用，不应直接作为公网服务暴露。
 - 无状态 MCP 的 pytest 工具会执行仓库代码；它不是不可信代码沙箱，必须以最小权限运行并限制可访问的工作区、网络和凭证。
 - 搜索结果和上传文件内容可能包含不可信文本，模型输出仍需用户判断。
 - Recovery Cache 虽只含密文，仍会暴露本地访问时间、对象数量和粗粒度大小；远端提供商也可观察请求时序、对象数量与密文大小。4.5.0 不提供 Privacy Padding。

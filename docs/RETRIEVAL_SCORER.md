@@ -4,10 +4,12 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> This document records the original scoring port, with compatibility fixtures kept offline. See the maintained [Rust RAG crate](../rust/crates/deepseek-rag/) and [offline retrieval evaluation](../evals/README.md).
+
 
 Status: **ported and byte-verified; not wired.**
 
-`core_utils.rs` mirrors four functions from `deepseek_infra/core/utils.py`:
+The Rust `core_utils.rs` implementation preserves the four scoring contracts from the [archived Python oracle](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/deepseek_infra/core/utils.py):
 `query_tokens`, `score_chunk`, `utc_now_iso` and `latest_user_query`. They are used
 by the memory branches **and** by the RAG `search_files` branch, so this one port
 serves two branches — which is why it came before the memory slices.

@@ -1,5 +1,8 @@
 # DeepSeek Infra 介绍 PPT · 分页大纲（_outline.md）
 
+> 本提纲对应 5.0 以前的演示稿及当时的启动方式。当前操作步骤见[入门指南](../docs/GETTING_STARTED.md)。
+
+
 > 共 13 页，960×540。页面文件名即 pages/ 下文件名。内容事实一律取自 D:\deepseek\content_brief.md。
 
 ## pages/01_cover.page（cover）

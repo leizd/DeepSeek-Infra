@@ -4,9 +4,10 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
-Status: **control-plane subset on `deepseekd`.** Production HTTP is still
-Python. The native gateway forwards `/api/*` only when `GO_CONTROL_ADDR` /
-`DEEPSEEK_GO_CONTROL_URL` is set.
+In the 5.0 topology, the Rust gateway owns the public listener. Its Go control
+client forwards applicable requests to `deepseekd`. Go owns the durable control
+domains under `go-control/`. The route notes below include earlier shadow and
+cutover fixtures. [Architecture](ARCHITECTURE.md) · [Ownership](../release/native_runtime_ownership_v1.json)
 
 ## What Go serves
 
