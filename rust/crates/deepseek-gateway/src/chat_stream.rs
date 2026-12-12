@@ -744,6 +744,9 @@ pub(crate) fn cached_stream_response(
 ) -> Response {
     let encoder = StreamChunkEncoder::new(hit.id.clone(), created, hit.model.clone());
     let mut events = encoder.role_frame();
+    if !hit.reasoning.is_empty() {
+        events.extend(encoder.chunk(json!({"reasoning_content": hit.reasoning}), None));
+    }
     events.extend(encoder.content_frame(&hit.content));
     events.extend(encoder.stop_frame());
     if include_usage {

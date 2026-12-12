@@ -39,6 +39,8 @@ node scripts/provision_local_ai_models.mjs /path/to/native-bundle
 
 下载约 1.6 GB。脚本校验固定版本的 llama.cpp、对话模型、多语言向量模型和重排模型，再将完整文件写入发行包的 `local-ai/`。移动整个发行包即可在离线主机上运行，启动器会自动加载模型包。[模型资产与校验值](../release/local_ai_model_pack_v1.json)
 
+模型包启用由本地向量模型驱动的对话缓存。工作台和 SDK 共用缓存，并按生成参数、模型校验值、项目及检索片段限定复用范围。SDK 缓存命中返回 `x-deepseek-semantic-cache: hit` 和零生成用量。手动托管时，通过 `EDGE_MODEL_SHA256` 提供已验证的 GGUF 校验值。
+
 ### Android 离线模型版
 
 准备模型时使用与项目一致的 Android NDK 27.3。构建命令生成 `arm64-v8a` 和 `x86_64` 的原生模型服务，两种 ABI 共用一组 GGUF 权重。

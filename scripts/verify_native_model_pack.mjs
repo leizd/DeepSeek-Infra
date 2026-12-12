@@ -83,6 +83,7 @@ try {
         EDGE_LLAMA_TIMEOUT_SECONDS: "120",
         LOCAL_RAG_LLAMA_TIMEOUT_SECONDS: "60",
         LOCAL_RAG_RERANKER_TIMEOUT_SECONDS: "60",
+        SEMANTIC_CACHE_THRESHOLD: "0.90",
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -132,6 +133,25 @@ try {
   assert.equal(completion.diagnostics.localRag.sources[0].fileId, cases[0].relevant[0]);
   assert.match(completion.content.trim(), /\bkanda\b|神田/iu, "The GGUF answer does not identify the station from the passage");
 
+  const capital = (content) => request("/v1/chat/completions", {
+    model: manifest.chat.alias,
+    stream: false,
+    temperature: 0,
+    max_tokens: 32,
+    messages: [
+      { role: "system", content: "Reply with the city name only." },
+      { role: "user", content },
+    ],
+  });
+  const first = await capital("What is the capital of France?");
+  assert.match(first.choices[0].message.content.trim(), /\bparis\b/iu);
+  assert.equal(first.choices[0].finish_reason, "stop");
+  assert.ok(first.usage.total_tokens > 0);
+  const paraphrase = await capital("What is France's capital?");
+  assert.match(paraphrase.id, /^semantic-cache-/u);
+  assert.equal(paraphrase.choices[0].message.content, first.choices[0].message.content);
+  assert.equal(paraphrase.usage.total_tokens, 0);
+
   await mkdir(path.dirname(reportPath), { recursive: true });
   await writeFile(reportPath, JSON.stringify({
     schemaVersion: 1,
@@ -141,6 +161,7 @@ try {
     llamaServerSha256: manifest.serverSha256,
     retrieval,
     completion: { model: completion.model, text: completion.content, usage: completion.usage },
+    semanticCache: { threshold: 0.90, paraphraseHit: true, generatedTokens: paraphrase.usage.total_tokens },
   }, null, 2) + "\n");
 } catch (error) {
   console.error(tail.replaceAll(token, "[token]"));

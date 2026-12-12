@@ -1430,6 +1430,15 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
     let received = Arc::new(Mutex::new(Vec::new()));
     let upstream = Router::new()
         .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
+        .route("/v1/embeddings", post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+            let mut embedding = vec![0.0; 16];
+            embedding[0] = 1.0;
+            assert_eq!(body["model"], "llama/offline-embed");
+            axum::Json(json!({
+                "model": body["model"],
+                "data": [{"index": 0, "embedding": embedding}],
+            }))
+        }))
         .route(
             "/v1/models",
             get(|| async { axum::Json(json!({"data": [{"id": "llama/offline-chat"}]})) }),
@@ -1449,7 +1458,7 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
                             body.clone(),
                         ));
                         if body["stream"] == true {
-                            let partial = "data: {\"id\":\"local-1\",\"object\":\"chat.completion.chunk\",\"model\":\"llama/offline-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"local answer\"}}]}\n\n";
+                            let partial = "data: {\"id\":\"local-1\",\"object\":\"chat.completion.chunk\",\"model\":\"llama/offline-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"local answer\"},\"finish_reason\":\"stop\"}]}\n\n";
                             let done = "data: [DONE]\n\n";
                             let truncated = body["messages"].as_array().unwrap().iter().any(|message| message["content"] == "truncated stream");
                             return (
@@ -1660,18 +1669,81 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
         .await
         .unwrap();
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
-    let sent = received.lock().unwrap();
-    assert_eq!(sent.len(), 5);
-    assert!(sent.iter().all(|(auth, body)| {
-        auth.as_deref() == Some("Bearer local-provider-fixture")
-            && body["model"] == "llama/offline-chat"
-            && body.get("apiKey").is_none()
-    }));
-    assert_eq!(
-        sent[2].1["messages"][0],
-        json!({"role": "system", "content": "Answer briefly."})
+    {
+        let sent = received.lock().unwrap();
+        assert_eq!(sent.len(), 5);
+        assert!(sent.iter().all(|(auth, body)| {
+            auth.as_deref() == Some("Bearer local-provider-fixture")
+                && body["model"] == "llama/offline-chat"
+                && body.get("apiKey").is_none()
+        }));
+        assert_eq!(
+            sent[2].1["messages"][0],
+            json!({"role": "system", "content": "Answer briefly."})
+        );
+        assert_eq!(sent[2].1["messages"][1], base_request["messages"][0]);
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let _cache = EnvGuard::set(&[
+        ("DEEPSEEK_INFRA_ROOT", root.path().to_str().unwrap()),
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled"),
+        ("EDGE_MODEL_SHA256", &"a".repeat(64)),
+        ("LOCAL_RAG_EMBEDDING_PROVIDER", "llama_server"),
+        ("LOCAL_RAG_EMBEDDING_DIMENSIONS", "16"),
+        ("LOCAL_RAG_EMBEDDING_MODEL", "llama/offline-embed"),
+        ("LOCAL_RAG_EMBEDDING_MODEL_SHA256", &"b".repeat(64)),
+        ("LOCAL_RAG_LLAMA_BASE_URL", local_base),
+        ("LOCAL_RAG_LLAMA_TOKEN", ""),
+        ("SEMANTIC_CACHE_ENABLED", "1"),
+        ("TRACE_ENABLED", "1"),
+    ]);
+    let app = deepseek_gateway::create_app();
+    let send = |body| {
+        app.clone()
+            .oneshot(request("POST", "/v1/chat/completions", body))
+    };
+    let mut first = base_request.clone();
+    first["stream"] = json!(true);
+    let response = send(first.clone()).await.unwrap();
+    assert_eq!(response.headers()["x-deepseek-semantic-cache"], "miss");
+    let text = axum::body::to_bytes(response.into_body(), 65_536)
+        .await
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&text)
+            .unwrap()
+            .ends_with("data: [DONE]\n\n")
     );
-    assert_eq!(sent[2].1["messages"][1], base_request["messages"][0]);
+
+    let mut paraphrase = base_request;
+    paraphrase["messages"][0]["content"] = json!("Give a Chinese summary.");
+    let response = send(paraphrase.clone()).await.unwrap();
+    assert_eq!(response.headers()["x-deepseek-semantic-cache"], "hit");
+    assert!(response.headers().contains_key("x-deepseek-trace-id"));
+    let answer: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(answer["choices"][0]["message"]["content"], "local answer");
+    assert_eq!(answer["usage"]["total_tokens"], 0);
+
+    first["projectId"] = json!("separate-project");
+    first["messages"][0]["content"] = json!("truncated stream");
+    for _ in 0..2 {
+        let response = send(first.clone()).await.unwrap();
+        assert_eq!(response.headers()["x-deepseek-semantic-cache"], "miss");
+        let body = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap();
+        assert!(!std::str::from_utf8(&body).unwrap().contains("data: [DONE]"));
+    }
+    let _changed_model = EnvGuard::set(&[("EDGE_MODEL_SHA256", &"c".repeat(64))]);
+    let response = send(paraphrase).await.unwrap();
+    assert_eq!(response.headers()["x-deepseek-semantic-cache"], "miss");
+    assert_eq!(received.lock().unwrap().len(), 9);
 }
 
 #[tokio::test]

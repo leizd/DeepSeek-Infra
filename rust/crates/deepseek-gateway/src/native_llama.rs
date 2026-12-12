@@ -1,8 +1,8 @@
 //! Chat with an explicitly configured native llama-server on this host.
 
 use std::net::IpAddr;
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use axum::{
     Json,
@@ -18,7 +18,9 @@ use reqwest::{Client, RequestBuilder, Url};
 use serde_json::{Value, json};
 
 use crate::chat_execution::{UpstreamTurn, turn_from_payload};
-use crate::chat_stream::{UpstreamDelta, decode_event};
+use crate::chat_stream::{UpstreamDelta, decode_event, sse_headers};
+use crate::native_rag::{AttachedRag, attach_chat_context, chat_project};
+use crate::semantic_cache::{self, CacheHit, CacheLookupOutcome};
 
 const MODEL_PREFIX: &str = "llama/";
 const HEALTH_TIMEOUT: Duration = Duration::from_millis(800);
@@ -53,6 +55,7 @@ impl LocalError {
 struct LlamaServer {
     origin: Url,
     model: String,
+    model_sha256: Option<String>,
     token: Option<String>,
     client: Client,
     timeout: Duration,
@@ -94,6 +97,12 @@ impl LlamaServer {
         Some(Self {
             origin,
             model,
+            model_sha256: std::env::var("EDGE_MODEL_SHA256")
+                .ok()
+                .filter(|value| {
+                    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+                .map(|value| value.to_ascii_lowercase()),
             token,
             client,
             timeout: Duration::from_secs(seconds),
@@ -307,6 +316,9 @@ fn prepare_payload(body: &Value, model: &str) -> Result<Value, LocalError> {
             payload[key] = json!(number);
         }
     }
+    if stream && body["stream_options"]["include_usage"] == true {
+        payload["stream_options"] = json!({"include_usage": true});
+    }
     Ok(payload)
 }
 
@@ -403,31 +415,220 @@ pub(crate) fn supports_request(body: &Value, model: &str) -> bool {
     prepare_payload(body, model).is_ok()
 }
 
+struct LocalRun {
+    root: PathBuf,
+    model: String,
+    started: Instant,
+    prompt: Value,
+    cache: Option<Value>,
+}
+
+impl LocalRun {
+    fn new(
+        root: &Path,
+        server: &LlamaServer,
+        raw: &Value,
+        prompt: Value,
+        rag: Option<&AttachedRag>,
+    ) -> Self {
+        let cache = server
+            .model_sha256
+            .as_ref()
+            .filter(|_| crate::native_embeddings::selected())
+            .map(|sha256| {
+                let scope = json!({
+                    "origin": server.origin.as_str(),
+                    "model": server.model,
+                    "sha256": sha256,
+                    "project": chat_project(raw),
+                    "passages": rag.map(|selection| &selection.fingerprint),
+                    "max_tokens": prompt["max_tokens"],
+                    "temperature": prompt["temperature"],
+                    "top_p": prompt["top_p"],
+                });
+                let digest =
+                    crate::rag_action_routes::blake2b_hex(scope.to_string().as_bytes(), 16);
+                json!({
+                    "memoryScope": format!("llama_server:{digest}"),
+                    "semanticCacheEnabled": raw["semanticCacheEnabled"] != false,
+                })
+            });
+        Self {
+            root: root.to_path_buf(),
+            model: server.model.clone(),
+            started: Instant::now(),
+            prompt,
+            cache,
+        }
+    }
+
+    async fn lookup(&self) -> Option<CacheLookupOutcome> {
+        semantic_cache::lookup_turn(&self.root, self.cache.as_ref()?, &self.prompt).await
+    }
+
+    async fn finish(
+        self,
+        content: String,
+        reasoning: String,
+        usage: Value,
+        cacheable: bool,
+        hit: bool,
+    ) -> (Option<String>, Option<Value>) {
+        let elapsed = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
+        tokio::task::spawn_blocking(move || {
+            let mut stored = None;
+            if !hit {
+                if let Ok(assembly) = crate::assembly_env::NativeAssembly::from_env() {
+                    crate::chat_ndjson::record_turn_spend(
+                        &assembly,
+                        &json!({}),
+                        &self.model,
+                        &usage,
+                        0,
+                        0,
+                    );
+                }
+                if let Some(cache) = self.cache.filter(|_| cacheable) {
+                    stored = semantic_cache::store(
+                        &self.root,
+                        &cache,
+                        &self.prompt,
+                        &self.model,
+                        &content,
+                        &reasoning,
+                        &usage,
+                        false,
+                    );
+                }
+            }
+            let trace = crate::trace_writer::record_complete_trace(
+                &self.root,
+                crate::trace_writer::TraceRecordInput {
+                    kind: "chat",
+                    title: &format!("chat:{}", self.model),
+                    status: "completed",
+                    duration_ms: elapsed,
+                    metadata: &json!({
+                        "model": self.model,
+                        "stream": self.prompt["stream"],
+                        "semanticCacheHit": hit,
+                    }),
+                    span_name: "chat.completions",
+                    span_kind: "local_model_provider",
+                    input: &json!({"model": self.model}),
+                    output: &json!({"usage": usage}),
+                    error: "",
+                },
+            );
+            (trace, stored)
+        })
+        .await
+        .unwrap_or_default()
+    }
+}
+
+fn completion_headers(
+    mut response: Response,
+    trace: Option<String>,
+    cache: Option<bool>,
+) -> Response {
+    if let Some(trace) = trace.and_then(|id| header::HeaderValue::from_str(&id).ok()) {
+        response.headers_mut().insert("x-deepseek-trace-id", trace);
+    }
+    if let Some(hit) = cache {
+        response.headers_mut().insert(
+            "x-deepseek-semantic-cache",
+            header::HeaderValue::from_static(if hit { "hit" } else { "miss" }),
+        );
+    }
+    response
+}
+
+fn update_diagnostics(diagnostics: &mut Value, trace: Option<String>, stored: Option<Value>) {
+    if let Some(trace) = trace {
+        diagnostics["traceId"] = json!(trace);
+    }
+    if let Some(stored) = stored {
+        diagnostics["semanticCache"] =
+            semantic_cache::merge_diagnostics(diagnostics.get("semanticCache"), &stored);
+    }
+}
+
+fn cache_usage() -> Value {
+    json!({"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+}
+
+fn cached_sdk_response(hit: &CacheHit, streaming: bool, include_usage: bool) -> Response {
+    let created = crate::now_unix_seconds();
+    if streaming {
+        return sdk_stream_headers(crate::chat_stream::cached_stream_response(
+            hit,
+            created,
+            include_usage,
+        ));
+    }
+    let mut message = json!({"role": "assistant", "content": hit.content});
+    if !hit.reasoning.is_empty() {
+        message["reasoning_content"] = json!(hit.reasoning);
+    }
+    Json(json!({
+        "id": hit.id, "object": "chat.completion", "created": created, "model": hit.model,
+        "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+        "usage": cache_usage(),
+    }))
+    .into_response()
+}
+
 pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCode, Json<Value>)> {
     async fn complete(body: &Value) -> Result<Response, LocalError> {
         let server = LlamaServer::from_env().ok_or_else(local_unavailable)?;
         server.check_model(body)?;
+        let root = crate::data_routes::workspace_root();
         let mut payload = prepare_payload(body, &server.model)?;
-        crate::native_rag::attach_chat_context(
-            &crate::data_routes::workspace_root(),
-            body,
-            &mut payload,
-        )
-        .await
-        .map_err(retrieval_error)?;
-        let response = server.open_chat(&payload).await?;
-        if payload["stream"] == true {
-            return Ok((
-                [
-                    (header::CONTENT_TYPE, "text/event-stream"),
-                    (header::CACHE_CONTROL, "no-cache"),
-                ],
-                Body::from_stream(bounded_body(response, COMPLETION_BYTES)),
-            )
-                .into_response());
+        let prompt = payload.clone();
+        let rag = attach_chat_context(&root, body, &mut payload)
+            .await
+            .map_err(retrieval_error)?;
+        let run = LocalRun::new(&root, &server, body, prompt, rag.as_ref());
+        let lookup = run.lookup().await;
+        let cache_miss = lookup.as_ref().map(|_| false);
+        let streaming = payload["stream"] == true;
+        if let Some(hit) = lookup.and_then(|outcome| outcome.hit) {
+            let response = cached_sdk_response(
+                &hit,
+                streaming,
+                payload["stream_options"]["include_usage"] == true,
+            );
+            let (trace, _) = run
+                .finish(String::new(), String::new(), cache_usage(), false, true)
+                .await;
+            return Ok(completion_headers(response, trace, Some(true)));
         }
-        let (body, _) = server.read_completion(response).await?;
-        Ok(Json(body).into_response())
+        let response = server.open_chat(&payload).await?;
+        if streaming {
+            return Ok(completion_headers(
+                local_stream(response, run, None),
+                None,
+                cache_miss,
+            ));
+        }
+        let (body, turn) = server.read_completion(response).await?;
+        let cacheable =
+            turn.finish_reason.as_deref() == Some("stop") && turn.tool_calls().is_empty();
+        let (trace, _) = run
+            .finish(
+                turn.content(),
+                turn.reasoning_content(),
+                turn.usage,
+                cacheable,
+                false,
+            )
+            .await;
+        Ok(completion_headers(
+            Json(body).into_response(),
+            trace,
+            cache_miss,
+        ))
     }
 
     complete(body).await.map_err(LocalError::openai)
@@ -440,23 +641,50 @@ pub(crate) async fn workbench_chat(body: &Value, root: &Path) -> Response {
             server.check_model(body)?;
         }
         let mut payload = prepare_workbench_payload(body, &server.model)?;
+        let prompt = payload.clone();
         let mut diagnostics = json!({"provider": "llama_server"});
-        if let Some(rag) = crate::native_rag::attach_chat_context(root, body, &mut payload)
+        let rag = attach_chat_context(root, body, &mut payload)
             .await
-            .map_err(retrieval_error)?
-        {
-            diagnostics["localRag"] = rag;
+            .map_err(retrieval_error)?;
+        let run = LocalRun::new(root, &server, body, prompt, rag.as_ref());
+        if let Some(rag) = rag {
+            diagnostics["localRag"] = rag.diagnostics;
+        }
+        let streaming = payload["stream"] == true;
+        if let Some(outcome) = run.lookup().await {
+            diagnostics["semanticCache"] = outcome.diagnostics;
+            if let Some(hit) = outcome.hit {
+                let (trace, _) = run
+                    .finish(String::new(), String::new(), cache_usage(), false, true)
+                    .await;
+                update_diagnostics(&mut diagnostics, trace, None);
+                return Ok(cached_workbench_response(hit, streaming, diagnostics));
+            }
         }
         let response = server.open_chat(&payload).await?;
-        if payload["stream"] == true {
-            return Ok(workbench_stream(response, server.model, diagnostics));
+        if streaming {
+            return Ok(local_stream(response, run, Some(diagnostics)));
         }
         let (_, turn) = server.read_completion(response).await?;
+        let content = turn.content();
+        let reasoning = turn.reasoning_content();
+        let cacheable =
+            turn.finish_reason.as_deref() == Some("stop") && turn.tool_calls().is_empty();
+        let (trace, stored) = run
+            .finish(
+                content.clone(),
+                reasoning.clone(),
+                turn.usage.clone(),
+                cacheable,
+                false,
+            )
+            .await;
+        update_diagnostics(&mut diagnostics, trace, stored);
         Ok(Json(json!({
             "id": turn.id,
             "model": turn.model,
-            "content": turn.content(),
-            "reasoning": turn.reasoning_content(),
+            "content": content,
+            "reasoning": reasoning,
             "usage": turn.usage,
             "diagnostics": diagnostics,
         }))
@@ -501,59 +729,156 @@ fn prepare_workbench_payload(body: &Value, model: &str) -> Result<Value, LocalEr
     Ok(payload)
 }
 
-fn workbench_stream(response: reqwest::Response, model: String, diagnostics: Value) -> Response {
+fn cached_workbench_response(hit: CacheHit, streaming: bool, diagnostics: Value) -> Response {
+    if !streaming {
+        return Json(json!({
+            "id": hit.id, "model": hit.model, "content": hit.content, "reasoning": hit.reasoning,
+            "usage": cache_usage(), "diagnostics": diagnostics,
+        }))
+        .into_response();
+    }
+    let mut accumulator = ChatStreamAccumulator::new();
+    accumulator.observe_id(Some(&json!(hit.id)));
+    accumulator.observe_model(Some(&json!(hit.model)));
+    accumulator.observe_usage(Some(&cache_usage()));
+    let mut output = Vec::new();
+    if !hit.reasoning.is_empty() {
+        output.extend(encode_stream_event(
+            &accumulator.reasoning_delta(&hit.reasoning),
+        ));
+    }
+    output.extend(encode_stream_event(
+        &accumulator.content_delta(&hit.content),
+    ));
+    output.extend(encode_stream_event(&accumulator.done(diagnostics)));
+    ndjson_response(Body::from(output))
+}
+
+fn local_stream(
+    response: reqwest::Response,
+    run: LocalRun,
+    diagnostics: Option<Value>,
+) -> Response {
+    let workbench = diagnostics.is_some();
     let stream = async_stream::stream! {
         let received = bounded_body(response, COMPLETION_BYTES);
         futures_util::pin_mut!(received);
+        let model = run.model.clone();
+        let mut run = Some(run);
         let mut pending = Vec::new();
         let mut event_name = String::new();
         let mut accumulator = ChatStreamAccumulator::new();
         accumulator.observe_model(Some(&json!(model)));
+        let mut saw_model = false;
+        let mut stopped = false;
+        let mut complete_json = true;
         'stream: while let Some(chunk) = received.next().await {
-            let Ok(chunk) = chunk else { break };
-            pending.extend_from_slice(&chunk);
-            while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
+            let chunk = match chunk {
+                Ok(chunk) => chunk,
+                Err(error) => {
+                    if !workbench {
+                        yield Err(error);
+                    }
+                    break;
+                }
+            };
+            if run.is_some() {
+                pending.extend_from_slice(&chunk);
+            }
+            'parse: while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=newline).collect();
-                let Ok(line) = std::str::from_utf8(&line) else { break 'stream };
-                for delta in decode_event(line, &mut event_name) {
+                let Ok(line) = std::str::from_utf8(&line) else {
+                    if workbench {
+                        break 'stream;
+                    }
+                    run = None;
+                    pending.clear();
+                    break;
+                };
+                let deltas = decode_event(line, &mut event_name);
+                complete_json &= !deltas.is_empty() || !line.starts_with("data:");
+                for delta in deltas {
                     match delta {
-                        UpstreamDelta::Content(text) => yield Ok::<_, std::io::Error>(
-                            Bytes::from(encode_stream_event(&accumulator.content_delta(&text)))
-                        ),
-                        UpstreamDelta::Reasoning(text) => yield Ok(
-                            Bytes::from(encode_stream_event(&accumulator.reasoning_delta(&text)))
-                        ),
+                        UpstreamDelta::Content(text) => {
+                            let event = accumulator.content_delta(&text);
+                            if workbench {
+                                yield Ok(Bytes::from(encode_stream_event(&event)));
+                            }
+                        }
+                        UpstreamDelta::Reasoning(text) => {
+                            let event = accumulator.reasoning_delta(&text);
+                            if workbench {
+                                yield Ok(Bytes::from(encode_stream_event(&event)));
+                            }
+                        }
                         UpstreamDelta::ResponseId(id) => accumulator.observe_id(Some(&json!(id))),
-                        UpstreamDelta::Model(name) if name != model => break 'stream,
-                        UpstreamDelta::Model(_) => {}
+                        UpstreamDelta::Model(name) if name == model => saw_model = true,
                         UpstreamDelta::Usage(usage) => accumulator.observe_usage(Some(&usage)),
                         UpstreamDelta::FinishReason(reason) => {
+                            stopped = reason == "stop";
                             accumulator.observe_finish_reason(Some(&json!(reason)));
                         }
                         UpstreamDelta::Done if !accumulator.content().is_empty() => {
-                            yield Ok(Bytes::from(encode_stream_event(&accumulator.done(diagnostics))));
-                            return;
+                            let finished = run.take().expect("active local stream");
+                            let (trace, stored) = finished.finish(
+                                accumulator.content().to_owned(), accumulator.reasoning().to_owned(),
+                                accumulator.usage(), complete_json && saw_model && stopped, false,
+                            ).await;
+                            if let Some(mut diagnostics) = diagnostics {
+                                update_diagnostics(&mut diagnostics, trace, stored);
+                                yield Ok(Bytes::from(encode_stream_event(&accumulator.done(diagnostics))));
+                                return;
+                            }
+                            pending.clear();
+                            break 'parse;
                         }
-                        UpstreamDelta::Done | UpstreamDelta::Error { .. } | UpstreamDelta::ToolCalls(_) => {
-                            break 'stream;
+                        UpstreamDelta::Done | UpstreamDelta::Error { .. } | UpstreamDelta::ToolCalls(_)
+                        | UpstreamDelta::Model(_) => {
+                            if workbench {
+                                break 'stream;
+                            }
+                            run = None;
+                            pending.clear();
+                            break 'parse;
                         }
                     }
                 }
             }
+            if !workbench {
+                yield Ok(chunk);
+            }
         }
-        let error = malformed_response();
-        yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error {
-            error: error.message.to_string(),
-            code: error.code.to_string(),
-        })));
+        if workbench {
+            let error = malformed_response();
+            yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error {
+                error: error.message.to_string(),
+                code: error.code.to_string(),
+            })));
+        }
     };
+    if workbench {
+        ndjson_response(Body::from_stream(stream))
+    } else {
+        sdk_stream_headers(sse_headers(Body::from_stream(stream)))
+    }
+}
+
+fn sdk_stream_headers(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static("text/event-stream"),
+    );
+    response
+}
+
+fn ndjson_response(body: Body) -> Response {
     (
         [
             (header::CONTENT_TYPE, STREAM_MEDIA_TYPE),
             (header::CACHE_CONTROL, "no-cache"),
             (header::HeaderName::from_static("x-accel-buffering"), "no"),
         ],
-        Body::from_stream(stream),
+        body,
     )
         .into_response()
 }

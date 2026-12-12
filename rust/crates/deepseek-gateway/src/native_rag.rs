@@ -264,11 +264,27 @@ pub(crate) fn search_files(query: &str, limit: usize, root: &Path) -> Result<Val
     }
 }
 
+pub(crate) struct AttachedRag {
+    pub(crate) diagnostics: Value,
+    pub(crate) fingerprint: String,
+}
+
+pub(crate) fn chat_project(raw: &Value) -> &str {
+    let user = raw["messages"]
+        .as_array()
+        .and_then(|turns| turns.iter().rev().find(|turn| turn["role"] == "user"));
+    raw["projectId"]
+        .as_str()
+        .or_else(|| user.and_then(|turn| turn["projectId"].as_str()))
+        .unwrap_or_default()
+        .trim()
+}
+
 pub(crate) async fn attach_chat_context(
     root: &Path,
     raw: &Value,
     payload: &mut Value,
-) -> Result<Option<Value>, AppError> {
+) -> Result<Option<AttachedRag>, AppError> {
     if raw["localRagEnabled"] != true {
         return Ok(None);
     }
@@ -291,15 +307,7 @@ pub(crate) async fn attach_chat_context(
         .as_str()
         .unwrap_or_default()
         .to_string();
-    let raw_user = raw["messages"]
-        .as_array()
-        .and_then(|turns| turns.iter().rev().find(|turn| turn["role"] == "user"));
-    let project = raw["projectId"]
-        .as_str()
-        .or_else(|| raw_user.and_then(|turn| turn["projectId"].as_str()))
-        .unwrap_or_default()
-        .trim()
-        .to_owned();
+    let project = chat_project(raw).to_owned();
     let root = root.to_path_buf();
     let sources = tokio::task::spawn_blocking(move || {
         let index = NativeRag::from_env()?
@@ -311,6 +319,7 @@ pub(crate) async fn attach_chat_context(
     })
     .await
     .map_err(|_| embedding_error("The local workspace index is unavailable"))??;
+    let mut fingerprint = String::new();
     if let Some(items) = sources.as_array().filter(|items| !items.is_empty()) {
         let passages = items
             .iter()
@@ -329,7 +338,8 @@ pub(crate) async fn attach_chat_context(
                 })
             })
             .collect::<Vec<_>>();
-        let passages = json!(passages);
+        let passages = json!(passages).to_string();
+        fingerprint = crate::rag_action_routes::blake2b_hex(passages.as_bytes(), 16);
         let content = messages[user_index]["content"].as_str().unwrap_or_default();
         messages[user_index]["content"] = json!(format!(
             "Workspace passages in relevance order:\n{passages}\n\nQuestion: {content}"
@@ -342,7 +352,10 @@ pub(crate) async fn attach_chat_context(
             messages.insert(0, json!({"role": "system", "content": instructions}));
         }
     }
-    Ok(Some(json!({"sources": sources})))
+    Ok(Some(AttachedRag {
+        diagnostics: json!({"sources": sources}),
+        fingerprint,
+    }))
 }
 
 pub(crate) fn status(root: &Path) -> Value {

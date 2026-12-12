@@ -85,6 +85,7 @@ func checkVerifiedLocalModelPack(t *testing.T, packName string) {
 	for key, want := range map[string]string{
 		"EDGE_INFERENCE_PROVIDER":          "llama_server",
 		"EDGE_LLAMA_BASE_URL":              "http://127.0.0.1:8081",
+		"EDGE_MODEL_SHA256":                profile.Chat.SHA256,
 		"LOCAL_RAG_EMBEDDING_MODEL_SHA256": profile.Embeddings.SHA256,
 		"LOCAL_RAG_EMBEDDING_DIMENSIONS":   "1024",
 		"LOCAL_RAG_RERANKER_BASE_URL":      "http://127.0.0.1:8083",
