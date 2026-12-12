@@ -4,6 +4,7 @@
 use crate::{
     a2a_hub, a2a_runner,
     a2a_stream::{self, TaskCursor, error, frame, response_body, result},
+    a2a_wire::{self, Wire},
 };
 use axum::{
     Json,
@@ -114,26 +115,34 @@ fn string_value(value: Option<&Value>) -> String {
 }
 
 pub async fn handle_bytes(body: &[u8], agent_id: &str) -> Response {
-    let message: Value = match serde_json::from_slice(body) {
+    handle_versioned(body, agent_id, "http://127.0.0.1:8000", Wire::V03).await
+}
+
+pub(super) async fn handle_versioned(
+    body: &[u8],
+    agent_id: &str,
+    base_url: &str,
+    wire: Wire,
+) -> Response {
+    let mut message: Value = match serde_json::from_slice(body) {
         Ok(Value::Object(fields)) => Value::Object(fields),
         _ => {
-            return Json(a2a_hub::handle_a2a_bytes(
-                body,
-                agent_id,
-                "http://127.0.0.1:8000",
-            ))
-            .into_response();
+            return Json(a2a_hub::handle_a2a_bytes(body, agent_id, base_url)).into_response();
         }
     };
+    let id = message.get("id").cloned().unwrap_or(Value::Null);
+    if wire == Wire::V1 {
+        if message["jsonrpc"] != "2.0" || !(id.is_string() || id.is_i64() || id.is_u64()) {
+            return Json(error(&id, -32600, "Invalid JSON-RPC request")).into_response();
+        }
+        if let Err((code, detail)) = wire.translate(&mut message) {
+            return Json(error(&id, code, detail)).into_response();
+        }
+    }
     let method = message["method"].as_str().unwrap_or("");
     let stream = a2a_stream::is_stream_request(&message);
     if !stream && message["jsonrpc"] != "2.0" {
-        return Json(a2a_hub::handle_a2a_message(
-            &message,
-            agent_id,
-            "http://127.0.0.1:8000",
-        ))
-        .into_response();
+        return Json(a2a_hub::handle_a2a_message(&message, agent_id, base_url)).into_response();
     }
     if !matches!(
         method,
@@ -144,14 +153,8 @@ pub async fn handle_bytes(body: &[u8], agent_id: &str) -> Response {
             | "tasks/list"
             | "tasks/resubscribe"
     ) {
-        return Json(a2a_hub::handle_a2a_message(
-            &message,
-            agent_id,
-            "http://127.0.0.1:8000",
-        ))
-        .into_response();
+        return Json(a2a_hub::handle_a2a_message(&message, agent_id, base_url)).into_response();
     }
-    let id = message.get("id").cloned().unwrap_or(Value::Null);
     let mut client = match connect().await {
         Ok(client) => client,
         Err(status) => return error_response(rpc_error(&id, status), stream),
@@ -174,13 +177,20 @@ pub async fn handle_bytes(body: &[u8], agent_id: &str) -> Response {
                 stream,
             );
         }
-        let nonce = match SystemEntropy.new_file_id() {
-            Ok(nonce) => nonce,
-            Err(_) => {
-                return error_response(
-                    error(&id, -32603, "Task identity generation failed"),
-                    stream,
-                );
+        let action_id = if wire == Wire::V1 {
+            let message_id = params["message"]["messageId"]
+                .as_str()
+                .expect("validated messageId");
+            a2a_wire::submission_id(&agent, message_id)
+        } else {
+            match SystemEntropy.new_file_id() {
+                Ok(nonce) => format!("task_{}", nonce.chars().take(24).collect::<String>()),
+                Err(_) => {
+                    return error_response(
+                        error(&id, -32603, "Task identity generation failed"),
+                        stream,
+                    );
+                }
             }
         };
         let proposal = A2aSubmitRequest {
@@ -193,7 +203,7 @@ pub async fn handle_bytes(body: &[u8], agent_id: &str) -> Response {
             ),
             message_json: serde_json::to_vec(&params["message"]).expect("JSON value"),
             fence: Some(ActionFence {
-                action_id: format!("task_{}", nonce.chars().take(24).collect::<String>()),
+                action_id,
                 execution_epoch: 0,
             }),
         };
@@ -206,12 +216,31 @@ pub async fn handle_bytes(body: &[u8], agent_id: &str) -> Response {
             Err(status) => return error_response(rpc_error(&id, status), stream),
         };
         let task_id = task["id"].as_str().expect("validated task id").to_string();
-        let execution_client = client.clone();
-        tokio::spawn(async move {
-            execute(execution_client, task_id, agent, text).await;
-        });
+        if task["status"]["state"] == "submitted" {
+            let execution_client = client.clone();
+            let submitted_id = task_id.clone();
+            tokio::spawn(async move {
+                execute(execution_client, submitted_id, agent, text).await;
+            });
+        }
         if stream {
-            stream_task(client, id, task, -1)
+            stream_task(client, id, task, -1, wire)
+        } else if wire == Wire::V1 {
+            let configuration = &params["configuration"];
+            let task = if configuration["returnImmediately"] == true {
+                task
+            } else {
+                match tokio::time::timeout(Duration::from_secs(120), wait_for_task(&mut client, task)).await {
+                    Ok(Ok(task)) => task,
+                    Ok(Err(status)) => return error_response(rpc_error(&id, status), false),
+                    Err(_) => return Json(json!({
+                        "jsonrpc": "2.0", "id": id,
+                        "error": {"code": -32603, "message": "Task still running", "data": {"taskId": task_id}},
+                    })).into_response(),
+                }
+            };
+            let task = a2a_hub::public_task(&task, configuration["historyLength"].as_i64());
+            Json(result(&id, wire.submitted(task))).into_response()
         } else {
             Json(result(&id, task)).into_response()
         }
@@ -250,15 +279,36 @@ pub async fn handle_bytes(body: &[u8], agent_id: &str) -> Response {
                 id,
                 task,
                 python_int_opt(params.get("afterChunkIndex")).unwrap_or(-1),
+                wire,
             ),
             Ok(task) => Json(result(
                 &id,
-                a2a_hub::public_task(&task, params.get("historyLength").and_then(Value::as_i64)),
+                wire.task(a2a_hub::public_task(
+                    &task,
+                    params.get("historyLength").and_then(Value::as_i64),
+                )),
             ))
             .into_response(),
             Err(status) => error_response(rpc_error(&id, status), stream),
         }
     }
+}
+
+async fn wait_for_task(client: &mut Client, mut task: Value) -> Result<Value, Status> {
+    let task_id = task["id"].as_str().expect("validated task ID").to_string();
+    while matches!(
+        task["status"]["state"].as_str(),
+        Some("submitted" | "working")
+    ) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        task = client
+            .get(A2aTaskRef {
+                task_id: task_id.clone(),
+            })
+            .await
+            .and_then(|response| public_task(response.into_inner()))?;
+    }
+    Ok(task)
 }
 
 async fn execute(mut client: Client, task_id: String, agent: String, text: String) {
@@ -304,18 +354,18 @@ async fn execute(mut client: Client, task_id: String, agent: String, text: Strin
         .await;
 }
 
-fn stream_task(mut client: Client, id: Value, task: Value, after: i64) -> Response {
+fn stream_task(mut client: Client, id: Value, task: Value, after: i64, wire: Wire) -> Response {
     let stream = async_stream::stream! {
         let task_id = task["id"].as_str().expect("validated task id").to_string();
         let mut cursor = TaskCursor::new(&task, after);
-        yield frame(result(&id,task));
+        yield frame(result(&id,wire.submitted(task)));
         loop {
             let current = match client.get(A2aTaskRef { task_id: task_id.clone() }).await.and_then(|reply|public_task(reply.into_inner())) {
                 Ok(task)=>task,
                 Err(status)=>{ yield frame(rpc_error(&id,status)); break; }
             };
             let (events, terminal) = cursor.events(&id,&current);
-            for event in events { yield frame(event); }
+            for event in events { yield frame(wire.stream_event(event)); }
             if terminal { break; }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }

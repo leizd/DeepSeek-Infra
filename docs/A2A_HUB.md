@@ -7,7 +7,14 @@
 > In 5.0 the Rust gateway exposes A2A and the Go control plane owns durable task state. The status and individual probes below record the earlier porting checkpoint. [Current API](API.md) · [Release evidence](EVIDENCE_INDEX.md)
 
 Status: **wired for discovery, Go-owned durable task lifecycle, native chat execution, and SSE.**
-Exact-head CI has not run.
+
+## A2A 1.0 clients
+
+Send `A2A-Version: 1.0` to `/.well-known/agent-card.json` and use the JSON-RPC endpoint it lists in `supportedInterfaces`. Set `DEEPSEEK_A2A_PUBLIC_ORIGIN` to the public HTTP or HTTPS origin when clients connect through a reverse proxy or from another host. The default discovery address uses the launcher's loopback port. Configure the gateway bearer token on remote clients. [A2A specification](https://a2a-protocol.org/v1.0.0/specification/)
+
+The interface supports `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, and `SubscribeToTask`. Send text parts with `ROLE_USER` and a unique `messageId`. A retry with the same message identity and payload reads the original durable task. `SendMessage` waits for settlement by default. Set `configuration.returnImmediately` to receive the durable task reference as soon as it is available.
+
+## A2A 0.3 clients
 
 `deepseek-gateway::a2a_hub` and `a2a_stream` implement these A2A methods:
 

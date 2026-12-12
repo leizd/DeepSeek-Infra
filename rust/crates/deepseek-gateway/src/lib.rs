@@ -26,6 +26,7 @@ pub mod a2a_control;
 pub mod a2a_hub;
 pub mod a2a_runner;
 pub mod a2a_stream;
+mod a2a_wire;
 mod agent_credential_client;
 mod agent_run_routes;
 mod artifact_preview_routes;
@@ -372,7 +373,29 @@ fn unavailable(code: &'static str, message: &'static str) -> (StatusCode, Json<s
     )
 }
 
-async fn agent_card() -> Response {
+fn a2a_interface(
+    headers: &axum::http::HeaderMap,
+) -> Result<(a2a_wire::Wire, String), (StatusCode, Json<serde_json::Value>)> {
+    let wire = a2a_wire::Wire::from_headers(headers).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(a2a_stream::error(
+                &serde_json::Value::Null,
+                -32009,
+                "Unsupported A2A protocol version",
+            )),
+        )
+    })?;
+    let base_url = a2a_wire::base_url().map_err(|message| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":{"code":"A2A_ORIGIN_INVALID","message":message}})),
+        )
+    })?;
+    Ok((wire, base_url))
+}
+
+async fn agent_card(headers: axum::http::HeaderMap) -> Response {
     if !a2a_hub::a2a_enabled() {
         return (
             StatusCode::FORBIDDEN,
@@ -380,8 +403,12 @@ async fn agent_card() -> Response {
         )
             .into_response();
     }
-    match a2a_hub::agent_card("orchestrator", "http://127.0.0.1:8000") {
-        Ok(card) => Json(card).into_response(),
+    let (wire, base_url) = match a2a_interface(&headers) {
+        Ok(result) => result,
+        Err(response) => return response.into_response(),
+    };
+    match a2a_hub::agent_card("orchestrator", &base_url) {
+        Ok(card) => Json(wire.card(card)).into_response(),
         Err(message) => (
             StatusCode::NOT_FOUND,
             Json(json!({"error": {"code": "not_found", "message": message}})),
@@ -390,7 +417,7 @@ async fn agent_card() -> Response {
     }
 }
 
-async fn a2a_agents() -> Response {
+async fn a2a_agents(headers: axum::http::HeaderMap) -> Response {
     if !a2a_hub::a2a_enabled() {
         return (
             StatusCode::FORBIDDEN,
@@ -398,11 +425,15 @@ async fn a2a_agents() -> Response {
         )
             .into_response();
     }
-    Json(json!({
-        "ok": true,
-        "agents": a2a_hub::agent_cards("http://127.0.0.1:8000"),
-    }))
-    .into_response()
+    let (wire, base_url) = match a2a_interface(&headers) {
+        Ok(result) => result,
+        Err(response) => return response.into_response(),
+    };
+    let agents: Vec<_> = a2a_hub::agent_cards(&base_url)
+        .into_iter()
+        .map(|card| wire.card(card))
+        .collect();
+    Json(json!({"ok": true, "agents": agents})).into_response()
 }
 
 fn spawn_native_a2a_jobs() {
@@ -413,15 +444,19 @@ fn spawn_native_a2a_jobs() {
     }
 }
 
-async fn a2a_rpc(body: Bytes) -> Response {
-    a2a_response(body, "orchestrator").await
+async fn a2a_rpc(headers: axum::http::HeaderMap, body: Bytes) -> Response {
+    a2a_response(headers, body, "orchestrator").await
 }
 
-async fn a2a_agent_rpc(Path(agent_id): Path<String>, body: Bytes) -> Response {
-    a2a_response(body, &agent_id).await
+async fn a2a_agent_rpc(
+    Path(agent_id): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Response {
+    a2a_response(headers, body, &agent_id).await
 }
 
-async fn a2a_response(body: Bytes, agent_id: &str) -> Response {
+async fn a2a_response(headers: axum::http::HeaderMap, body: Bytes, agent_id: &str) -> Response {
     if !a2a_hub::a2a_enabled() {
         return (
             StatusCode::FORBIDDEN,
@@ -431,10 +466,14 @@ async fn a2a_response(body: Bytes, agent_id: &str) -> Response {
         )
             .into_response();
     }
+    let (wire, base_url) = match a2a_interface(&headers) {
+        Ok(result) => result,
+        Err(response) => return response.into_response(),
+    };
     if a2a_control::configured() {
-        return a2a_control::handle_bytes(&body, agent_id).await;
+        return a2a_control::handle_versioned(&body, agent_id, &base_url, wire).await;
     }
-    if python_is_de_authorised() {
+    if python_is_de_authorised() || wire == a2a_wire::Wire::V1 {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": {
             "code":"NATIVE_A2A_CONTROL_NOT_CONFIGURED", "message":"Native A2A requires the Go task control service"
         }}))).into_response();
@@ -443,12 +482,7 @@ async fn a2a_response(body: Bytes, agent_id: &str) -> Response {
         Ok(message) if a2a_stream::is_stream_request(&message) => {
             a2a_stream::streaming_response(&message, agent_id)
         }
-        _ => Json(a2a_hub::handle_a2a_bytes(
-            &body,
-            agent_id,
-            "http://127.0.0.1:8000",
-        ))
-        .into_response(),
+        _ => Json(a2a_hub::handle_a2a_bytes(&body, agent_id, &base_url)).into_response(),
     };
     spawn_native_a2a_jobs();
     response
