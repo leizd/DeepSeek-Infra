@@ -182,7 +182,12 @@ impl NativeReranker {
             let Some(was_seen) = seen.get_mut(result.index) else {
                 return Err("The local reranker returned an invalid batch index");
             };
-            if *was_seen || !(0.0..=1.0).contains(&result.relevance_score) {
+            // llama-server forwards the model's rank score and uses -1e6 if
+            // the inference call has no score for the candidate.
+            if *was_seen
+                || !result.relevance_score.is_finite()
+                || result.relevance_score == -1_000_000.0
+            {
                 return Err("The local reranker returned a duplicate or invalid score");
             }
             *was_seen = true;
@@ -194,6 +199,14 @@ impl NativeReranker {
                 .total_cmp(&left.relevance_score)
                 .then(left.index.cmp(&right.index))
         });
+        if scores
+            .iter()
+            .any(|result| !(0.0..=1.0).contains(&result.relevance_score))
+        {
+            for result in &mut scores {
+                result.relevance_score = 1.0 / (1.0 + (-result.relevance_score).exp());
+            }
+        }
         Ok(scores)
     }
 }

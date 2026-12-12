@@ -1759,7 +1759,12 @@ async fn configured_provider_aliases_translate_json_sse_and_circuit_failures() {
                 if !streaming {
                     return axum::Json(nonstream).into_response();
                 }
-                let mut stream = events.iter().map(|event| format!("data: {event}\r\n\r\n")).collect::<String>();
+                let mut stream = String::new();
+                for event in events {
+                    stream.push_str("data: ");
+                    stream.push_str(&event.to_string());
+                    stream.push_str("\r\n\r\n");
+                }
                 if path == "/v1/chat/completions" {
                     stream.push_str("data: [DONE]\r\n\r\n");
                 }

@@ -380,7 +380,7 @@ async fn local_dense_rag_reindexes_passages_and_reranks_the_mcp_search_tool() {
             let scores = body["documents"].as_array().unwrap().iter().enumerate()
                 .map(|(index, text)| json!({
                     "index": index,
-                    "relevance_score": if text.as_str().unwrap().contains("東京") { 0.95 } else { 0.1 },
+                    "relevance_score": if text.as_str().unwrap().contains("東京") { 2.7 } else { -3.1 },
                 })).collect::<Vec<_>>();
             axum::Json(json!({"model": "llama/rag-rerank", "results": scores}))
         }));
@@ -440,6 +440,10 @@ async fn local_dense_rag_reindexes_passages_and_reranks_the_mcp_search_tool() {
         body["result"]["structuredContent"]["result"]["matches"][0]["fileId"],
         "tokyo"
     );
+    let score = body["result"]["structuredContent"]["result"]["matches"][0]["score"]
+        .as_i64()
+        .unwrap();
+    assert!((0..=100).contains(&score));
 
     let mut chat = json!({
         "model": "llama/rag-chat",

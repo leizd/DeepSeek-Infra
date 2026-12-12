@@ -88,7 +88,7 @@ func localInferenceProcesses(layout Layout, gatewayBind string, env []string) ([
 	if err != nil {
 		return nil, nil, err
 	}
-	usedPorts := map[int]bool{8090: true, 8092: true, 50052: true}
+	usedPorts := map[int]bool{8090: true, 8091: true, 8092: true, 50052: true}
 	if _, port, err := net.SplitHostPort(gatewayBind); err == nil {
 		if value, err := strconv.Atoi(port); err == nil {
 			usedPorts[value] = true
