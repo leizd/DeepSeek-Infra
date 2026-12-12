@@ -1421,3 +1421,255 @@ async fn chat_route_fails_closed_when_the_upstream_is_unreachable() {
     );
     assert!(response.get("choices").is_none());
 }
+
+#[tokio::test]
+async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
+    use axum::routing::get;
+
+    let _lock = EnvLock::acquire();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let upstream = Router::new()
+        .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
+        .route(
+            "/v1/models",
+            get(|| async { axum::Json(json!({"data": [{"id": "llama/offline-chat"}]})) }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post({
+                let received = received.clone();
+                move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<serde_json::Value>| {
+                    let received = received.clone();
+                    async move {
+                        received.lock().unwrap().push((
+                            headers
+                                .get(header::AUTHORIZATION)
+                                .and_then(|value| value.to_str().ok())
+                                .map(str::to_owned),
+                            body.clone(),
+                        ));
+                        if body["stream"] == true {
+                            let partial = "data: {\"id\":\"local-1\",\"object\":\"chat.completion.chunk\",\"model\":\"llama/offline-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"local answer\"}}]}\n\n";
+                            let done = "data: [DONE]\n\n";
+                            let truncated = body["messages"].as_array().unwrap().iter().any(|message| message["content"] == "truncated stream");
+                            return (
+                                [(header::CONTENT_TYPE, "text/event-stream")],
+                                if truncated { partial.to_string() } else { format!("{partial}{done}") },
+                            )
+                                .into_response();
+                        }
+                        axum::Json(json!({
+                            "id": "local-1",
+                            "object": "chat.completion",
+                            "model": "llama/offline-chat",
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": "local answer"}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        );
+    let upstream_url = start_stub(upstream).await;
+    let local_base = upstream_url
+        .strip_suffix("/chat/completions")
+        .expect("stub returns its origin with a suffix");
+    let _env = EnvGuard::set(&[
+        ("AUTH_DISABLED", "0"),
+        ("AUTH_TOKEN", "native-gateway-fixture"),
+        ("DEEPSEEK_API_KEY", ""),
+        ("DEEPSEEK_API_URL", &upstream_url),
+        ("EDGE_INFERENCE_ENABLED", "1"),
+        ("EDGE_INFERENCE_PROVIDER", "llama_server"),
+        ("EDGE_MODEL_NAME", "llama/offline-chat"),
+        ("EDGE_LLAMA_BASE_URL", local_base),
+        ("EDGE_LLAMA_TOKEN", "local-provider-fixture"),
+    ]);
+    let app = deepseek_gateway::create_app();
+
+    let request = |method: &str, path: &str, payload: serde_json::Value| {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, "Bearer native-gateway-fixture")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(payload.to_string()))
+            .unwrap()
+    };
+
+    let catalog = app
+        .clone()
+        .oneshot(request("GET", "/v1/models", serde_json::Value::Null))
+        .await
+        .unwrap();
+    assert_eq!(catalog.status(), StatusCode::OK);
+    let catalog: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(catalog.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        catalog["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| model["id"] == "llama/offline-chat")
+    );
+    for (path, field, expected) in [
+        ("/api/config", "/models/2", json!("llama/offline-chat")),
+        ("/api/edge/status", "/edgeInference/loaded", json!(true)),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request("GET", path, serde_json::Value::Null))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 65_536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body.pointer(field), Some(&expected));
+    }
+
+    let base_request = json!({
+        "model": "llama/offline-chat",
+        "messages": [{"role": "user", "content": "Summarize this in Chinese."}],
+        "temperature": 0.2
+    });
+    for streaming in [false, true] {
+        let mut payload = base_request.clone();
+        payload["stream"] = json!(streaming);
+        let response = app
+            .clone()
+            .oneshot(request("POST", "/v1/chat/completions", payload))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            if streaming {
+                "text/event-stream"
+            } else {
+                "application/json"
+            }
+        );
+        let body = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap();
+        if streaming {
+            let text = std::str::from_utf8(&body).unwrap();
+            assert!(text.contains("local answer"));
+            assert!(text.ends_with("data: [DONE]\n\n"));
+        } else {
+            let completion: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                completion["choices"][0]["message"]["content"],
+                "local answer"
+            );
+        }
+    }
+
+    let mut workbench = base_request.clone();
+    workbench["stream"] = json!(true);
+    workbench["systemPrompt"] = json!("Answer briefly.");
+    workbench["apiKey"] = json!("cloud-key-must-not-be-forwarded");
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/api/chat", workbench.clone()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        deepseek_policy::chat_stream_events::STREAM_MEDIA_TYPE
+    );
+    let events = axum::body::to_bytes(response.into_body(), 65_536)
+        .await
+        .unwrap();
+    let events: Vec<serde_json::Value> = std::str::from_utf8(&events)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        events[0],
+        json!({"type": "content", "text": "local answer"})
+    );
+    assert_eq!(events[1]["type"], "done");
+    assert_eq!(events[1]["model"], "llama/offline-chat");
+
+    workbench["messages"][0]["content"] = json!("truncated stream");
+    let disconnected = app
+        .clone()
+        .oneshot(request("POST", "/api/chat", workbench))
+        .await
+        .unwrap();
+    assert_eq!(disconnected.status(), StatusCode::OK);
+    let events = axum::body::to_bytes(disconnected.into_body(), 65_536)
+        .await
+        .unwrap();
+    let events = std::str::from_utf8(&events).unwrap();
+    assert!(events.contains("LOCAL_MODEL_BAD_RESPONSE"));
+    assert!(!events.contains("\"type\":\"done\""));
+
+    let mut forced_local = base_request.clone();
+    forced_local["model"] = json!("deepseek-v4-pro");
+    forced_local["edgeMode"] = json!("local");
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/api/chat", forced_local.clone()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["model"], "llama/offline-chat");
+    assert_eq!(body["content"], "local answer");
+    {
+        let _disabled = EnvGuard::set(&[("EDGE_INFERENCE_ENABLED", "0")]);
+        let response = app
+            .clone()
+            .oneshot(request("POST", "/api/chat", forced_local))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    let mut unsupported = base_request.clone();
+    unsupported["messages"][0]["content"] =
+        json!([{"type": "image_url", "image_url": {"url": "https://example.invalid/x.png"}}]);
+    let invalid = app
+        .clone()
+        .oneshot(request("POST", "/v1/chat/completions", unsupported))
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+    let mut unknown = base_request.clone();
+    unknown["model"] = json!("llama/unknown");
+    let missing = app
+        .oneshot(request("POST", "/v1/chat/completions", unknown))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    let sent = received.lock().unwrap();
+    assert_eq!(sent.len(), 5);
+    assert!(sent.iter().all(|(auth, body)| {
+        auth.as_deref() == Some("Bearer local-provider-fixture")
+            && body["model"] == "llama/offline-chat"
+            && body.get("apiKey").is_none()
+    }));
+    assert_eq!(
+        sent[2].1["messages"][0],
+        json!({"role": "system", "content": "Answer briefly."})
+    );
+    assert_eq!(sent[2].1["messages"][1], base_request["messages"][0]);
+}

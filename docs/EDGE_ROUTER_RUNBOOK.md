@@ -8,6 +8,27 @@
 
 Rust 网关负责公开的 OpenAI 兼容入口与模型接入。使用 `/v1/models` 查看可用模型。`OLLAMA_ENABLED=1` 启用 Ollama，`OLLAMA_BASE_URL` 指向网关能够访问的服务地址。主机运行时的默认 Ollama 地址为 `http://127.0.0.1:11434`，Compose 中请根据两项服务实际的网络位置设置地址。[Rust 网关的 Ollama 分支](../rust/crates/deepseek-gateway/src/chat_cascade.rs)
 
+## 在网关主机上运行 GGUF 文本模型
+
+在网关所在主机安装原生 `llama-server` 并准备一个支持对话的 GGUF 模型。服务自行管理模型加载和进程生命周期。
+
+```text
+llama-server --host 127.0.0.1 --port 8081 --model /path/to/chat-model.gguf --alias llama/local
+```
+
+在网关进程环境中设置以下变量。使用认证的模型服务还需配置它自己的 `EDGE_LLAMA_TOKEN`。
+
+```dotenv
+EDGE_INFERENCE_ENABLED=1
+EDGE_INFERENCE_PROVIDER=llama_server
+EDGE_LLAMA_BASE_URL=http://127.0.0.1:8081
+EDGE_MODEL_NAME=llama/local
+```
+
+当 `GET /api/edge/status` 的 `edgeInference.loaded` 为 `true` 且 `/v1/models` 返回 `llama/local` 后，在工作台选择该本地模型，或在 `POST /v1/chat/completions` 的 `model` 字段中使用相同别名。使用 `/api/chat` 的客户端也可以通过 `edgeMode: "local"` 选择配置的本地模型。API 支持文本 JSON 和 SSE，工作台使用 NDJSON。本地模型服务不可用会返回 `LOCAL_MODEL_UNAVAILABLE`，客户端可以保留当前模型选择并在服务恢复后重试。联网、记忆和多 Agent 需要选择相应的云端模型。
+
+[llama-server 参数与 HTTP 接口](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+
 ## 检查原生服务
 
 1. 按 [部署指南](DEPLOYMENT.md) 启动网关，并确认 `/healthz` 返回可用状态。

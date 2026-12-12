@@ -19,6 +19,7 @@
 //!
 //! Forced search uses the retained native prefetch algorithm, emits live progress,
 //! hardens external context and seeds the same request's tool-search state.
+//! An explicit local request goes directly to the host-local llama-server producer.
 //!
 //! # What it does serve
 //!
@@ -105,6 +106,9 @@ pub async fn api_chat(
             });
         }
     };
+    if crate::edge_action_routes::forces_local(&raw) {
+        return crate::native_llama::workbench_chat(&raw).await;
+    }
     let started = Instant::now();
     let PreparedChat {
         turn:

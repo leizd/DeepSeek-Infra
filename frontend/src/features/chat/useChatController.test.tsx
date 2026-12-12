@@ -4,6 +4,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChatStreamEvent } from "../../domain/chat/types";
+import { generateConversationTitle } from "../../api/titleApi";
 
 const { streamChatMock, memorySaveMock, settingsStub } = vi.hoisted(() => ({
   streamChatMock: vi.fn(),
@@ -72,6 +73,7 @@ beforeEach(() => {
   streamChatMock.mockReset();
   memorySaveMock.mockReset();
   settingsStub.apiKey = "sk-test";
+  settingsStub.model = "deepseek-chat";
   settingsStub.runtime = null;
   settingsStub.agentMode = false;
 });
@@ -80,6 +82,26 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   resetPersistenceHealthForTests();
+});
+
+it("sends a local turn offline without a cloud key or a cloud title request", async () => {
+  settingsStub.apiKey = "";
+  settingsStub.model = "llama/local";
+  settingsStub.agentMode = true;
+  streamChatMock.mockImplementationOnce(async function* () {
+    yield { type: "done", content: "local answer" };
+  });
+  const { result } = renderHook(() => useChatController());
+
+  await act(async () => {
+    expect(result.current.tryStartMessage("offline prompt", { online: false }).accepted).toBe(true);
+  });
+  await waitFor(() => expect(result.current.state.requestStatus).not.toBe("streaming"));
+  expect(streamChatMock).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "llama/local", agentMode: false }),
+    expect.anything(),
+  );
+  expect(generateConversationTitle).not.toHaveBeenCalled();
 });
 
 async function receiveSuggestion(

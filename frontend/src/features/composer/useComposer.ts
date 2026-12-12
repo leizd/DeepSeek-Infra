@@ -12,6 +12,7 @@ import { useProjects } from "../../contexts/ProjectsContext";
 import { useOnlineStatus } from "../../shared/useOnlineStatus";
 import { useOverlay } from "../../contexts/OverlayContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { isLocalChatModel } from "../../domain/chat/models";
 import {
   clearComposerDraft,
   loadComposerDraft,
@@ -176,7 +177,8 @@ export function useComposer() {
 
   function submit() {
     const content = value.trim();
-    if (!online) {
+    const local = isLocalChatModel(settings.model);
+    if (!online && !local) {
       chat.notify("当前处于离线模式，不能发送消息");
       return;
     }
@@ -189,12 +191,16 @@ export function useComposer() {
       return;
     }
     // 缺 Key 只打开设置页，不触碰消息与附件，文本和附件原样保留。
-    if (!settings.apiKey.trim() && !settings.runtime?.hasServerKey) {
+    if (!local && !settings.apiKey.trim() && !settings.runtime?.hasServerKey) {
       overlay.openOverlay("settings");
       return;
     }
     // 先只读快照，确认消息被接受后才提交消费附件、清空草稿。
     const ready = attachments.peekReadyAttachments();
+    if (local && ready.length) {
+      chat.notify("本地模型只接受文本，请先移除附件");
+      return;
+    }
     const result = chat.tryStartMessage(content, {
       attachments: ready.map((entry) => entry.attachment),
       online,

@@ -3,6 +3,7 @@ import {
   hasInlineAttachmentText,
   toApiAttachments,
 } from "../../features/attachments/attachmentMapper";
+import { isLocalChatModel } from "./models";
 import type { Attachment, ChatMessage, ChatRequestPayload, JsonRecord } from "./types";
 
 const DEFAULT_SYSTEM_PROMPT =
@@ -49,20 +50,22 @@ export function messagesToApiMessages(messages: readonly ChatMessage[]): JsonRec
 }
 
 export function basePayloadFields(settings: ChatRequestSettings): Omit<ChatRequestPayload, "messages"> {
+  const local = isLocalChatModel(settings.model);
   const apiKey = settings.apiKey.trim();
   const tavilyApiKey = settings.tavilyApiKey.trim();
+  const searchEnabled = !local && settings.searchEnabled;
   return {
-    ...(apiKey ? { apiKey } : {}),
-    ...(settings.searchEnabled && tavilyApiKey ? { tavilyApiKey } : {}),
+    ...(!local && apiKey ? { apiKey } : {}),
+    ...(searchEnabled && tavilyApiKey ? { tavilyApiKey } : {}),
     model: settings.model,
     stream: true,
     agentMode: false,
     autoRoute: false,
     cascade: false,
-    thinkingEnabled: settings.thinkingEnabled,
-    searchEnabled: settings.searchEnabled,
-    searchMode: settings.searchEnabled ? "auto" : "off",
-    memoryEnabled: settings.memoryEnabled,
+    thinkingEnabled: !local && settings.thinkingEnabled,
+    searchEnabled,
+    searchMode: searchEnabled ? "auto" : "off",
+    memoryEnabled: !local && settings.memoryEnabled,
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
   };
 }
@@ -84,7 +87,9 @@ export function buildChatPayload(
 ): ChatRequestPayload {
   return {
     ...basePayloadFields(settings),
-    ...(context.memoryScope && settings.memoryEnabled ? { memoryScope: context.memoryScope } : {}),
+    ...(context.memoryScope && settings.memoryEnabled && !isLocalChatModel(settings.model)
+      ? { memoryScope: context.memoryScope }
+      : {}),
     messages: messagesToApiMessages([...existingMessages, userMessage]),
   };
 }

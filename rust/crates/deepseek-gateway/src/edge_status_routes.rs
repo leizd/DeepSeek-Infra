@@ -1,10 +1,7 @@
 //! `GET /api/edge/status`.
 //!
-//! `edge_inference_status()` with an empty payload, so every field comes from
-//! the `EDGE_*` settings. Nothing is written. `dependencyAvailable` follows
-//! `importlib.util.find_spec` for `llama_cpp` and `mlc_llm` by searching the
-//! path entries Python would search. This route does not start an interpreter.
-//! `loaded` stays false because this process does not load a model.
+//! The native provider's health and advertised model determine availability.
+//! Historical provider fields are retained for offline compatibility fixtures.
 
 use std::path::{Path, PathBuf};
 
@@ -22,7 +19,7 @@ use crate::scheduler_routes::{
     env_bool, env_float_clamped, env_int_clamped, env_int_min, python_path_str, python_resolve,
 };
 
-const PROVIDERS: [&str; 3] = ["llama_cpp", "mlc", "fake"];
+const PROVIDERS: [&str; 4] = ["llama_server", "llama_cpp", "mlc", "fake"];
 
 pub fn router() -> Router {
     Router::new().route("/api/edge/status", any(dispatch))
@@ -36,7 +33,8 @@ async fn dispatch(method: Method, _headers: HeaderMap, _body: Bytes) -> Response
 }
 
 async fn status_response(method: Method) -> Response {
-    let joined = tokio::task::spawn_blocking(build_body).await;
+    let model_health = crate::native_llama::model_health().await;
+    let joined = tokio::task::spawn_blocking(move || build_body(model_health)).await;
     match joined {
         Ok(_body) if method == Method::HEAD => StatusCode::OK.into_response(),
         Ok(body) => Json(body).into_response(),
@@ -45,17 +43,21 @@ async fn status_response(method: Method) -> Response {
     }
 }
 
-pub(crate) fn build_body() -> Value {
-    let (status, _) = status_for_payload(&json!({}));
+pub(crate) fn build_body(model_health: Option<(String, bool)>) -> Value {
+    let (status, _) = status_for_payload(&json!({}), model_health);
     json!({"ok": true, "edgeInference": status})
 }
 
-pub(crate) fn status_for_payload(payload: &Value) -> (Value, usize) {
+pub(crate) fn status_for_payload(
+    payload: &Value,
+    model_health: Option<(String, bool)>,
+) -> (Value, usize) {
     let override_provider = payload_nonempty_str(payload.get("edgeProvider"));
-    let provider = if !override_provider.is_empty() {
-        normalize_provider(&override_provider)
+    let configured = configured_provider();
+    let provider = if configured == "llama_server" || override_provider.is_empty() {
+        configured
     } else {
-        configured_provider()
+        normalize_provider(&override_provider)
     };
     let allow_override = env_bool("EDGE_ALLOW_MODEL_PATH_OVERRIDE", false);
     let mut model_path = std::env::var("EDGE_MODEL_PATH")
@@ -117,6 +119,19 @@ pub(crate) fn status_for_payload(payload: &Value) -> (Value, usize) {
         "allowModelPathOverride": allow_override,
     });
     let mut edge = edge;
+    if provider == "llama_server" {
+        let ready = model_health.as_ref().is_some_and(|(_, ready)| *ready);
+        edge["dependencyAvailable"] = json!(model_health.is_some());
+        edge["available"] = json!(ready);
+        edge["loaded"] = json!(ready);
+        edge["modelName"] = json!(model_health.map(|(model, _)| model).unwrap_or_default());
+        edge["modelPath"] = json!("");
+        edge["modelPathConfigured"] = json!(false);
+        edge["modelPathExists"] = json!(false);
+        edge["modelPathSuffixSupported"] = json!(true);
+        edge["allowModelPathOverride"] = json!(false);
+        edge["quantization"] = json!("");
+    }
     if let Value::Object(fields) = &mut edge {
         fields.insert(
             "suggestions".to_string(),
@@ -177,7 +192,7 @@ fn float_value(value: Option<&Value>, default: f64) -> f64 {
 
 /// Settings coerce the provider before `normalize_provider`. `dry_run` is not
 /// in that set, so the route reports `llama_cpp`, not `fake`.
-fn configured_provider() -> String {
+pub(crate) fn configured_provider() -> String {
     let inference = std::env::var("EDGE_INFERENCE_PROVIDER").unwrap_or_default();
     let fallback = std::env::var("EDGE_PROVIDER").unwrap_or_default();
     let selected = if !inference.trim().is_empty() {
@@ -186,7 +201,9 @@ fn configured_provider() -> String {
         fallback
     };
     let raw = selected.trim().to_ascii_lowercase();
-    let chosen = if PROVIDERS.contains(&raw.as_str()) {
+    let chosen = if raw == "llama-server" {
+        "llama_server".to_string()
+    } else if PROVIDERS.contains(&raw.as_str()) {
         raw
     } else {
         "llama_cpp".to_string()
@@ -289,18 +306,21 @@ fn suggestions(fields: &serde_json::Map<String, Value>) -> Vec<String> {
     }
     if !provider_supported {
         lines.push(
-            "Set EDGE_PROVIDER or EDGE_INFERENCE_PROVIDER to llama_cpp, mlc, or fake.".to_string(),
+            "Set EDGE_INFERENCE_PROVIDER to llama_server for native local inference.".to_string(),
         );
     }
+    if provider == "llama_server" {
+        if enabled && !dependency {
+            lines.push(
+                "Set EDGE_LLAMA_BASE_URL and EDGE_MODEL_NAME for the native server.".to_string(),
+            );
+        } else if enabled && fields.get("available").and_then(Value::as_bool) != Some(true) {
+            lines.push("Start the local llama-server with the configured model alias.".to_string());
+        }
+        return lines;
+    }
     if enabled && provider_supported && !dependency {
-        let requirement = if provider == "llama_cpp" {
-            "llama-cpp-python"
-        } else {
-            "mlc-llm"
-        };
-        lines.push(format!(
-            "Install {requirement} or choose another edge provider."
-        ));
+        lines.push("Configure the native llama_server provider for local inference.".to_string());
     }
     if enabled && !configured {
         lines.push("Set EDGE_MODEL_PATH to a local model file.".to_string());

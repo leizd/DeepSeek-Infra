@@ -5,6 +5,7 @@ import { useChat } from "../../contexts/ChatContext";
 import { useOverlay } from "../../contexts/OverlayContext";
 import { useProjects } from "../../contexts/ProjectsContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { isLocalChatModel } from "../../domain/chat/models";
 import { Icon } from "../../shared/ui/Icon";
 import { AttachmentList } from "../attachments/AttachmentList";
 import { ATTACHMENT_ACCEPT } from "../attachments/attachmentMapper";
@@ -20,6 +21,7 @@ export function Composer({ initialPrompt, onInitialPromptUsed }: { initialPrompt
   const composer = useComposer();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const busy = chat.state.requestStatus === "streaming";
+  const local = isLocalChatModel(settings.model);
 
   useEffect(() => {
     if (!initialPrompt) return;
@@ -113,25 +115,28 @@ export function Composer({ initialPrompt, onInitialPromptUsed }: { initialPrompt
           </button>
           <ModelSelector />
           <button
-            className={settings.thinkingEnabled ? "option-button active" : "option-button"}
+            className={!local && settings.thinkingEnabled ? "option-button active" : "option-button"}
             type="button"
-            aria-pressed={settings.thinkingEnabled}
+            aria-pressed={!local && settings.thinkingEnabled}
+            disabled={local}
             onClick={() => settings.setThinkingEnabled(!settings.thinkingEnabled)}
           >
             思考
           </button>
           <button
-            className={settings.searchEnabled ? "option-button active" : "option-button"}
+            className={!local && settings.searchEnabled ? "option-button active" : "option-button"}
             type="button"
-            aria-pressed={settings.searchEnabled}
+            aria-pressed={!local && settings.searchEnabled}
+            disabled={local}
             onClick={() => settings.setSearchEnabled(!settings.searchEnabled)}
           >
             联网
           </button>
           <button
-            className={settings.agentMode ? "option-button active" : "option-button"}
+            className={!local && settings.agentMode ? "option-button active" : "option-button"}
             type="button"
-            aria-pressed={settings.agentMode}
+            aria-pressed={!local && settings.agentMode}
+            disabled={local}
             onClick={() => settings.setAgentMode(!settings.agentMode)}
           >
             多 Agent

@@ -96,6 +96,7 @@ pub mod mcp_hub;
 mod mcp_status_routes;
 mod media_segment_routes;
 pub mod native_chat;
+mod native_llama;
 pub mod observability;
 pub mod openai_facade;
 pub mod policy_routes;
@@ -740,12 +741,19 @@ async fn api_config() -> Json<serde_json::Value> {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "deepseek-v4-pro".to_string());
+    let mut models = vec![
+        "deepseek-v4-pro".to_string(),
+        "deepseek-v4-flash".to_string(),
+    ];
+    if let Some(model) = native_llama::configured_model() {
+        models.push(model);
+    }
     Json(json!({
         "version": gateway_version(),
         "hasServerKey": !std::env::var("DEEPSEEK_API_KEY").unwrap_or_default().trim().is_empty(),
         "hasSearch": !std::env::var("TAVILY_API_KEY").unwrap_or_default().trim().is_empty(),
         "defaultModel": default_model,
-        "models": ["deepseek-v4-pro", "deepseek-v4-flash"],
+        "models": models,
         "modelRoutes": {"fast": "deepseek-v4-flash", "expert": "deepseek-v4-pro"},
         "searchModes": ["off", "auto", "on"],
         "uploadLimits": {
@@ -780,10 +788,19 @@ async fn models() -> (StatusCode, Json<serde_json::Value>) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0);
-    (
-        StatusCode::OK,
-        Json(request_preparation::native_model_catalog(created)),
-    )
+    let mut catalog = request_preparation::native_model_catalog(created);
+    if let (Some(model), Some(models)) = (
+        native_llama::available_model().await,
+        catalog["data"].as_array_mut(),
+    ) {
+        models.push(json!({
+            "id": model,
+            "object": "model",
+            "created": created,
+            "owned_by": "local"
+        }));
+    }
+    (StatusCode::OK, Json(catalog))
 }
 
 /// What the composition produced for one `/v1/chat/completions` request.
@@ -970,6 +987,10 @@ async fn chat_completions(
             })),
         )
     })?;
+
+    if native_llama::requests_local_model(raw.get("model")) {
+        return native_llama::chat_completion(&raw).await;
+    }
 
     // The body is built the way the oracle builds it: the OpenAI facade translates the
     // request into the internal payload (dropping everything it does not forward), the

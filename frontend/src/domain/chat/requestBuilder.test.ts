@@ -56,6 +56,28 @@ describe("buildChatPayload", () => {
     ]);
   });
 
+  it("keeps a local request's cloud credentials and services disabled", () => {
+    const payload = buildChatPayload([], message("user", "offline"), {
+      ...settings,
+      model: "llama/local",
+      apiKey: "cloud-key",
+      tavilyApiKey: "search-key",
+      searchEnabled: true,
+      memoryEnabled: true,
+    }, { memoryScope: "project:private" });
+
+    expect(payload).toMatchObject({
+      model: "llama/local",
+      searchMode: "off",
+      searchEnabled: false,
+      memoryEnabled: false,
+      agentMode: false,
+    });
+    expect(payload).not.toHaveProperty("apiKey");
+    expect(payload).not.toHaveProperty("tavilyApiKey");
+    expect(payload).not.toHaveProperty("memoryScope");
+  });
+
   it("attaches normalized attachments to their message", () => {
     const outgoing: ChatMessage = {
       ...message("user", "看下这个文件"),

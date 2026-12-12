@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useState, type PropsWithChildren } from "react";
 
 import { loadChatRuntimeConfig, type ChatRuntimeConfig } from "../api/chatApi";
+import { isLocalChatModel } from "../domain/chat/models";
 import { DEFAULT_MODEL } from "../domain/conversation/migration";
 
 const preferenceKeys = {
@@ -61,7 +62,9 @@ export function SettingsProvider({ children }: PropsWithChildren) {
     try {
       const config = await loadChatRuntimeConfig();
       setRuntime(config);
-      if (!config.models.includes(model)) setModelState(config.defaultModel);
+      setModelState((selected) =>
+        config.models.includes(selected) || isLocalChatModel(selected) ? selected : config.defaultModel,
+      );
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "无法读取服务端配置");
     } finally {
