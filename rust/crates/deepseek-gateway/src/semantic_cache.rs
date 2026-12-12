@@ -126,14 +126,20 @@ fn embedding_input<'a>(
     let messages = body["messages"]
         .as_array()
         .ok_or("embedding_context_unsupported")?;
-    let last_user = messages
-        .last()
-        .filter(|turn| turn["role"] == "user")
+    let (user_index, last_user) = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, turn)| turn["role"] != "system")
+        .filter(|(_, turn)| turn["role"] == "user")
         .ok_or("embedding_context_unsupported")?;
     let text = last_user["content"]
         .as_str()
         .filter(|text| !text.trim().is_empty())
         .ok_or("embedding_context_unsupported")?;
+    if deepseek_policy::search::should_search_for_query(text, &Value::Null) {
+        return Err("fresh_query");
+    }
 
     // Compare rephrasings only within the same instructions and prior turns.
     let mut context = body
@@ -142,10 +148,40 @@ fn embedding_input<'a>(
         .clone();
     context.remove("stream");
     context.remove("stream_options");
-    context.get_mut("messages").expect("validated messages")[messages.len() - 1]["content"] =
-        Value::Null;
+    let context_messages = context.get_mut("messages").expect("validated messages");
+    context_messages[user_index]["content"] = Value::Null;
+    if let Some(tail) = context_messages
+        .as_array_mut()
+        .and_then(|turns| turns.last_mut())
+    {
+        let clock = tail["content"].as_str().and_then(bucket_ambient_clock);
+        if let Some(clock) = clock.filter(|_| tail["role"] == "system") {
+            tail["content"] = json!(clock);
+        }
+    }
     let context_digest = blake2b_hex(dumps_compact(&Value::Object(context)).as_bytes(), 16);
     Ok((text, format!("{scope}:{context_digest}")))
+}
+
+fn bucket_ambient_clock(context: &str) -> Option<String> {
+    let prefix = format!(
+        "{}\n\n{}\n",
+        deepseek_policy::context_taint::PER_TURN_CONTEXT_MARKER,
+        deepseek_policy::dynamic_context::CURRENT_TIME_CONTEXT_HEADER,
+    );
+    let (local, rest) = context.strip_prefix(&prefix)?.split_once('\n')?;
+    let (utc, rest) = rest.split_once('\n')?;
+    let local = clock_hour(local, "Local time: ")?;
+    let utc = clock_hour(utc, "UTC time: ")?;
+    // Keep the deployment time zone and hour, and leave other dynamic context intact.
+    Some(format!("{prefix}{local}\n{utc}\n{rest}"))
+}
+
+fn clock_hour(line: &str, label: &str) -> Option<String> {
+    let timestamp = line.strip_prefix(label)?;
+    let hour = timestamp.get(..13)?;
+    let zone = timestamp.get(19..)?;
+    (timestamp.as_bytes().get(10) == Some(&b'T')).then(|| format!("{label}{hour}:00:00{zone}"))
 }
 
 fn cache_vector(
@@ -464,7 +500,6 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
         .unwrap_or_default();
     let scope = scope_for(payload);
     let exact_only = count_payload_attachments(payload.get("messages")) > 0;
-    let prompt_hash = blake2b_hex(prompt_text.as_bytes(), 16);
     let now = unix_now_secs();
 
     diagnostics["checked"] = json!(true);
@@ -484,6 +519,7 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
         }
     };
 
+    let prompt_hash = blake2b_hex(embedding_text.as_bytes(), 16);
     let conn = match open_rw_db(root) {
         Ok(conn) => conn,
         Err(err) => {
@@ -750,7 +786,6 @@ pub(crate) fn store(
     } else {
         json!({})
     };
-    let prompt_hash = blake2b_hex(prompt_text.as_bytes(), 16);
     let scope = scope_for(payload);
     let query_text = query_text_for(payload);
     let now = unix_now_secs();
@@ -763,6 +798,7 @@ pub(crate) fn store(
             return Some(diagnostics);
         }
     };
+    let prompt_hash = blake2b_hex(embedding_text.as_bytes(), 16);
     let embedding = match cache_vector(&settings, embedding_text, dims) {
         Ok(vector) => vector,
         Err(error) => {
@@ -884,4 +920,43 @@ pub(crate) fn store(
     diagnostics["embeddingDimensions"] = json!(rounded.len());
     diagnostics["embeddingFormat"] = json!(EMBEDDING_FORMAT_F64LE_V1);
     Some(diagnostics)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bucket_ambient_clock;
+
+    #[test]
+    fn semantic_scope_uses_the_hour_and_keeps_dynamic_instructions() {
+        let frame = |local, utc, context| {
+            format!(
+                "[Per-turn context]\n\n[Current time]\nLocal time: {local} (CST)\nUTC time: {utc}\nInstruction.\n\n{context}"
+            )
+        };
+        let first = frame(
+            "2026-12-12T09:00:01+08:00",
+            "2026-12-12T01:00:01Z",
+            "Summary A",
+        );
+        let later = frame(
+            "2026-12-12T09:59:59+08:00",
+            "2026-12-12T01:59:59Z",
+            "Summary A",
+        );
+        let next_hour = frame(
+            "2026-12-12T10:00:00+08:00",
+            "2026-12-12T02:00:00Z",
+            "Summary A",
+        );
+        let changed = frame(
+            "2026-12-12T09:00:01+08:00",
+            "2026-12-12T01:00:01Z",
+            "Summary B",
+        );
+        let first = bucket_ambient_clock(&first).unwrap();
+        assert_eq!(Some(&first), bucket_ambient_clock(&later).as_ref());
+        assert_ne!(Some(&first), bucket_ambient_clock(&next_hour).as_ref());
+        assert_ne!(Some(&first), bucket_ambient_clock(&changed).as_ref());
+        assert!(first.ends_with("\n\nSummary A"));
+    }
 }

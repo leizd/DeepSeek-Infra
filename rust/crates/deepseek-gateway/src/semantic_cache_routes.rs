@@ -73,7 +73,7 @@ impl SemanticCacheSettings {
         };
         let version = cache_version_env();
         let cache_version = match &native_embeddings {
-            Some(embedding) => format!("{version}:{}", embedding.space()),
+            Some(embedding) => format!("{version}:query-context-v2:{}", embedding.space()),
             None => format!("{version}:{provider}:{dimensions}"),
         };
         Self {

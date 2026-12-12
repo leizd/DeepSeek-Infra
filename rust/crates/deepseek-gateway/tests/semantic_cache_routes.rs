@@ -638,7 +638,7 @@ async fn native_embeddings_reuse_paraphrases_within_one_context_and_model_revisi
                     assert_eq!(texts.len(), 1);
                     assert!(matches!(
                         texts[0].as_str(),
-                        Some("北京的天气怎么样？" | "What is the weather in Beijing?")
+                        Some("光纤怎样传输数据？" | "How does optical fiber carry data?")
                     ));
                     let mut vector = vec![0.0; 16];
                     vector[1] = 1.0;
@@ -691,14 +691,14 @@ async fn native_embeddings_reuse_paraphrases_within_one_context_and_model_revisi
     };
 
     let cases = [
-        (prompt("北京的天气怎么样？", "Answer in Chinese."), 1, false),
+        (prompt("光纤怎样传输数据？", "Answer in Chinese."), 1, false),
         (
-            prompt("What is the weather in Beijing?", "Answer in Chinese."),
+            prompt("How does optical fiber carry data?", "Answer in Chinese."),
             1,
             true,
         ),
         (
-            prompt("What is the weather in Beijing?", "Answer in English."),
+            prompt("How does optical fiber carry data?", "Answer in English."),
             2,
             false,
         ),
@@ -713,14 +713,28 @@ async fn native_embeddings_reuse_paraphrases_within_one_context_and_model_revisi
     }
     assert_eq!(embeddings.load(Ordering::SeqCst), 3);
 
-    let _next_model = EnvGuard::set(&[("LOCAL_RAG_EMBEDDING_MODEL_SHA256", "b".repeat(64))]);
     let (status, raw) = post_chat(
         &app,
-        prompt("What is the weather in Beijing?", "Answer in Chinese."),
+        prompt("What is the current time?", "Answer in Chinese."),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{raw}");
+    let answer: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(
+        answer["diagnostics"]["semanticCache"]["skippedReason"],
+        "fresh_query"
+    );
     assert_eq!(upstream.requests.load(Ordering::SeqCst), 3);
+    assert_eq!(embeddings.load(Ordering::SeqCst), 3);
+
+    let _next_model = EnvGuard::set(&[("LOCAL_RAG_EMBEDDING_MODEL_SHA256", "b".repeat(64))]);
+    let (status, raw) = post_chat(
+        &app,
+        prompt("How does optical fiber carry data?", "Answer in Chinese."),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    assert_eq!(upstream.requests.load(Ordering::SeqCst), 4);
     assert_eq!(embeddings.load(Ordering::SeqCst), 4);
 }
 
