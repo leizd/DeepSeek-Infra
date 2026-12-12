@@ -98,116 +98,6 @@ fn header_mismatch(id: &Value, name: &str) -> Response {
         .into_response()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::to_bytes;
-
-    fn request(method: &str, params: Value) -> (HeaderMap, Value) {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(JSON));
-        headers.insert(
-            header::ACCEPT,
-            header::HeaderValue::from_static("application/json, text/event-stream"),
-        );
-        headers.insert(
-            VERSION_HEADER,
-            header::HeaderValue::from_static(PROTOCOL_VERSION),
-        );
-        headers.insert(METHOD_HEADER, method.parse().unwrap());
-        let mut message = json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params});
-        message["params"]["_meta"] = json!({
-            VERSION_META: PROTOCOL_VERSION,
-            CAPABILITIES_META: {},
-        });
-        (headers, message)
-    }
-
-    async fn send(headers: HeaderMap, input: Value) -> Response {
-        post(headers, Bytes::from(input.to_string())).await
-    }
-
-    async fn read_json(response: Response) -> Value {
-        let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
-        serde_json::from_slice(&bytes).unwrap()
-    }
-
-    #[tokio::test]
-    async fn modern_discovery_and_tool_listing_are_stateless() {
-        let (headers, input) = request("server/discover", json!({}));
-        let response = send(headers, input).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(!response.headers().contains_key("mcp-session-id"));
-        let result = read_json(response).await["result"].clone();
-        assert_eq!(result["supportedVersions"], json!([PROTOCOL_VERSION]));
-        assert_eq!(result["_meta"][SERVER_META]["name"], "deepseek-infra");
-        assert_eq!(result["resultType"], "complete");
-        assert!(result["capabilities"]["tools"].is_object());
-
-        let (mut headers, input) = request("tools/list", json!({}));
-        headers.insert(header::ACCEPT, header::HeaderValue::from_static(SSE));
-        let response = send(headers, input).await;
-        assert_eq!(response.headers()[header::CONTENT_TYPE], SSE);
-        let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
-        let raw = String::from_utf8(bytes.to_vec()).unwrap();
-        let data = raw.strip_prefix("event: message\ndata: ").unwrap();
-        let message: Value = serde_json::from_str(data).unwrap();
-        assert!(
-            message["result"]["tools"]
-                .as_array()
-                .is_some_and(|tools| !tools.is_empty())
-        );
-    }
-
-    #[tokio::test]
-    async fn modern_rejects_header_disagreement_and_negotiates_unknown_versions() {
-        let (mut headers, input) = request("tools/call", json!({"name": "search_files"}));
-        headers.insert(
-            NAME_HEADER,
-            header::HeaderValue::from_static("another_tool"),
-        );
-        let response = send(headers, input).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(read_json(response).await["error"]["code"], -32020);
-        assert_eq!(decoded_name("=?base64?5bel5YW3?=").as_deref(), Some("工具"));
-
-        let (mut headers, mut input) = request("server/discover", json!({}));
-        headers.insert(
-            VERSION_HEADER,
-            header::HeaderValue::from_static("2027-08-01"),
-        );
-        input["params"]["_meta"][VERSION_META] = json!("2027-08-01");
-        let response = send(headers, input).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let error = read_json(response).await["error"].clone();
-        assert_eq!(error["code"], -32022);
-        assert_eq!(error["data"]["supported"], json!([PROTOCOL_VERSION]));
-
-        let (mut headers, input) = request("ping", json!({}));
-        headers.insert(
-            header::ORIGIN,
-            header::HeaderValue::from_static("https://example.com"),
-        );
-        headers.insert(header::HOST, header::HeaderValue::from_static("127.0.0.1"));
-        assert_eq!(send(headers, input).await.status(), StatusCode::FORBIDDEN);
-    }
-
-    #[tokio::test]
-    async fn legacy_initialize_keeps_the_frozen_response_shape() {
-        let response = send(
-            HeaderMap::new(),
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-        )
-        .await;
-        let body = read_json(response).await;
-        assert_eq!(
-            body["result"]["protocolVersion"],
-            mcp_hub::MCP_PROTOCOL_VERSION
-        );
-        assert!(body["result"].get("resultType").is_none());
-    }
-}
-
 fn invalid_request(id: &Value, message: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
@@ -350,4 +240,114 @@ async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
         format!("event: message\ndata: {response}\n\n"),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    fn request(method: &str, params: Value) -> (HeaderMap, Value) {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::CONTENT_TYPE, header::HeaderValue::from_static(JSON));
+        headers.insert(
+            header::ACCEPT,
+            header::HeaderValue::from_static("application/json, text/event-stream"),
+        );
+        headers.insert(
+            VERSION_HEADER,
+            header::HeaderValue::from_static(PROTOCOL_VERSION),
+        );
+        headers.insert(METHOD_HEADER, method.parse().unwrap());
+        let mut message = json!({"jsonrpc": "2.0", "id": 7, "method": method, "params": params});
+        message["params"]["_meta"] = json!({
+            VERSION_META: PROTOCOL_VERSION,
+            CAPABILITIES_META: {},
+        });
+        (headers, message)
+    }
+
+    async fn send(headers: HeaderMap, input: Value) -> Response {
+        post(headers, Bytes::from(input.to_string())).await
+    }
+
+    async fn read_json(response: Response) -> Value {
+        let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn modern_discovery_and_tool_listing_are_stateless() {
+        let (headers, input) = request("server/discover", json!({}));
+        let response = send(headers, input).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(!response.headers().contains_key("mcp-session-id"));
+        let result = read_json(response).await["result"].clone();
+        assert_eq!(result["supportedVersions"], json!([PROTOCOL_VERSION]));
+        assert_eq!(result["_meta"][SERVER_META]["name"], "deepseek-infra");
+        assert_eq!(result["resultType"], "complete");
+        assert!(result["capabilities"]["tools"].is_object());
+
+        let (mut headers, input) = request("tools/list", json!({}));
+        headers.insert(header::ACCEPT, header::HeaderValue::from_static(SSE));
+        let response = send(headers, input).await;
+        assert_eq!(response.headers()[header::CONTENT_TYPE], SSE);
+        let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+        let raw = String::from_utf8(bytes.to_vec()).unwrap();
+        let data = raw.strip_prefix("event: message\ndata: ").unwrap();
+        let message: Value = serde_json::from_str(data).unwrap();
+        assert!(
+            message["result"]["tools"]
+                .as_array()
+                .is_some_and(|tools| !tools.is_empty())
+        );
+    }
+
+    #[tokio::test]
+    async fn modern_rejects_header_disagreement_and_negotiates_unknown_versions() {
+        let (mut headers, input) = request("tools/call", json!({"name": "search_files"}));
+        headers.insert(
+            NAME_HEADER,
+            header::HeaderValue::from_static("another_tool"),
+        );
+        let response = send(headers, input).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(read_json(response).await["error"]["code"], -32020);
+        assert_eq!(decoded_name("=?base64?5bel5YW3?=").as_deref(), Some("工具"));
+
+        let (mut headers, mut input) = request("server/discover", json!({}));
+        headers.insert(
+            VERSION_HEADER,
+            header::HeaderValue::from_static("2027-08-01"),
+        );
+        input["params"]["_meta"][VERSION_META] = json!("2027-08-01");
+        let response = send(headers, input).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let error = read_json(response).await["error"].clone();
+        assert_eq!(error["code"], -32022);
+        assert_eq!(error["data"]["supported"], json!([PROTOCOL_VERSION]));
+
+        let (mut headers, input) = request("ping", json!({}));
+        headers.insert(
+            header::ORIGIN,
+            header::HeaderValue::from_static("https://example.com"),
+        );
+        headers.insert(header::HOST, header::HeaderValue::from_static("127.0.0.1"));
+        assert_eq!(send(headers, input).await.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn legacy_initialize_keeps_the_frozen_response_shape() {
+        let response = send(
+            HeaderMap::new(),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        )
+        .await;
+        let body = read_json(response).await;
+        assert_eq!(
+            body["result"]["protocolVersion"],
+            mcp_hub::MCP_PROTOCOL_VERSION
+        );
+        assert!(body["result"].get("resultType").is_none());
+    }
 }
