@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      local_ai_models:
+        description: Verify real pinned GGUF chat, embeddings, and reranking without network access
+        type: boolean
+        default: false
 
 env:
   EVIDENCE_CONTEXT_PATH: artifacts/evidence-context/evidence-source-context.json
@@ -263,6 +268,19 @@ jobs:
           docker run --rm -v "$stage/bin:/out" deepseek-go-builder:test sh -c "CGO_ENABLED=0 go build -ldflags='-w -s' -o /out/deepseek-desktop ./cmd/deepseek-desktop && chown $(id -u):$(id -g) /out/deepseek-desktop && chmod 0755 /out/deepseek-desktop"
           python3 scripts/verify_native_package_bundle.py --root "$stage" --binaries-dir "$stage/bin" --posix --out artifacts/native-default-image/native-package-bundle.json
           python3 scripts/measure_native_zero_invariants.py --mode full-stack --operations 5 --binaries-dir "$stage/bin" --static-dir "$stage/static" --bundle-root "$stage" --posix --out artifacts/native-default-image/full-stack-zero-invariants.json
+      - uses: actions/setup-node@v4
+        if: inputs.local_ai_models
+        with:
+          node-version: "24"
+      - name: Verify bundled GGUF inference and multilingual retrieval offline
+        if: inputs.local_ai_models
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/native-package-stage"
+          node scripts/provision_local_ai_models.mjs "$stage"
+          sudo unshare --net bash -c 'ip link set lo up; exec runuser -u "$1" -- "${@:2}"' \
+            bash "$(id -un)" "$(command -v node)" scripts/verify_native_model_pack.mjs \
+            "$stage" artifacts/native-default-image/real-local-ai-models.json "$GITHUB_SHA"
       - name: Verify real-process Go control-domain cutover (policy & target)
         run: |
           set -euo pipefail

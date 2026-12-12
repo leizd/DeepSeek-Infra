@@ -1,0 +1,146 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { networkInterfaces, tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+const corpus = [
+  { id: "rail", text: "東京の神田駅の窓口で地下鉄の一日乗車券を購入できます。", query: "Where can I buy a day pass for the subway in Tokyo?" },
+  { id: "olive", text: "El riego de los olivos de Jaén se programa de madrugada para reducir la evaporación.", query: "When are the olive trees watered in Jaén?" },
+  { id: "fiber", text: "光纤通过全反射在纤芯内传输光信号。", query: "How do optical fibers carry signals inside the core?" },
+  { id: "backup", text: "Incremental snapshots store only blocks changed after the previous backup.", query: "增量备份保存哪些数据？" },
+];
+
+const [bundlePath, reportPath, revision] = process.argv.slice(2);
+assert.ok(bundlePath && reportPath && /^[a-f0-9]{40}$/u.test(revision ?? ""),
+  "Usage: node scripts/verify_native_model_pack.mjs <bundle-root> <report.json> <source-sha>");
+const interfaces = Object.values(networkInterfaces()).flat();
+assert.ok(interfaces.length > 0 && interfaces.every((entry) => entry.internal),
+  "Real model verification requires a loopback-only network namespace");
+
+const bundle = await realpath(bundlePath);
+const manifest = JSON.parse(await readFile(path.join(bundle, "local-ai", "local-inference.json"), "utf8"));
+const token = randomBytes(32).toString("hex");
+const root = await mkdtemp(path.join(tmpdir(), "deepseek-local-ai-"));
+const cache = path.join(root, ".file-cache");
+let child;
+let waitForExit;
+let launchError;
+let tail = "";
+
+async function request(route, payload, timeout = 90_000) {
+  const response = await fetch(`http://127.0.0.1:18000${route}`, {
+    method: payload ? "POST" : "GET",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: payload ? JSON.stringify(payload) : undefined,
+    signal: AbortSignal.timeout(timeout),
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null);
+    throw new Error(`${route} returned ${response.status} (${detail?.error?.code ?? detail?.code ?? "unknown"})`);
+  }
+  return response.json();
+}
+
+async function waitForModels() {
+  const deadline = Date.now() + 180_000;
+  let problem;
+  while (Date.now() < deadline) {
+    if (launchError) throw launchError;
+    if (child.exitCode !== null) throw new Error(`deepseek-launch exited with code ${child.exitCode}`);
+    try {
+      const models = await request("/v1/models", undefined, 4_000);
+      const readiness = await Promise.all([8081, 8082, 8083].map(async (port) => {
+        const result = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2_000) });
+        await result.body?.cancel();
+        return result.ok;
+      }));
+      if (models.data.some((model) => model.id === manifest.chat.alias) && readiness.every(Boolean)) return;
+      problem = new Error("Local models are still loading");
+    } catch (error) {
+      problem = error;
+    }
+    await delay(1500);
+  }
+  throw problem;
+}
+
+try {
+  await mkdir(cache);
+  for (const { id, text } of corpus) {
+    await writeFile(path.join(cache, `${id}.json`), JSON.stringify({
+      id, name: `${id}.md`, kind: "markdown", chunks: [{ index: 0, text, lineStart: 1, lineEnd: 1 }],
+    }));
+  }
+  child = spawn(path.join(bundle, "bin", "deepseek-launch"),
+    ["--server", "--host", "127.0.0.1", "--port", "18000", "--no-open", "--no-prompt"], {
+      env: {
+        PATH: process.env.PATH,
+        DEEPSEEK_INFRA_ROOT: root,
+        DEEPSEEK_INFRA_BUNDLE_ROOT: bundle,
+        AUTH_TOKEN: token,
+        EDGE_LLAMA_TIMEOUT_SECONDS: "120",
+        LOCAL_RAG_LLAMA_TIMEOUT_SECONDS: "60",
+        LOCAL_RAG_RERANKER_TIMEOUT_SECONDS: "60",
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  waitForExit = new Promise((resolve) => {
+    child.once("exit", resolve);
+    child.once("error", (error) => {
+      launchError = error;
+      resolve();
+    });
+  });
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on("data", (chunk) => { tail = (tail + chunk).slice(-8000); });
+  }
+  await waitForModels();
+
+  const { localRag } = await request("/api/rag/reindex", { action: "rebuild" });
+  assert.equal(localRag.nativeIndexReady, true);
+  assert.equal(localRag.embeddingDimensions, manifest.embeddings.dimensions);
+  const { eval: retrieval } = await request("/api/rag/eval", {
+    k: 1,
+    cases: corpus.map(({ id, query }) => ({ query, relevant: [id] })),
+  });
+  assert.equal(retrieval.cases, corpus.length);
+  assert.ok(retrieval.recallAtK >= 0.75, `Unexpected native cross-language retrieval results: ${JSON.stringify(retrieval)}`);
+
+  const completion = await request("/api/chat", {
+    model: manifest.chat.alias,
+    localRagEnabled: true,
+    stream: false,
+    temperature: 0,
+    max_tokens: 80,
+    messages: [{ role: "user", content: corpus[0].query }],
+  });
+  assert.equal(completion.model, manifest.chat.alias);
+  assert.equal(completion.diagnostics.provider, "llama_server");
+  assert.equal(completion.diagnostics.localRag.sources[0].fileId, corpus[0].id);
+  assert.ok(completion.content.trim(), "The GGUF model returned an empty completion");
+
+  await mkdir(path.dirname(reportPath), { recursive: true });
+  await writeFile(reportPath, JSON.stringify({
+    schemaVersion: 1,
+    testedRevision: revision,
+    loopbackOnly: true,
+    modelDigests: Object.fromEntries(["chat", "embeddings", "reranker"].map((name) => [name, manifest[name].sha256])),
+    llamaServerSha256: manifest.serverSha256,
+    retrieval,
+    completion: { model: completion.model, text: completion.content, usage: completion.usage },
+  }, null, 2) + "\n");
+} catch (error) {
+  console.error(tail.replaceAll(token, "[token]"));
+  throw error;
+} finally {
+  if (child && child.exitCode === null) {
+    child.kill("SIGTERM");
+    await Promise.race([waitForExit, delay(12_000, undefined, { ref: false })]);
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await waitForExit;
+  }
+  await rm(root, { recursive: true, force: true });
+}

@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "llamaCpp": {
+    "release": "b12977",
+    "revision": "1579b02545274244eb159d204218d8dfab37baf0",
+    "license": "MIT",
+    "runtimes": {
+      "linux-x64": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-x64.tar.gz",
+        "bytes": 23770604,
+        "sha256": "59087e9af2e630a53bc41949c297b69a34d8c2b5aa6b60e1aa1fe11804d0a76b"
+      },
+      "linux-arm64": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-ubuntu-arm64.tar.gz",
+        "bytes": 19314037,
+        "sha256": "529eec8ca95e3efda5bfe0adc5d9b14ea034dfeb43d6916028f75e74aa071b8d"
+      },
+      "darwin-arm64": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-macos-arm64.tar.gz",
+        "bytes": 17066377,
+        "sha256": "3eca6041c3a4e1a42c56136c34b88c55f5dc52028b8947f3e688548de1d7b1c9"
+      },
+      "darwin-x64": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-macos-x64.tar.gz",
+        "bytes": 12780508,
+        "sha256": "3c8fd1a9910907f13bb47481499222bad2ad47d23772347cb1c16663ace83a0f"
+      },
+      "win32-x64": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-cpu-x64.zip",
+        "bytes": 25598865,
+        "sha256": "1c61e1b217253870cd32b1f8b066c8d9873776b30a3f26720f33468361dd78f8"
+      },
+      "win32-arm64": {
+        "url": "https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-cpu-arm64.zip",
+        "bytes": 13533655,
+        "sha256": "623c2062368a14660c16d837c6b9c71e36981f21ed0bb80e226ac631552f0782"
+      }
+    }
+  },
+  "licenses": {
+    "Apache-2.0.txt": {
+      "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    "llama.cpp-LICENSE.txt": {
+      "url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/1579b02545274244eb159d204218d8dfab37baf0/LICENSE",
+      "bytes": 1078,
+      "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d"
+    }
+  },
+  "models": {
+    "chat": {
+      "url": "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/9217f5db79a29953eb74d5343926648285ec7e67/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+      "bytes": 491400032,
+      "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db",
+      "license": "Apache-2.0",
+      "alias": "llama/qwen2.5-0.5b",
+      "contextTokens": 4096
+    },
+    "embeddings": {
+      "url": "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "file": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+      "bytes": 639150592,
+      "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
+      "license": "Apache-2.0",
+      "alias": "llama/qwen3-embedding-0.6b",
+      "contextTokens": 4096,
+      "dimensions": 1024
+    },
+    "reranker": {
+      "url": "https://huggingface.co/gpustack/bge-reranker-v2-m3-GGUF/resolve/3093af03b1a635e67b084b1d8c03c5f5e020fd05/bge-reranker-v2-m3-Q4_K_M.gguf",
+      "file": "bge-reranker-v2-m3-Q4_K_M.gguf",
+      "bytes": 438376864,
+      "sha256": "e186a244ed455b4ab66ec64339ce7427a6ae13f5c0b5e544de96e50f0f8b3673",
+      "license": "Apache-2.0",
+      "alias": "llama/bge-reranker-v2-m3",
+      "contextTokens": 2048
+    }
+  }
+}

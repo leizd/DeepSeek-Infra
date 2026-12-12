@@ -31,6 +31,16 @@ EDGE_MODEL_NAME=llama/local
 
 ## 由原生启动器托管模型包
 
+在与目标平台架构一致的 Windows、macOS 或 Linux 主机上，使用 Node.js 24 准备模型包。
+
+```text
+node scripts/provision_local_ai_models.mjs /path/to/native-bundle
+```
+
+下载约 1.6 GB。脚本校验固定版本的 llama.cpp、对话模型、多语言向量模型和重排模型，再将完整文件写入发行包的 `local-ai/`。移动整个发行包即可在离线主机上运行，启动器会自动加载模型包。Android 需要按 ABI 打包原生模型服务并安装模型文件。[模型资产与校验值](../release/local_ai_model_pack_v1.json)
+
+### 自定义模型包
+
 将平台对应的 `llama-server` 放入启动器的原生二进制目录。Windows 使用 `llama-server.exe`，Android 使用 `libdeepseek_llama_server.so`。在发行包的 `models/local-inference.json` 配置模型，或通过 `DEEPSEEK_LOCAL_AI_PROFILE` 指定模型包清单。每个 GGUF 路径相对于清单所在目录。
 
 ```json
@@ -59,7 +69,7 @@ llama-server --host 127.0.0.1 --port 8082 --model /path/to/embedding-model.gguf 
 
 `/v1/chat/completions` 的纯文本请求可以设置 `tool_choice: "none"` 启用语义缓存。JSON 和 SSE 响应共用缓存，命中时直接返回已完成的文本，trace 记录 `semanticCacheHit`。
 
-使用 `POST /api/rag/reindex` 更新工作区文件的向量索引。完成后，`GET /api/rag/status` 的 `nativeIndexReady` 为 `true`，`search_files` 和 `/api/rag/eval` 会使用该索引。文件内容或向量模型变更后需要重建索引。
+使用 `POST /api/rag/reindex` 更新工作区文件的向量索引，请求正文为 `{"action":"rebuild"}`。完成后，`GET /api/rag/status` 的 `nativeIndexReady` 为 `true`。在工作台选择本地模型并打开「本地检索」，或向 `/v1/chat/completions` 的本地模型请求添加 `localRagEnabled: true`。项目会话只查该项目的文件，未关联项目的会话查工作区根范围的文件。`search_files` 和 `/api/rag/eval` 也使用原生向量索引。文件内容或向量模型变更后需要重建索引。
 
 如需对候选文件片段再排序，请运行支持 `--reranking` 的 GGUF 模型服务，并配置 `LOCAL_RAG_RERANKER_BASE_URL` 与 `LOCAL_RAG_RERANKER_MODEL`。每次查询最多将相关性最高的 32 个候选片段发往回环重排服务。
 
@@ -96,6 +106,8 @@ llama-server --host 127.0.0.1 --port 8083 --model /path/to/reranker.gguf --alias
 SDK 请求可传入 `context_summary`，使用 [上下文压缩 API](API.md) 返回的摘要，并附上最近消息。网关使用现有的上下文窗口和 token 裁剪策略。
 
 ## 证据与故障排查
+
+手动运行主 CI 时可以启用 `local_ai_models`。作业安装固定模型，在只开放回环接口的网络命名空间启动发行包，并记录跨语言检索指标和 GGUF 对话结果。报告路径为 `real-local-ai-models.json`。
 
 模型不可用时，核对网关实际访问到的 provider 地址、模型服务状态和认证配置。路由预览描述判定结果，实际推理需要请求真实模型服务并验证返回内容。主 CI 的受控 provider 结果与实机模型报告各自绑定其运行环境。
 

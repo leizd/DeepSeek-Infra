@@ -53,6 +53,7 @@ func isLocalModelProcess(name string) bool {
 func localInferenceProcesses(layout Layout, gatewayBind string, env []string) ([]Process, []string, error) {
 	profilePath := launchEnvironmentValue(env, localInferenceProfileKey)
 	bundled := profilePath == ""
+	binDir := layout.BinDir
 	if bundled {
 		if layout.BundleRoot == "" {
 			return nil, nil, nil
@@ -60,13 +61,19 @@ func localInferenceProcesses(layout Layout, gatewayBind string, env []string) ([
 		profilePath = filepath.Join(layout.BundleRoot, "models", "local-inference.json")
 	}
 	profile, err := readLocalInferenceProfile(profilePath)
+	if bundled && errors.Is(err, os.ErrNotExist) {
+		pack := filepath.Join(layout.BundleRoot, "local-ai")
+		profilePath = filepath.Join(pack, "local-inference.json")
+		binDir = filepath.Join(pack, "bin")
+		profile, err = readLocalInferenceProfile(profilePath)
+	}
 	if err != nil {
 		if bundled && errors.Is(err, os.ErrNotExist) {
 			return nil, nil, nil
 		}
 		return nil, nil, fmt.Errorf("local inference profile: %w", err)
 	}
-	server, err := resolveBinary(layout.BinDir, "llama-server")
+	server, err := resolveBinary(binDir, "llama-server")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -265,5 +272,6 @@ func localModelEnvironment(env []string, model localModel, path, token string) [
 	}
 	return append(isolated, "LLAMA_ARG_HOST=127.0.0.1", "LLAMA_ARG_PORT="+strconv.Itoa(model.Port),
 		"LLAMA_ARG_MODEL="+path, "LLAMA_ARG_ALIAS="+model.Alias, "LLAMA_API_KEY="+token,
-		"LLAMA_ARG_THREADS="+strconv.Itoa(model.Threads), "LLAMA_ARG_CTX_SIZE="+strconv.Itoa(model.ContextTokens))
+		"LLAMA_ARG_THREADS="+strconv.Itoa(model.Threads), "LLAMA_ARG_CTX_SIZE="+strconv.Itoa(model.ContextTokens),
+		"LLAMA_ARG_N_PARALLEL=1")
 }

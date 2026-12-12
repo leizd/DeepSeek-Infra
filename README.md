@@ -289,7 +289,7 @@ Rust gateway、Rust worker 和 Go 控制面，工作区持久化到 `/data`。
 - `TAVILY_TIMEOUT_SECONDS`：Tavily 搜索请求超时，默认 `45`。
 - `VITE_BACKEND_TARGET` / `VITE_DEV_SERVER_PORT`：仅用于 `npm run dev --prefix frontend`，覆盖 Vite 开发代理目标与开发服务器端口；默认 `http://127.0.0.1:8000` / `5173`。
 - `UPLOAD_FILE_MAX_BYTES` / `UPLOAD_MAX_BYTES`：单文件 / 单次请求体上限，默认 `200000000` / `220000000`。
-- `EDGE_INFERENCE_ENABLED=1` / `EDGE_PROVIDER=llama_cpp`（兼容 `EDGE_INFERENCE_PROVIDER`）/ `EDGE_MODEL_PATH=/models/qwen2.5-1.5b-instruct-q4_k_m.gguf` / `EDGE_MODE=auto`：可选的本地端侧推理最小配置，详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+- 原生启动器加载发行包的 `local-ai/` 模型包。也可通过 `EDGE_INFERENCE_ENABLED=1`、`EDGE_INFERENCE_PROVIDER=llama_server`、`EDGE_LLAMA_BASE_URL` 和 `EDGE_MODEL_NAME` 接入已运行的本地模型服务。[端侧模型安装与配置](docs/EDGE_ROUTER_RUNBOOK.md)
 - `OLLAMA_ENABLED=1` / `OLLAMA_BASE_URL` / `OLLAMA_TIMEOUT_SECONDS`：可选的本地 Ollama provider 开关、地址（默认 `http://127.0.0.1:11434`）与超时；启用后本地模型经 `/v1` 网关以 `ollama/<tag>` 暴露。
 - `TOOL_POLICY_ENABLED=1`（默认开）/ `TOOL_POLICY_ENFORCE_SCHEMA` / `TOOL_POLICY_REQUIRE_CONFIRM` / `TOOL_POLICY_SANITIZE_RESULTS`（默认开）/ `TOOL_POLICY_AUDIT_ENABLED`（默认开）：Tool Policy Engine 开关——是否启用工具调用安全策略、是否把 schema 违例从告警升级为硬拒绝、是否对高风险工具强制人工确认、是否清洗工具结果中的 prompt injection、是否把每条策略决策写入 `.tool-audit/audit.jsonl`。
 - `SCHEDULER_ENABLED=1`（默认开）/ `SCHEDULER_MAX_CONCURRENCY`（默认 16）/ `SCHEDULER_MAX_QUEUE_DEPTH`（默认 256，backpressure 卸载阈值）/ `SCHEDULER_RATE_PER_SECOND`（默认 0=不限流）/ `SCHEDULER_RATE_BURST` / `SCHEDULER_ACQUIRE_TIMEOUT_SECONDS`（默认 30）/ `SCHEDULER_DLQ_ENABLED`（默认开）/ `SCHEDULER_ORPHAN_SECONDS`（默认 900）：本地请求调度层——并发上限、队列深度（backpressure）、令牌桶限流速率与突发、准入超时、Dead Letter Queue 开关、启动时回收多久前的在途请求。

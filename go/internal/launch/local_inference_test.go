@@ -12,23 +12,37 @@ import (
 )
 
 func TestProductionPlanLoadsVerifiedLocalModelPackAndScopesCredentials(t *testing.T) {
+	for _, packName := range []string{"models", "local-ai"} {
+		t.Run(packName, func(t *testing.T) {
+			checkVerifiedLocalModelPack(t, packName)
+		})
+	}
+}
+
+func checkVerifiedLocalModelPack(t *testing.T, packName string) {
+	t.Helper()
 	t.Setenv(localInferenceProfileKey, "")
 	t.Setenv("OPENAI_API_KEY", "provider-fixture")
 	t.Setenv("DEEPSEEK_PROVIDER_MODELS", "openai/fixture")
 	t.Setenv("SEMANTIC_CACHE_THRESHOLD", "0.91")
 	binDir := t.TempDir()
 	bundleDir := t.TempDir()
-	packDir := filepath.Join(bundleDir, "models")
-	if err := os.Mkdir(packDir, 0o700); err != nil {
+	packDir := filepath.Join(bundleDir, packName)
+	serverDir := binDir
+	if packName == "local-ai" {
+		serverDir = filepath.Join(packDir, "bin")
+	}
+	if err := os.MkdirAll(packDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	serverDigest := ""
-	for _, role := range []string{"deepseekd", "deepseek-worker", "deepseek-gateway", "llama-server"} {
-		digest := writeLocalModelFixture(t, filepath.Join(binDir, platformBinaryCandidates(role)[0]), role)
-		if role == "llama-server" {
-			serverDigest = digest
-		}
+	if err := os.MkdirAll(serverDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	for _, role := range []string{"deepseekd", "deepseek-worker", "deepseek-gateway"} {
+		writeLocalModelFixture(t, filepath.Join(binDir, platformBinaryCandidates(role)[0]), role)
+	}
+	serverDigest := writeLocalModelFixture(t,
+		filepath.Join(serverDir, platformBinaryCandidates("llama-server")[0]), "llama-server")
 	profile := localInferenceProfile{
 		SchemaVersion: 1,
 		ServerSHA256:  serverDigest,
