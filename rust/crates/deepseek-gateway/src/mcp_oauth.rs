@@ -176,7 +176,7 @@ impl Config {
         if !result.active
             || !audience_matches
             || result.iss.as_deref() != Some(self.issuer.as_str())
-            || !result.exp.is_some_and(|expiration| expiration > now)
+            || result.exp.is_none_or(|expiration| expiration <= now)
             || result.nbf.is_some_and(|not_before| not_before > now)
             || result
                 .token_type
