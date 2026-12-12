@@ -1007,8 +1007,12 @@ async fn chat_completions(
     let router = ModelRouterSettings::default();
     let api_key_fallback = std::env::var("DEEPSEEK_API_KEY").unwrap_or_default();
     let base_url = openai_facade::request_base_url(&headers);
-    let prepared = native_chat::prepare_openai_chat(&raw, &base_url, &router, &api_key_fallback)
-        .map_err(openai_app_error)?;
+    let mut prepared =
+        native_chat::prepare_openai_chat(&raw, &base_url, &router, &api_key_fallback)
+            .map_err(openai_app_error)?;
+    if raw["tool_choice"] == "none" {
+        prepared.payload["toolsEnabled"] = json!(false);
+    }
 
     let assembly = assembly_env::NativeAssembly::from_env().map_err(openai_app_error)?;
 

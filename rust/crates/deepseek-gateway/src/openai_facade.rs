@@ -83,9 +83,6 @@ pub fn openai_to_internal_payload(
     );
     // "Standard OpenAI endpoint: deterministic content only, no reasoning tokens."
     payload.insert("thinkingEnabled".to_string(), Value::Bool(false));
-    if object.get("tool_choice").and_then(Value::as_str) == Some("none") {
-        payload.insert("toolsEnabled".to_string(), Value::Bool(false));
-    }
     payload.insert(
         "localBaseUrl".to_string(),
         Value::String(local_base_url.to_string()),
