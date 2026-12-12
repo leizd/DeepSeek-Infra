@@ -24,17 +24,20 @@ const bundle = await realpath(bundlePath);
 const manifest = JSON.parse(await readFile(path.join(bundle, "local-ai", "local-inference.json"), "utf8"));
 const token = randomBytes(32).toString("hex");
 const root = await mkdtemp(path.join(tmpdir(), "deepseek-local-ai-"));
-const cache = path.join(root, ".file-cache");
 let child;
 let waitForExit;
 let launchError;
 let tail = "";
 
 async function request(route, payload, timeout = 90_000) {
+  const multipart = payload instanceof FormData;
   const response = await fetch(`http://127.0.0.1:18000${route}`, {
     method: payload ? "POST" : "GET",
-    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: payload ? JSON.stringify(payload) : undefined,
+    headers: {
+      authorization: `Bearer ${token}`,
+      ...(payload && !multipart ? { "content-type": "application/json" } : {}),
+    },
+    body: multipart ? payload : payload && JSON.stringify(payload),
     signal: AbortSignal.timeout(timeout),
   });
   if (!response.ok) {
@@ -68,12 +71,6 @@ async function waitForModels() {
 }
 
 try {
-  await mkdir(cache);
-  for (const { id, text } of corpus) {
-    await writeFile(path.join(cache, `${id}.json`), JSON.stringify({
-      id, name: `${id}.md`, kind: "markdown", chunks: [{ index: 0, text, lineStart: 1, lineEnd: 1 }],
-    }));
-  }
   child = spawn(path.join(bundle, "bin", "deepseek-launch"),
     ["--server", "--host", "127.0.0.1", "--port", "18000", "--no-open", "--no-prompt"], {
       env: {
@@ -99,12 +96,23 @@ try {
   }
   await waitForModels();
 
+  const upload = new FormData();
+  for (const { id, text } of corpus) {
+    upload.append("files", new Blob([text], { type: "text/markdown" }), `${id}.md`);
+  }
+  const uploaded = await request("/api/file-text", upload);
+  assert.deepEqual(uploaded.errors, []);
+  const cases = corpus.map(({ id, query }) => {
+    const file = uploaded.files.find((item) => item.name === `${id}.md`);
+    assert.ok(file?.fileId, `The gateway did not import ${id}.md`);
+    return { query, relevant: [file.fileId] };
+  });
   const { localRag } = await request("/api/rag/reindex", { action: "rebuild" });
   assert.equal(localRag.nativeIndexReady, true);
   assert.equal(localRag.embeddingDimensions, manifest.embeddings.dimensions);
   const { eval: retrieval } = await request("/api/rag/eval", {
     k: 1,
-    cases: corpus.map(({ id, query }) => ({ query, relevant: [id] })),
+    cases,
   });
   assert.equal(retrieval.cases, corpus.length);
   assert.ok(retrieval.recallAtK >= 0.75, `Unexpected native cross-language retrieval results: ${JSON.stringify(retrieval)}`);
@@ -119,7 +127,7 @@ try {
   });
   assert.equal(completion.model, manifest.chat.alias);
   assert.equal(completion.diagnostics.provider, "llama_server");
-  assert.equal(completion.diagnostics.localRag.sources[0].fileId, corpus[0].id);
+  assert.equal(completion.diagnostics.localRag.sources[0].fileId, cases[0].relevant[0]);
   assert.ok(completion.content.trim(), "The GGUF model returned an empty completion");
 
   await mkdir(path.dirname(reportPath), { recursive: true });

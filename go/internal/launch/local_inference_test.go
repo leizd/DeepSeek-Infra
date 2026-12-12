@@ -135,6 +135,119 @@ func checkVerifiedLocalModelPack(t *testing.T, packName string) {
 	}
 }
 
+func TestLocalModelManifestRejectsInvalidOrAmbiguousInput(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		data string
+		want string
+	}{
+		{"oversized", strings.Repeat(" ", 64*1024+1), "exceeds 64 KiB"},
+		{"unknown property", `{"schemaVersion":1,"chat":{},"unspecified":true}`, "unknown field"},
+		{"extra document", `{"schemaVersion":1,"chat":{}} {}`, "extra JSON"},
+		{"wrong schema", `{"schemaVersion":2,"chat":{}}`, "requires schema version 1"},
+		{"no roles", `{"schemaVersion":1}`, "at least one model"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "local-inference.json")
+			if err := os.WriteFile(path, []byte(test.data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := readLocalInferenceProfile(path)
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("manifest error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestLocalModelPlanRejectsUnverifiedAssetsAndInvalidRoles(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func(*localInferenceProfile, *Layout)
+		want string
+	}{
+		{"missing server", func(_ *localInferenceProfile, layout *Layout) {
+			layout.BinDir = filepath.Join(layout.BinDir, "missing")
+		}, "native binary missing"},
+		{"wrong server digest", func(profile *localInferenceProfile, _ *Layout) {
+			profile.ServerSHA256 = strings.Repeat("0", 64)
+		}, "local inference server: SHA-256 digest mismatch"},
+		{"reserved control RPC port", func(profile *localInferenceProfile, _ *Layout) {
+			profile.Embeddings.Port = 8091
+		}, "reserved or invalid port"},
+		{"bad context", func(profile *localInferenceProfile, _ *Layout) {
+			profile.Embeddings.ContextTokens = 512_000
+		}, "invalid context window"},
+		{"missing namespace", func(profile *localInferenceProfile, _ *Layout) {
+			profile.Embeddings.Alias = "embed"
+		}, "valid llama/ model alias"},
+		{"invalid alias characters", func(profile *localInferenceProfile, _ *Layout) {
+			profile.Embeddings.Alias = "llama/embed model"
+		}, "valid llama/ model alias"},
+		{"invalid dimensions", func(profile *localInferenceProfile, _ *Layout) {
+			profile.Embeddings.Dimensions = 8
+		}, "requires a supported dimension"},
+		{"model outside pack", func(profile *localInferenceProfile, _ *Layout) {
+			profile.Embeddings.File = "../outside.gguf"
+		}, "GGUF path inside the model pack"},
+		{"missing model", func(profile *localInferenceProfile, _ *Layout) {
+			profile.Embeddings.File = "missing.gguf"
+		}, "missing.gguf"},
+		{"malformed digest", func(profile *localInferenceProfile, _ *Layout) {
+			profile.Embeddings.SHA256 = "bad"
+		}, "expected a SHA-256 digest"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			layout := Layout{BinDir: root}
+			profile := localInferenceProfile{
+				SchemaVersion: 1,
+				ServerSHA256: writeLocalModelFixture(t,
+					filepath.Join(root, platformBinaryCandidates("llama-server")[0]), "server fixture"),
+				Embeddings: &localModel{
+					File: "embeddings.gguf", Alias: "llama/embed", Dimensions: 1024,
+					SHA256: writeLocalModelFixture(t, filepath.Join(root, "embeddings.gguf"), "model fixture"),
+				},
+			}
+			test.edit(&profile, &layout)
+			manifest, err := json.Marshal(profile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(root, "local-inference.json")
+			if err := os.WriteFile(path, manifest, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			processes, gatewayEnv, err := localInferenceProcesses(layout, "127.0.0.1:8000", []string{localInferenceProfileKey + "=" + path})
+			if err == nil || !strings.Contains(err.Error(), test.want) || len(processes) != 0 || len(gatewayEnv) != 0 {
+				t.Fatalf("plan should reject %q before exposing any model process: %v", test.want, err)
+			}
+		})
+	}
+}
+
+func TestModelFileMustStayInsideThePack(t *testing.T) {
+	pack := t.TempDir()
+	_, _, err := localInferenceProcesses(Layout{}, "127.0.0.1:8000", []string{localInferenceProfileKey + "=" + pack})
+	if err == nil || !strings.Contains(err.Error(), "expected a regular file") {
+		t.Fatalf("expected a manifest file error, got %v", err)
+	}
+	external := filepath.Join(t.TempDir(), "external.gguf")
+	digest := writeLocalModelFixture(t, external, "external fixture")
+	if err := verifyLocalModelFile(pack, digest); err == nil {
+		t.Fatal("accepted a directory as model data")
+	}
+	if err := verifyLocalModelFile(filepath.Join(pack, "missing.gguf"), digest); !os.IsNotExist(err) {
+		t.Fatalf("expected a missing file error, got %v", err)
+	}
+	if err := os.Symlink(external, filepath.Join(pack, "redirected.gguf")); err != nil {
+		t.Skipf("symbolic links are unavailable: %v", err)
+	}
+	if _, err := localPackModelPath(pack, "redirected.gguf"); err == nil || !strings.Contains(err.Error(), "leaves the model pack") {
+		t.Fatalf("symlink outside the pack should be refused: %v", err)
+	}
+}
+
 func writeLocalModelFixture(t *testing.T, path, content string) string {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
