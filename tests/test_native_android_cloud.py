@@ -127,6 +127,29 @@ def test_missing_log_exit_status_cannot_be_mistaken_for_collected_child_output(m
     assert rows["worker"]["status"] == "UNAVAILABLE"
 
 
+@pytest.mark.parametrize("radio_failure", [False, True])
+def test_offline_model_setup_restores_the_regular_shell(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, radio_failure: bool) -> None:
+    commands: list[list[str]] = []
+
+    def run(arguments: list[str], output: Path, timeout: int = 120) -> str:
+        commands.append(arguments)
+        if arguments == ["shell", "id", "-u"]:
+            return "2000" if ["unroot"] in commands else "0"
+        if radio_failure and arguments == ["shell", "svc", "wifi", "disable"]:
+            raise ValueError("fixture radio error")
+        return ""
+
+    monkeypatch.setattr(android_cloud, "adb", run)
+    if radio_failure:
+        with pytest.raises(ValueError, match="fixture radio error"):
+            android_cloud.disconnect_test_emulator(tmp_path)
+        assert commands[-2:] == [["unroot"], ["wait-for-device"]]
+    else:
+        android_cloud.disconnect_test_emulator(tmp_path)
+        assert commands[-3:] == [["unroot"], ["wait-for-device"], ["shell", "id", "-u"]]
+    assert commands[0] == ["emu", "avd", "name"]
+
+
 def test_kernel_probe_retains_only_fixed_platform_facts_and_marks_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     collect = getattr(android_cloud, "collect_device_environment", None)
     assert callable(collect), "actual Android kernel evidence is missing"
