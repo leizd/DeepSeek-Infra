@@ -212,11 +212,31 @@ def build_report(root: Path, apk: Path, test_apk: Path, commit: str) -> dict[str
 
 
 def adb(arguments: list[str], output: Path, timeout: int = 120) -> str:
-    result = subprocess.run(["adb", *arguments], capture_output=True, timeout=timeout)
+    try:
+        result = subprocess.run(["adb", *arguments], capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        output.write_bytes((error.stdout or b"") + (error.stderr or b""))
+        raise
     output.write_bytes(result.stdout + result.stderr)
     if result.returncode:
         raise ValueError("ADB command failed; inspect " + output.name)
     return result.stdout.decode("utf-8", errors="replace").strip()
+
+
+def disconnect_test_emulator(output: Path) -> None:
+    adb(["emu", "avd", "name"], output / "offline-emulator-name.log", timeout=15)
+    adb(["root"], output / "offline-root.log", timeout=30)
+    try:
+        adb(["wait-for-device"], output / "offline-root-connect.log", timeout=45)
+        if adb(["shell", "id", "-u"], output / "offline-root-uid.log", timeout=15) != "0":
+            raise ValueError("The disposable emulator does not allow radio configuration")
+        adb(["shell", "svc", "wifi", "disable"], output / "offline-wifi.log", timeout=30)
+        adb(["shell", "svc", "data", "disable"], output / "offline-mobile-data.log", timeout=30)
+    finally:
+        adb(["unroot"], output / "offline-unroot.log", timeout=30)
+        adb(["wait-for-device"], output / "offline-shell-connect.log", timeout=45)
+    if adb(["shell", "id", "-u"], output / "offline-shell-uid.log", timeout=15) != "2000":
+        raise ValueError("Instrumentation requires the regular Android shell")
 
 
 def collect_runtime_logs(output: Path) -> list[dict[str, str]]:
@@ -273,14 +293,13 @@ def run_device(args: argparse.Namespace) -> int:
                       sourceIdentity=actual["sourceIdentity"], workflow=actual["workflow"], packagedABIs=sorted(actual["packageInspection"]["binaries"]),
                       apkPythonEntries=actual["packageInspection"]["pythonEntries"], emulatorABI=abi)
         local_ai_models = actual["packageInspection"]["localAiModels"]
-        adb(["install", "-r", "-t", str(args.apk)], output / "install-runtime.log", timeout=240 if local_ai_models else 120)
+        adb(["install", "-r", "-t", str(args.apk)], output / "install-runtime.log", timeout=600 if local_ai_models else 120)
         adb(["install", "-r", "-t", str(args.test_apk)], output / "install-tests.log")
         if adb(["shell", "pm", "clear", APPLICATION], output / "clear-disposable-app.log") != "Success":
             raise ValueError("Disposable cloud app sandbox was not reset")
         sandbox_prepared = True
         if local_ai_models:
-            adb(["shell", "svc", "wifi", "disable"], output / "offline-wifi.log")
-            adb(["shell", "svc", "data", "disable"], output / "offline-mobile-data.log")
+            disconnect_test_emulator(output)
         text = adb(["shell", "am", "instrument", "-w", "-r", "-e", "disableAnalytics", "true", RUNNER],
                    output / "instrumentation.log", timeout=900)
         passed = validate_instrumentation(text, set(actual["instrumentationCases"]))
