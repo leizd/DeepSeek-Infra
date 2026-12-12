@@ -94,6 +94,7 @@ mod gateway_resiliency;
 pub mod local_clock;
 mod mcp_http;
 pub mod mcp_hub;
+mod mcp_log_summary;
 mod mcp_oauth;
 mod mcp_status_routes;
 mod media_segment_routes;

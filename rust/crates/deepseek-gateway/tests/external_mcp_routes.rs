@@ -515,12 +515,20 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
                     }),
                     "tools/list" => json!({"tools": [
                         {"name":"server_info", "inputSchema":{"type":"object","properties":{}}},
+                        {"name":"query_logs", "inputSchema":{"type":"object","properties":{
+                            "taskId":{"type":"string"}, "maxLines":{"type":"integer"}
+                        },"required":["taskId"]}},
                         {"name":"unlisted", "inputSchema":{"type":"object","properties":{}}},
                     ]}),
-                    "tools/call" => {
-                        assert_eq!(body["params"]["name"], "server_info");
-                        json!({"content":[{"type":"text","text":"Redis task service"}]})
-                    }
+                    "tools/call" => match body["params"]["name"].as_str().unwrap() {
+                        "server_info" => {
+                            json!({"content":[{"type":"text","text":"Redis task service"}]})
+                        }
+                        "query_logs" => {
+                            json!({"structuredContent":{"lines":[{"line":"three tests passed"}]}})
+                        }
+                        _ => panic!("unexpected tool"),
+                    },
                     _ => panic!("unexpected MCP operation"),
                 };
                 axum::Json(json!({"jsonrpc":"2.0","id":body["id"],"result":result})).into_response()
@@ -542,12 +550,16 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
         ("MCP_CLIENT_ENABLED", "0".into()),
         ("MCP_STATELESS_SERVICE_URL", endpoint),
         ("MCP_STATELESS_SERVICE_TOKEN", "task-plane-fixture".into()),
+        (
+            "MCP_STATELESS_SUMMARY_KEY",
+            "bounded-continuation-test-key-1234".into(),
+        ),
     ]);
     let app = build_app(static_root.path());
     let call = |method: &str, mut params: Value| {
         params["_meta"] = json!({
             "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientCapabilities": {"elicitation":{"form":{}},"sampling":{}},
         });
         let mut builder = Request::post("/mcp")
             .header("host", "127.0.0.1")
@@ -574,6 +586,11 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
             .any(|tool| tool["name"] == "mcp__stateless__server_info")
     );
     assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "mcp__stateless__summarize_test_logs")
+    );
+    assert!(
         !tools
             .iter()
             .any(|tool| tool["name"] == "mcp__stateless__unlisted")
@@ -592,6 +609,50 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
     assert_eq!(
         body["result"]["structuredContent"]["result"]["content"][0]["text"],
         "Redis task service"
+    );
+    let summary_request = json!({
+        "name":"mcp__stateless__summarize_test_logs",
+        "arguments":{"taskId":"e37c97e5-c986-4d5e-8be8-b00232a43243","maxLines":12},
+    });
+    let response = call("tools/call", summary_request.clone()).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["result"]["resultType"], "input_required");
+    assert_eq!(
+        body["result"]["inputRequests"]["share_logs"]["method"],
+        "elicitation/create"
+    );
+    let mut consent = summary_request.clone();
+    consent["requestState"] = body["result"]["requestState"].clone();
+    consent["inputResponses"] = json!({"share_logs":{"action":"accept","content":{"share":true}}});
+    let mut changed = consent.clone();
+    changed["arguments"]["maxLines"] = json!(13);
+    let response = call("tools/call", changed).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], -32602);
+
+    let response = call("tools/call", consent).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    let sampling = &body["result"]["inputRequests"]["client_summary"];
+    assert_eq!(sampling["method"], "sampling/createMessage", "{body}");
+    assert_eq!(
+        sampling["params"]["messages"][0]["content"]["text"],
+        "three tests passed"
+    );
+    let mut sampled = summary_request;
+    sampled["requestState"] = body["result"]["requestState"].clone();
+    sampled["inputResponses"] = json!({"client_summary":{
+        "role":"assistant","content":{"type":"text","text":"All three tests passed."},"model":"fixture"
+    }});
+    let response = call("tools/call", sampled).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["result"]["resultType"], "complete");
+    assert_eq!(
+        body["result"]["content"][0]["text"],
+        "All three tests passed."
     );
     server.abort();
 }

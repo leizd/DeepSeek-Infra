@@ -15,6 +15,7 @@ func TestProductionAgentCredentialsAndBodyCustodyStayInRustRoles(t *testing.T) {
 		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "VLLM_API_KEY", "OLLAMA_API_KEY",
 		"MCP_OAUTH_CLIENT_SECRET",
 		"MCP_STATELESS_SERVICE_TOKEN",
+		"MCP_STATELESS_SUMMARY_KEY",
 	}
 	environment := []string{
 		"DEEPSEEK_AGENT_ARTIFACT_DIR=/native-profile/.native-agent-artifacts",

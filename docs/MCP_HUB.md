@@ -39,6 +39,8 @@ The authorization server must report the access token as active and return its i
 
 Set `MCP_STATELESS_SERVICE_URL` to the task service's `/mcp` endpoint and set `MCP_STATELESS_SERVICE_TOKEN` to its service credential. Use HTTPS for a remote service or HTTP on loopback. The gateway validates the service identity and adds its supported tools to the modern `tools/list` under the `mcp__stateless__` prefix. The gateway applies the Tool Policy to calls and the task service owns the durable Redis state. Supply the existing `idempotencyKey` when starting a test run. [Stateless MCP service](STATELESS_MCP.md)
 
+Set `MCP_STATELESS_SUMMARY_KEY` to a randomly generated 32–64 byte secret to enable log summaries for authenticated clients with form elicitation and sampling. `mcp__stateless__summarize_test_logs` asks for consent before fetching log excerpts, then asks the client's selected model for a summary. Continuations expire after ten minutes and bind the caller credential to the requested task and line limit. Use the same key across gateway replicas serving this tool. [MCP multi-round-trip requests](https://ts.sdk.modelcontextprotocol.io/v2/migration/support-2026-07-28)
+
 ## Verification
 
 - `mcp_hub::tests::tools_call_runs_python_eval` — `2+2` → `4`

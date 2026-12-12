@@ -216,6 +216,9 @@ async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
         ),
         "resources/templates/list" => mcp_hub::rpc_result(id, json!({"resourceTemplates": []})),
         "initialize" => mcp_hub::rpc_error(id, -32601, "Method not found", None),
+        "tools/call" if params["name"] == crate::mcp_log_summary::NAME => {
+            crate::mcp_log_summary::handle(headers, message, &meta[CAPABILITIES_META]).await
+        }
         _ => match mcp_hub::handle_mcp_message_async(message).await {
             Some(value) => value,
             None => return invalid_request(id, "Expected a JSON-RPC response"),
@@ -224,14 +227,28 @@ async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
     if response["error"]["code"] == -32601 {
         return (StatusCode::NOT_FOUND, Json(response)).into_response();
     }
+    if response["error"]["code"] == -32021 {
+        return (StatusCode::BAD_REQUEST, Json(response)).into_response();
+    }
     if let Some(result) = response.get_mut("result") {
         if method == "tools/list" {
-            let managed_tools = crate::external_mcp_routes::stateless_tool_definitions().await;
+            let mut managed_tools = crate::external_mcp_routes::stateless_tool_definitions().await;
+            if managed_tools
+                .iter()
+                .any(|tool| tool["name"] == "mcp__stateless__query_logs")
+            {
+                managed_tools.extend(crate::mcp_log_summary::definition(
+                    headers,
+                    &meta[CAPABILITIES_META],
+                ));
+            }
             if let Some(tools) = result["tools"].as_array_mut() {
                 tools.extend(managed_tools);
             }
         }
-        result["resultType"] = json!("complete");
+        if result.get("resultType").is_none() {
+            result["resultType"] = json!("complete");
+        }
         result["_meta"][SERVER_META] = server["serverInfo"].clone();
     }
     if accepts_json {

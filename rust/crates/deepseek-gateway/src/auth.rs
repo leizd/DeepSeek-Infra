@@ -172,7 +172,7 @@ fn browser_response(path: &str, mut response: Response) -> Response {
     response
 }
 
-fn token_from_headers(headers: &HeaderMap) -> String {
+pub(crate) fn token_from_headers(headers: &HeaderMap) -> String {
     if let Some(value) = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
