@@ -25,7 +25,7 @@ use deepseek_policy::core_utils::{python_float_opt, python_int_opt, python_truth
 use deepseek_policy::memory_index::{
     COLLECTION_FILES, COLLECTION_MEDIA, COLLECTION_MEMORY, ITEM_TABLE,
     LOCAL_RAG_EMBEDDING_DIMENSIONS, META_TABLE, MemoryIndex, VECTOR_TABLE, local_rag_db,
-    local_rag_dir, local_rag_status, python_normalize_query, vector_blob,
+    local_rag_dir, python_normalize_query, vector_blob,
 };
 use deepseek_policy::python_json::value_str;
 use deepseek_policy::sqlite_vec_runtime;
@@ -288,7 +288,8 @@ fn eval_recall_payload(payload: &Value) -> Result<Value, AppError> {
 
     let enabled = env_bool("LOCAL_RAG_ENABLED", true);
     let root = crate::data_routes::workspace_root();
-    let index = if enabled {
+    let native_rag = crate::native_rag::NativeRag::from_env()?;
+    let index = if enabled && native_rag.is_none() {
         MemoryIndex::open(&root)
     } else {
         None
@@ -324,15 +325,18 @@ fn eval_recall_payload(payload: &Value) -> Result<Value, AppError> {
             continue;
         }
         evaluated += 1;
-        let results = match &index {
-            Some(opened) => opened
-                .search_files(&query, k_value)
-                .map_err(|error| AppError {
-                    message: error.to_string(),
-                    code: codes::INTERNAL,
-                    status: 500,
-                })?,
-            None => Vec::new(),
+        let results = match (&native_rag, &index) {
+            (Some(native), _) => native.search(&root, &query, k_value)?,
+            (None, Some(opened)) => {
+                opened
+                    .search_files(&query, k_value)
+                    .map_err(|error| AppError {
+                        message: error.to_string(),
+                        code: codes::INTERNAL,
+                        status: 500,
+                    })?
+            }
+            (None, None) => Vec::new(),
         };
         let mut rank_hit = 0usize;
         let mut top_sources = Vec::new();
@@ -1034,6 +1038,9 @@ fn reindex_payload(payload: &Value) -> Result<Value, AppError> {
                 code: codes::INTERNAL,
                 status: 500,
             })?;
+        if let Some(native_rag) = crate::native_rag::NativeRag::from_env()? {
+            native_rag.rebuild(&tx)?;
+        }
         tx.commit().map_err(|e| AppError {
             message: e.to_string(),
             code: codes::INTERNAL,
@@ -1049,6 +1056,6 @@ fn reindex_payload(payload: &Value) -> Result<Value, AppError> {
         "media": media_count,
         "mediaChunks": media_chunks,
         "memories": memories_count,
-        "localRag": local_rag_status(&root),
+        "localRag": crate::native_rag::status(&root),
     }))
 }

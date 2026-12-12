@@ -29,6 +29,28 @@ EDGE_MODEL_NAME=llama/local
 
 [llama-server 参数与 HTTP 接口](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
 
+## 配置本地语义检索和缓存
+
+启动第二个 `llama-server`，加载具有池化配置的多语言 embedding GGUF。
+
+```text
+llama-server --host 127.0.0.1 --port 8082 --model /path/to/embedding-model.gguf --alias llama/embed --embeddings
+```
+
+将 `LOCAL_RAG_EMBEDDING_PROVIDER` 设为 `llama_server`，将 `LOCAL_RAG_LLAMA_BASE_URL` 设为 `http://127.0.0.1:8082`。在 `LOCAL_RAG_EMBEDDING_MODEL` 中填写别名，在 `LOCAL_RAG_EMBEDDING_DIMENSIONS` 和 `LOCAL_RAG_EMBEDDING_MODEL_SHA256` 中分别填写模型的向量维数和文件 SHA-256。更新模型文件时同步更新 SHA-256。模型服务需要认证时，使用专用的 `LOCAL_RAG_LLAMA_TOKEN`。
+
+语义缓存只向回环向量服务发送最新一轮用户文本。重用回答要求会话上下文、模型文件版本和向量维数都匹配。向量服务不可用时，重复文本的精确缓存仍可命中，语义复用会跳过并记录 `embedding_unavailable`。
+
+`/v1/chat/completions` 的纯文本请求可以设置 `tool_choice: "none"` 启用语义缓存。JSON 和 SSE 响应共用缓存，命中时直接返回已完成的文本，trace 记录 `semanticCacheHit`。
+
+使用 `POST /api/rag/reindex` 更新工作区文件的向量索引。完成后，`GET /api/rag/status` 的 `nativeIndexReady` 为 `true`，`search_files` 和 `/api/rag/eval` 会使用该索引。文件内容或向量模型变更后需要重建索引。
+
+如需对候选文件片段再排序，请运行支持 `--reranking` 的 GGUF 模型服务，并配置 `LOCAL_RAG_RERANKER_BASE_URL` 与 `LOCAL_RAG_RERANKER_MODEL`。每次查询最多将相关性最高的 32 个候选片段发往回环重排服务。
+
+```text
+llama-server --host 127.0.0.1 --port 8083 --model /path/to/reranker.gguf --alias llama/rerank --reranking
+```
+
 ## 检查原生服务
 
 1. 按 [部署指南](DEPLOYMENT.md) 启动网关，并确认 `/healthz` 返回可用状态。

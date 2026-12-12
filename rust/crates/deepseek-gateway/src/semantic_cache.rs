@@ -18,6 +18,7 @@ use deepseek_rag::vector::similarity;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
+use crate::native_embeddings::PROVIDER_NAME;
 use crate::rag_action_routes::blake2b_hex;
 use crate::semantic_cache_routes::SemanticCacheSettings;
 
@@ -108,6 +109,56 @@ fn prompt_text_for_body(body: &Value) -> String {
         "messages": body.get("messages").cloned().unwrap_or_else(|| json!([])),
     });
     dumps_compact(&prompt)
+}
+
+fn embedding_input<'a>(
+    settings: &SemanticCacheSettings,
+    body: &'a Value,
+    prompt_text: &'a str,
+    scope: &str,
+) -> Result<(&'a str, String), &'static str> {
+    if settings.provider != PROVIDER_NAME {
+        return Ok((prompt_text, scope.to_string()));
+    }
+    if settings.native_embeddings.is_none() {
+        return Err("embedding_unavailable");
+    }
+    let messages = body["messages"]
+        .as_array()
+        .ok_or("embedding_context_unsupported")?;
+    let last_user = messages
+        .last()
+        .filter(|turn| turn["role"] == "user")
+        .ok_or("embedding_context_unsupported")?;
+    let text = last_user["content"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .ok_or("embedding_context_unsupported")?;
+
+    // Compare rephrasings only within the same instructions and prior turns.
+    let mut context = body
+        .as_object()
+        .ok_or("embedding_context_unsupported")?
+        .clone();
+    context.remove("stream");
+    context.remove("stream_options");
+    context.get_mut("messages").expect("validated messages")[messages.len() - 1]["content"] =
+        Value::Null;
+    let context_digest = blake2b_hex(dumps_compact(&Value::Object(context)).as_bytes(), 16);
+    Ok((text, format!("{scope}:{context_digest}")))
+}
+
+fn cache_vector(
+    settings: &SemanticCacheSettings,
+    text: &str,
+    dimensions: usize,
+) -> Result<Vec<f64>, &'static str> {
+    match &settings.native_embeddings {
+        Some(embedding) => embedding
+            .embed(&[text])
+            .map(|mut vectors| vectors.remove(0)),
+        None => Ok(hash_text_embedding(text, dimensions)),
+    }
 }
 
 fn scope_for(payload: &Value) -> String {
@@ -421,6 +472,17 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
     diagnostics["cacheVersion"] = json!(settings.cache_version);
     diagnostics["scope"] = json!(scope);
     diagnostics["exactMatchOnly"] = json!(exact_only);
+    let (embedding_text, cache_scope) = match embedding_input(&settings, body, &prompt_text, &scope)
+    {
+        Ok(input) => input,
+        Err(reason) => {
+            diagnostics["skippedReason"] = json!(reason);
+            return Some(CacheLookupOutcome {
+                diagnostics,
+                hit: None,
+            });
+        }
+    };
 
     let conn = match open_rw_db(root) {
         Ok(conn) => conn,
@@ -438,7 +500,7 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
         &conn,
         &model,
         &settings.cache_version,
-        &scope,
+        &cache_scope,
         settings.max_items,
     ) {
         Ok(rows) => rows,
@@ -467,7 +529,17 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
 
     if chosen.is_none() && !exact_only && !eligible.is_empty() {
         let dims = (settings.dimensions.max(1) as usize).min(MAX_EMBEDDING_DIMENSIONS);
-        let query_vec = hash_text_embedding(&prompt_text, dims);
+        let query_vec = match cache_vector(&settings, embedding_text, dims) {
+            Ok(vector) => vector,
+            Err(error) => {
+                diagnostics["skippedReason"] = json!("embedding_unavailable");
+                diagnostics["lastError"] = json!(error);
+                return Some(CacheLookupOutcome {
+                    diagnostics,
+                    hit: None,
+                });
+            }
+        };
         let mut blob_candidates: usize = 0;
         let mut legacy_candidates: usize = 0;
         let mut invalid_blob_candidates: usize = 0;
@@ -591,6 +663,23 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
     })
 }
 
+pub(crate) async fn lookup_turn(
+    root: &Path,
+    payload: &Value,
+    body: &Value,
+) -> Option<CacheLookupOutcome> {
+    if !crate::may_write_native_store("semantic_cache_store") {
+        return None;
+    }
+    let root = root.to_path_buf();
+    let payload = payload.clone();
+    let body = body.clone();
+    tokio::task::spawn_blocking(move || lookup(&root, &payload, &body))
+        .await
+        .ok()
+        .flatten()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn store(
     root: &Path,
@@ -666,7 +755,22 @@ pub(crate) fn store(
     let query_text = query_text_for(payload);
     let now = unix_now_secs();
     let dims = (settings.dimensions.max(1) as usize).min(MAX_EMBEDDING_DIMENSIONS);
-    let embedding = hash_text_embedding(&prompt_text, dims);
+    let (embedding_text, cache_scope) = match embedding_input(&settings, body, &prompt_text, &scope)
+    {
+        Ok(input) => input,
+        Err(reason) => {
+            diagnostics["storeSkippedReason"] = json!(reason);
+            return Some(diagnostics);
+        }
+    };
+    let embedding = match cache_vector(&settings, embedding_text, dims) {
+        Ok(vector) => vector,
+        Err(error) => {
+            diagnostics["storeSkippedReason"] = json!("embedding_unavailable");
+            diagnostics["lastError"] = json!(error);
+            return Some(diagnostics);
+        }
+    };
     let (rounded, json_text, blob) = match encode_embedding_representations(&embedding, dims) {
         Ok(encoded) => encoded,
         Err(err) => {
@@ -692,7 +796,7 @@ pub(crate) fn store(
                  WHERE prompt_hash = ?1 AND model = ?2 AND cache_version = ?3 AND scope = ?4
                  ORDER BY updated_at DESC LIMIT 1"
             ),
-            params![prompt_hash, body_model, settings.cache_version, scope],
+            params![prompt_hash, body_model, settings.cache_version, cache_scope],
             |row| row.get(0),
         )
         .optional()
@@ -748,7 +852,7 @@ pub(crate) fn store(
             now,
             now,
             settings.cache_version,
-            scope,
+            cache_scope,
             score,
             query_text,
         ],

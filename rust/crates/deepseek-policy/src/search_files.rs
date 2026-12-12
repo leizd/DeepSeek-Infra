@@ -28,7 +28,7 @@ use crate::attachment_context::{
     LOCAL_RAG_EMBEDDING_DIMENSIONS, cosine_similarity, hash_text_embedding,
 };
 use crate::core_utils::{python_int_opt, python_truthy, query_tokens, score_chunk, text_or_empty};
-use crate::memory_index::{MemoryIndex, python_round};
+use crate::memory_index::{IndexHit, MemoryIndex, python_round};
 use crate::python_json::value_str;
 
 /// Default `limit` the dispatcher applies (`safe_limit(..., default=5, maximum=10)`).
@@ -320,19 +320,21 @@ fn local_rag_matches(root: &Path, query: &str, limit: usize) -> HashMap<MatchKey
     for hit in hits {
         let chunk_index = hit.chunk_index + 1;
         let key = (hit.source_id.clone(), hit.project_id.clone(), chunk_index);
-        let line_start = int_or_zero(hit.metadata.get("lineStart"));
-        let line_end = int_or_zero(hit.metadata.get("lineEnd"));
-        matches.insert(
-            key,
-            json!({
+        matches.insert(key, index_hit_value(query, &hit));
+    }
+    matches
+}
+
+fn index_hit_value(query: &str, hit: &IndexHit) -> Value {
+    json!({
                 "score": hit.score,
                 "fileId": hit.source_id,
                 "projectId": hit.project_id,
                 "name": hit.name,
                 "kind": hit.kind,
-                "chunkIndex": chunk_index,
-                "lineStart": line_start,
-                "lineEnd": line_end,
+                "chunkIndex": hit.chunk_index + 1,
+                "lineStart": int_or_zero(hit.metadata.get("lineStart")),
+                "lineEnd": int_or_zero(hit.metadata.get("lineEnd")),
                 "snippet": compact_snippet(&hit.text, query, SNIPPET_LIMIT),
                 "lineage": chunk_lineage(
                     &hit.item_id,
@@ -346,10 +348,21 @@ fn local_rag_matches(root: &Path, query: &str, limit: usize) -> HashMap<MatchKey
                     "vectorScore": round_4(hit.vector_score),
                     "keywordScore": hit.keyword_score,
                 },
-            }),
-        );
-    }
-    matches
+    })
+}
+
+/// Present ranked index hits with the same workspace citations as search_files.
+pub fn format_index_hits(query: &str, hits: &[IndexHit]) -> Value {
+    let searched_files = hits
+        .iter()
+        .map(|hit| &hit.source_id)
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let matches = hits
+        .iter()
+        .map(|hit| index_hit_value(query, hit))
+        .collect::<Vec<_>>();
+    json!({"query": query.trim(), "matches": matches, "searchedFiles": searched_files})
 }
 
 /// Mirrors `search_files`.

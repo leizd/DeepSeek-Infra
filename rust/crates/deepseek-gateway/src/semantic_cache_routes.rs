@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::backup_catalog_routes::open_readonly_sqlite;
 use crate::edge_status_routes::python_module_available;
+use crate::native_embeddings::{NativeEmbeddings, PROVIDER_NAME};
 use crate::route_support;
 use crate::scheduler_routes::{env_bool, env_float_clamped, env_int_clamped, python_path_str};
 
@@ -38,6 +39,7 @@ pub(crate) struct SemanticCacheSettings {
     pub dimensions: i64,
     pub pipeline_error: String,
     pub cache_version: String,
+    pub native_embeddings: Option<NativeEmbeddings>,
 }
 
 impl SemanticCacheSettings {
@@ -57,8 +59,23 @@ impl SemanticCacheSettings {
             env_int_clamped("SEMANTIC_CACHE_MAX_RESPONSE_CHARS", 80_000, 1_000, 500_000) as usize;
         let min_quality = env_float_clamped("SEMANTIC_CACHE_MIN_QUALITY", 0.3, 0.0, 1.0);
         let cache_attachments = env_bool("SEMANTIC_CACHE_ATTACHMENTS", true);
-        let (provider, dimensions, pipeline_error) = embedding_pipeline_info();
-        let cache_version = format!("{}:{}:{}", cache_version_env(), provider, dimensions);
+        let (provider, dimensions, mut pipeline_error) = embedding_pipeline_info();
+        let native_embeddings = if provider == PROVIDER_NAME {
+            match NativeEmbeddings::from_env(dimensions as usize) {
+                Ok(embedding) => Some(embedding),
+                Err(error) => {
+                    pipeline_error = error.to_string();
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let version = cache_version_env();
+        let cache_version = match &native_embeddings {
+            Some(embedding) => format!("{version}:{}", embedding.space()),
+            None => format!("{version}:{provider}:{dimensions}"),
+        };
         Self {
             enabled,
             threshold,
@@ -72,6 +89,7 @@ impl SemanticCacheSettings {
             dimensions,
             pipeline_error,
             cache_version,
+            native_embeddings,
         }
     }
 }
@@ -207,6 +225,9 @@ fn embedding_pipeline_info() -> (String, i64, String) {
         16,
         4_096,
     );
+    if requested == PROVIDER_NAME {
+        return (requested, dimensions, String::new());
+    }
     if requested != "onnx" {
         return ("hash".to_string(), dimensions, String::new());
     }

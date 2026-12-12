@@ -11,7 +11,6 @@ use deepseek_policy::capability::{Capability, RiskLevel, is_capability_allowed};
 use deepseek_policy::context_manager::ContextManagerSettings;
 use deepseek_policy::context_taint::{self, ContextTaintSettings};
 use deepseek_policy::core_utils::utc_now_iso;
-use deepseek_policy::memory_index::local_rag_status;
 use deepseek_policy::path_guard::{PathPolicy, validate_workspace_path};
 use deepseek_policy::tool_policy::{
     ToolAuditPaths, ToolPolicySettings, read_recent_audit, tool_policy_status,
@@ -92,7 +91,7 @@ pub async fn api_rag_status() -> Json<Value> {
         Some(root) => PathBuf::from(root),
         None => PathBuf::from("."),
     };
-    Json(json!({"ok": true, "localRag": local_rag_status(&root)}))
+    Json(json!({"ok": true, "localRag": crate::native_rag::status(&root)}))
 }
 
 /// Python `GET /api/taint`: the context-taint status block.

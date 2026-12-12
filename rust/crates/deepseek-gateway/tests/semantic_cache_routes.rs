@@ -617,6 +617,113 @@ async fn post_json(app: &axum::Router, uri: &str, payload: Value) -> (StatusCode
     (status, String::from_utf8_lossy(&raw).into_owned())
 }
 
+#[tokio::test]
+async fn native_embeddings_reuse_paraphrases_within_one_context_and_model_revision() {
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let static_root = tempfile::tempdir().unwrap();
+    let upstream = MockChatUpstream::start("Answer from the test chat provider.").await;
+    let embeddings = Arc::new(AtomicUsize::new(0));
+    let embed_app = axum::Router::new().route(
+        "/v1/embeddings",
+        axum::routing::post({
+            let embeddings = embeddings.clone();
+            move |headers: axum::http::HeaderMap, axum::Json(input): axum::Json<Value>| {
+                let embeddings = embeddings.clone();
+                async move {
+                    assert_eq!(headers[header::AUTHORIZATION], "Bearer embed-fixture");
+                    assert_eq!(input["model"], "llama/embed-fixture");
+                    assert_eq!(input["encoding_format"], "float");
+                    let texts = input["input"].as_array().unwrap();
+                    assert_eq!(texts.len(), 1);
+                    assert!(matches!(
+                        texts[0].as_str(),
+                        Some("北京的天气怎么样？" | "What is the weather in Beijing?")
+                    ));
+                    let mut vector = vec![0.0; 16];
+                    vector[1] = 1.0;
+                    embeddings.fetch_add(1, Ordering::SeqCst);
+                    axum::Json(json!({
+                        "model": "llama/embed-fixture",
+                        "data": [{"index": 0, "embedding": vector}],
+                    }))
+                }
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let embed_origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, embed_app).await.unwrap() });
+
+    let _env = EnvGuard::set(&[
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("AUTH_TOKEN", TEST_TOKEN.to_string()),
+        ("AUTH_DISABLED", String::new()),
+        ("AUTH_ALLOWED_HOSTS", String::new()),
+        ("DEEPSEEK_API_URL", upstream.url()),
+        ("DEEPSEEK_API_KEY", "sk-embedding-test".to_string()),
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled".to_string()),
+        ("SEMANTIC_CACHE_ENABLED", "1".to_string()),
+        ("SEMANTIC_CACHE_MIN_QUALITY", "0".to_string()),
+        ("LOCAL_RAG_EMBEDDING_PROVIDER", "llama_server".to_string()),
+        ("LOCAL_RAG_EMBEDDING_DIMENSIONS", "16".to_string()),
+        (
+            "LOCAL_RAG_EMBEDDING_MODEL",
+            "llama/embed-fixture".to_string(),
+        ),
+        ("LOCAL_RAG_EMBEDDING_MODEL_SHA256", "a".repeat(64)),
+        ("LOCAL_RAG_LLAMA_BASE_URL", embed_origin),
+        ("LOCAL_RAG_LLAMA_TOKEN", "embed-fixture".to_string()),
+    ]);
+    let app = build_app(root.path(), static_root.path());
+    let prompt = |text: &str, system: &str| {
+        json!({
+            "model": "deepseek-v4-pro",
+            "messages": [{"role": "user", "content": text}],
+            "systemPrompt": system,
+            "memoryEnabled": false,
+            "toolsEnabled": false,
+            "stream": false,
+        })
+    };
+
+    let cases = [
+        (prompt("北京的天气怎么样？", "Answer in Chinese."), 1, false),
+        (
+            prompt("What is the weather in Beijing?", "Answer in Chinese."),
+            1,
+            true,
+        ),
+        (
+            prompt("What is the weather in Beijing?", "Answer in English."),
+            2,
+            false,
+        ),
+    ];
+    for (request, chat_calls, hit) in cases {
+        let (status, raw) = post_chat(&app, request).await;
+        assert_eq!(status, StatusCode::OK, "{raw}");
+        let answer: Value = serde_json::from_str(&raw).unwrap();
+        let diagnostics = &answer["diagnostics"]["semanticCache"];
+        assert_eq!(diagnostics["hit"] == true, hit, "{diagnostics}");
+        assert_eq!(upstream.requests.load(Ordering::SeqCst), chat_calls);
+    }
+    assert_eq!(embeddings.load(Ordering::SeqCst), 3);
+
+    let _next_model = EnvGuard::set(&[("LOCAL_RAG_EMBEDDING_MODEL_SHA256", "b".repeat(64))]);
+    let (status, raw) = post_chat(
+        &app,
+        prompt("What is the weather in Beijing?", "Answer in Chinese."),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{raw}");
+    assert_eq!(upstream.requests.load(Ordering::SeqCst), 3);
+    assert_eq!(embeddings.load(Ordering::SeqCst), 4);
+}
+
 async fn get_json(app: &axum::Router, uri: &str, token: Option<&str>) -> (StatusCode, Value) {
     let mut builder = Request::builder()
         .method("GET")
@@ -633,6 +740,58 @@ async fn get_json(app: &axum::Router, uri: &str, token: Option<&str>) -> (Status
     let status = response.status();
     let raw = to_bytes(response.into_body(), 65_536).await.unwrap();
     (status, serde_json::from_slice(&raw).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn openai_text_only_turns_share_cache_between_json_and_sse() {
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let static_root = tempfile::tempdir().unwrap();
+    let upstream = MockChatUpstream::start("Shared OpenAI cache answer.").await;
+    let _env = EnvGuard::set(&[
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("AUTH_TOKEN", TEST_TOKEN.to_string()),
+        ("AUTH_DISABLED", String::new()),
+        ("AUTH_ALLOWED_HOSTS", String::new()),
+        ("DEEPSEEK_API_URL", upstream.url()),
+        ("DEEPSEEK_API_KEY", "sk-cache-sdk-test".to_string()),
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled".to_string()),
+        ("SEMANTIC_CACHE_ENABLED", "1".to_string()),
+        ("SEMANTIC_CACHE_MIN_QUALITY", "0".to_string()),
+        ("LOCAL_RAG_EMBEDDING_PROVIDER", "hash".to_string()),
+    ]);
+    let app = build_app(root.path(), static_root.path());
+    const ROUTE: &str = "/v1/chat/completions";
+    for (index, initial_stream) in [true, false].into_iter().enumerate() {
+        let _cache_version =
+            EnvGuard::set(&[("SEMANTIC_CACHE_VERSION", format!("openai-test-{index}"))]);
+        let mut prompt = json!({
+            "model": "deepseek-v4-pro",
+            "messages": [{"role": "user", "content": "Cache this answer."}],
+            "tool_choice": "none",
+            "stream": initial_stream,
+        });
+        let (status, raw) = post_json(&app, ROUTE, prompt.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{raw}");
+        assert!(raw.contains("Shared OpenAI cache answer."));
+        assert_eq!(upstream.requests.load(Ordering::SeqCst), index + 1);
+
+        prompt["stream"] = json!(!initial_stream);
+        let (status, raw) = post_json(&app, ROUTE, prompt).await;
+        assert_eq!(status, StatusCode::OK, "{raw}");
+        assert!(raw.contains("Shared OpenAI cache answer."));
+        assert!(raw.contains("semantic-cache-"));
+        if initial_stream {
+            let answer: Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(answer["usage"]["total_tokens"], 0);
+        } else {
+            assert!(raw.ends_with("data: [DONE]\n\n"));
+        }
+        assert_eq!(upstream.requests.load(Ordering::SeqCst), index + 1);
+    }
 }
 
 #[tokio::test]

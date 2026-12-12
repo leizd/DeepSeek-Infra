@@ -780,15 +780,8 @@ async fn complete_nonstream_with_cache(
         return Err(deepseek_policy::file_store::vector_index_not_ready());
     }
     let prepared = prepared?;
-    let lookup_root = root.clone();
-    let lookup_payload = turn.payload.clone();
-    let lookup_body = prepared.body.clone();
-    let lookup_outcome = tokio::task::spawn_blocking(move || {
-        crate::semantic_cache::lookup(&lookup_root, &lookup_payload, &lookup_body)
-    })
-    .await
-    .ok()
-    .flatten();
+    let lookup_outcome =
+        crate::semantic_cache::lookup_turn(&root, &turn.payload, &prepared.body).await;
 
     if let Some(outcome) = lookup_outcome {
         if let Some(hit) = outcome.hit {

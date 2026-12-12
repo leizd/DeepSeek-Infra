@@ -550,6 +550,9 @@ pub struct WorkspaceContext<'a> {
     pub clock: &'a dyn crate::core_utils::Clock,
     /// The uploaded-file cache, which must persist across calls in a request.
     pub file_cache: &'a crate::file_cache::FileCache,
+    /// File search using the workspace's configured retrieval engine.
+    pub search_files:
+        fn(&str, usize, &std::path::Path) -> Result<Value, crate::app_error::AppError>,
     /// The `local_rag.search_memories_index` bonus, implemented by
     /// [`crate::memory_index`]. A caller on a populated index must supply it: `None`
     /// reproduces only the oracle's `except Exception` degradation path, and the
@@ -624,11 +627,7 @@ fn run_workspace_branch(
         Branch::SearchFiles => {
             let query = crate::fetch_url::python_url_arg(object.get("query"));
             let limit = safe_limit(object.get("limit"), 5, 10).max(0) as usize;
-            mapped(crate::search_files::search_files(
-                &query,
-                limit,
-                workspace.root,
-            ))
+            mapped((workspace.search_files)(&query, limit, workspace.root))
         }
         Branch::ListProjectFiles => mapped(crate::projects::list_project_files(
             object,
@@ -1247,6 +1246,7 @@ mod tests {
                 entropy: $entropy,
                 clock: $clock,
                 file_cache: $cache,
+                search_files: crate::search_files::search_files,
                 vector_hits: None,
                 on_memory_suggestion: None,
                 default_memory_scope: "global",

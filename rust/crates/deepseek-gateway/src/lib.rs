@@ -96,7 +96,9 @@ pub mod mcp_hub;
 mod mcp_status_routes;
 mod media_segment_routes;
 pub mod native_chat;
+mod native_embeddings;
 mod native_llama;
+mod native_rag;
 pub mod observability;
 pub mod openai_facade;
 pub mod policy_routes;
@@ -1130,6 +1132,45 @@ async fn chat_completions(
     }
     let model = outcome.model.clone();
     let trace_started = std::time::Instant::now();
+    let text_only = request_payload["toolsEnabled"] == false;
+    let cached = if text_only {
+        semantic_cache::lookup_turn(&root, &request_payload, &outcome.body)
+            .await
+            .and_then(|lookup| lookup.hit)
+    } else {
+        None
+    };
+    if let Some(hit) = cached {
+        record_openai_trace(
+            root,
+            &model,
+            outcome.streaming,
+            trace_started,
+            json!({"id": hit.id, "semanticCacheHit": true}),
+            String::new(),
+        )
+        .await;
+        if outcome.streaming {
+            return Ok(chat_stream::cached_stream_response(
+                &hit,
+                now_unix_seconds(),
+            ));
+        }
+        let result = chat_execution::ChatCompletionResult {
+            id: json!(hit.id),
+            model: hit.model,
+            content: hit.content,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+        };
+        return Ok(Json(chat_execution::openai_completion_response(
+            &result,
+            &model,
+            now_unix_seconds(),
+        ))
+        .into_response());
+    }
     if outcome.streaming {
         // The upstream turn is opened *before* the response is built so a
         // non-success upstream status can surface as an HTTP error. Once the
@@ -1174,12 +1215,16 @@ async fn chat_completions(
     // request's calls, which is the WorkspaceContext contract. The workspace
     // root and the policy profile come from the server environment.
     let executor = chat_tool_loop::ToolRoundExecutor::from_env();
-    let nonstream_result =
-        match chat_tool_loop::execute_chat_turn(&config, &outcome.body, &executor).await {
-            Ok(completed) => chat_execution::final_answer(&completed.turn, &completed.usage)
-                .map(|result| (result, completed)),
-            Err(error) => Err(error),
-        };
+    let completed = if text_only {
+        chat_tool_loop::execute_chat_turn_with_limit(&config, &outcome.body, &executor, 0).await
+    } else {
+        chat_tool_loop::execute_chat_turn(&config, &outcome.body, &executor).await
+    };
+    let nonstream_result = match completed {
+        Ok(completed) => chat_execution::final_answer(&completed.turn, &completed.usage)
+            .map(|result| (result, completed)),
+        Err(error) => Err(error),
+    };
     match nonstream_result {
         Ok((result, completed)) => {
             let duration_ms =
@@ -1188,13 +1233,17 @@ async fn chat_completions(
                 chat_execution::openai_completion_response(&result, &model, now_unix_seconds());
             if may_write_native_store("budget_ledger_store")
                 || may_write_native_store("observability_trace_store")
+                || may_write_native_store("semantic_cache_store")
             {
                 let trace_root = root.clone();
                 let trace_model = model.clone();
                 let trace_in = json!({"model": trace_model});
                 let trace_out = completion.clone();
                 let tool_calls_i64 = completed.tool_call_count as i64;
+                let text_cacheable = text_only && completed.tool_names.is_empty();
                 let spend_usage = completed.usage;
+                let turn = completed.turn;
+                let cache_body = outcome.body;
                 let _ = tokio::task::spawn_blocking(move || {
                     chat_ndjson::record_turn_spend(
                         &assembly,
@@ -1204,6 +1253,18 @@ async fn chat_completions(
                         tool_calls_i64,
                         0,
                     );
+                    if text_cacheable && turn.finish_reason.as_deref() == Some("stop") {
+                        semantic_cache::store(
+                            &trace_root,
+                            &request_payload,
+                            &cache_body,
+                            &trace_model,
+                            &turn.content(),
+                            "",
+                            &spend_usage,
+                            tool_calls_i64 != 0,
+                        );
+                    }
                     trace_writer::record_complete_trace(
                         &trace_root,
                         trace_writer::TraceRecordInput {
@@ -1252,11 +1313,16 @@ async fn record_openai_trace(
     }
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let trace_model = model.to_string();
+    let cache_hit = output["semanticCacheHit"] == true;
     let status = if error.is_empty() {
         "completed"
     } else {
         "error"
     };
+    let mut metadata = json!({"model": trace_model, "stream": streaming});
+    if cache_hit {
+        metadata["semanticCacheHit"] = json!(true);
+    }
     let _ = tokio::task::spawn_blocking(move || {
         trace_writer::record_complete_trace(
             &root,
@@ -1265,9 +1331,13 @@ async fn record_openai_trace(
                 title: &format!("chat:{trace_model}"),
                 status,
                 duration_ms,
-                metadata: &json!({"model": trace_model, "stream": streaming}),
+                metadata: &metadata,
                 span_name: "chat.completions",
-                span_kind: "deepseek_api",
+                span_kind: if cache_hit {
+                    "semantic_cache"
+                } else {
+                    "deepseek_api"
+                },
                 input: &json!({"model": trace_model}),
                 output: &output,
                 error: &error,

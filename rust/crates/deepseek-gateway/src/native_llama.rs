@@ -208,7 +208,7 @@ impl LlamaServer {
     }
 }
 
-fn loopback_origin(text: &str) -> Option<Url> {
+pub(crate) fn loopback_origin(text: &str) -> Option<Url> {
     let mut url = Url::parse(text).ok()?;
     if url.scheme() != "http"
         || !url.username().is_empty()

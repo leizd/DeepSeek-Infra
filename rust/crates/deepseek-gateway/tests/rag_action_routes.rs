@@ -310,3 +310,112 @@ async fn rag_reindex_rebuilds_files_memories_and_media_and_rejects_bad_action() 
     assert_eq!(cit_s, StatusCode::OK);
     assert_eq!(cit_b["citation"]["grounded"], json!(true));
 }
+
+#[tokio::test]
+async fn local_dense_rag_reindexes_passages_and_reranks_the_mcp_search_tool() {
+    use axum::routing::post;
+
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let (_static_root, _env, app) = build_app(root.path());
+    let cache = root.path().join(".file-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    for (id, text) in [
+        ("tokyo", "東京では電車の乗車券を駅で買えます。"),
+        ("melbourne", "A guide to bus fares in Melbourne."),
+    ] {
+        std::fs::write(
+            cache.join(format!("{id}.json")),
+            serde_json::to_vec(&json!({
+                "id": id,
+                "name": format!("{id}.md"),
+                "kind": "markdown",
+                "chunks": [{"index": 0, "text": text, "lineStart": 1, "lineEnd": 1}],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    let model = axum::Router::new()
+        .route("/v1/embeddings", post(|axum::Json(body): axum::Json<Value>| async move {
+            assert_eq!(body["model"], "llama/rag-embed");
+            let vectors = body["input"].as_array().unwrap().iter().enumerate()
+                .map(|(index, text)| {
+                    let mut embedding = vec![0.0; 16];
+                    if text.as_str().unwrap().contains("東京") {
+                        embedding[0] = 0.8;
+                        embedding[1] = 0.6;
+                    } else {
+                        embedding[0] = 1.0;
+                    }
+                    json!({"index": index, "embedding": embedding})
+                }).collect::<Vec<_>>();
+            axum::Json(json!({"model": "llama/rag-embed", "data": vectors}))
+        }))
+        .route("/v1/rerank", post(|axum::Json(body): axum::Json<Value>| async move {
+            assert_eq!(body["model"], "llama/rag-rerank");
+            let scores = body["documents"].as_array().unwrap().iter().enumerate()
+                .map(|(index, text)| json!({
+                    "index": index,
+                    "relevance_score": if text.as_str().unwrap().contains("東京") { 0.95 } else { 0.1 },
+                })).collect::<Vec<_>>();
+            axum::Json(json!({"model": "llama/rag-rerank", "results": scores}))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let loopback = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, model).await.unwrap() });
+    let _models = EnvGuard::set(&[
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled".to_string()),
+        ("LOCAL_RAG_EMBEDDING_PROVIDER", "llama_server".to_string()),
+        ("LOCAL_RAG_EMBEDDING_MODEL", "llama/rag-embed".to_string()),
+        ("LOCAL_RAG_EMBEDDING_DIMENSIONS", "16".to_string()),
+        ("LOCAL_RAG_EMBEDDING_MODEL_SHA256", "a".repeat(64)),
+        ("LOCAL_RAG_LLAMA_BASE_URL", loopback.clone()),
+        ("LOCAL_RAG_RERANKER_MODEL", "llama/rag-rerank".to_string()),
+        ("LOCAL_RAG_RERANKER_BASE_URL", loopback),
+    ]);
+    let query = "Where can I buy a train ticket in Tokyo?";
+    let evaluation = json!({"k": 1, "cases": [{"query": query, "relevant": ["tokyo"]}]});
+    let eval = || call_rag(&app, "POST", "/api/rag/eval", Some(evaluation.clone()));
+    let (status, body) = eval().await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "LOCAL_RAG_REINDEX_REQUIRED");
+
+    let (status, body) = call_rag(
+        &app,
+        "POST",
+        "/api/rag/reindex",
+        Some(json!({"action": "rebuild"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["localRag"]["nativeIndexReady"], true);
+    assert_eq!(body["localRag"]["embeddingDimensions"], 16);
+    let (status, body) = eval().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["eval"]["mrr"], 1.0);
+    assert_eq!(body["eval"]["details"][0]["topSourceIds"], json!(["tokyo"]));
+
+    let (status, body) = call_rag(
+        &app,
+        "POST",
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0", "id": 23, "method": "tools/call",
+            "params": {"name": "search_files", "arguments": {"query": query, "limit": 1}},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["result"]["isError"], false, "{body}");
+    assert_eq!(
+        body["result"]["structuredContent"]["result"]["matches"][0]["fileId"],
+        "tokyo"
+    );
+
+    let _different_model = EnvGuard::set(&[("LOCAL_RAG_EMBEDDING_MODEL_SHA256", "b".repeat(64))]);
+    let (status, body) = eval().await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "LOCAL_RAG_REINDEX_REQUIRED");
+}
