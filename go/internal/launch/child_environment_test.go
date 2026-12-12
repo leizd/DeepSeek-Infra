@@ -10,9 +10,10 @@ import (
 )
 
 func TestProductionAgentCredentialsAndBodyCustodyStayInRustRoles(t *testing.T) {
-	gatewayInferenceCredentials := []string{
+	gatewayCredentials := []string{
 		"EDGE_LLAMA_TOKEN", "LOCAL_RAG_LLAMA_TOKEN", "LOCAL_RAG_RERANKER_TOKEN",
 		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "VLLM_API_KEY", "OLLAMA_API_KEY",
+		"MCP_OAUTH_CLIENT_SECRET",
 	}
 	environment := []string{
 		"DEEPSEEK_AGENT_ARTIFACT_DIR=/native-profile/.native-agent-artifacts",
@@ -24,7 +25,7 @@ func TestProductionAgentCredentialsAndBodyCustodyStayInRustRoles(t *testing.T) {
 		"DEEPSEEK_AGENT_CREDENTIAL_WORKER_BEARER=private-worker-transport-fixture",
 		"DEEPSEEK_WORKER_CONTROL_SIGNER_BUNDLE_FILE=/rust-only/signing.bundle",
 	}
-	for _, key := range gatewayInferenceCredentials {
+	for _, key := range gatewayCredentials {
 		environment = append(environment, key+"=gateway-model-fixture")
 	}
 	before := append([]string(nil), environment...)
@@ -33,7 +34,7 @@ func TestProductionAgentCredentialsAndBodyCustodyStayInRustRoles(t *testing.T) {
 		for _, setting := range environment {
 			key, expected, _ := strings.Cut(setting, "=")
 			allowed := role == "deepseek-worker" || role == "deepseek-gateway"
-			if strings.HasPrefix(key, "DEEPSEEK_AGENT_CREDENTIAL_WORKER_") || slices.Contains(gatewayInferenceCredentials, key) {
+			if strings.HasPrefix(key, "DEEPSEEK_AGENT_CREDENTIAL_WORKER_") || slices.Contains(gatewayCredentials, key) {
 				allowed = role == "deepseek-gateway"
 			}
 			if key == "DEEPSEEK_WORKER_CONTROL_SIGNER_BUNDLE_FILE" {

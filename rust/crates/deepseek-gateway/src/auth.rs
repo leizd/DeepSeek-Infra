@@ -231,6 +231,14 @@ pub async fn require_production_auth(
     request: Request,
     next: Next,
 ) -> Response {
+    if request.uri().path() == "/mcp" {
+        if let Some(result) = crate::mcp_oauth::authenticate(request.headers()).await {
+            return match result {
+                Ok(()) => next.run(request).await,
+                Err(response) => response,
+            };
+        }
+    }
     if !auth.enabled {
         return next.run(request).await;
     }

@@ -6,7 +6,7 @@
 
 **5.0 runtime.** The public Rust gateway serves `/mcp`. The compatibility examples below describe the native port and the archived Python contract used to verify it. [Architecture](ARCHITECTURE.md)
 
-Status: **wired for local tools.** Exact-head CI has not run.
+Clients can start with `server/discover` and send the `2026-07-28` version and client capabilities in each request's `params._meta`. HTTP requests mirror the protocol version and method in `Mcp-Protocol-Version` and `Mcp-Method`. Tool calls, prompt lookups, and resource reads also mirror the requested name or URI in `Mcp-Name`. The gateway validates those headers before dispatch. [MCP Streamable HTTP specification](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
 
 `deepseek-gateway::mcp_hub` implements the Streamable-HTTP JSON-RPC methods
 the Python Tool Hub supports:
@@ -19,6 +19,21 @@ the Python Tool Hub supports:
 `tools/call` builds the same envelope the chat loop uses and runs
 `ToolRoundExecutor::execute_call_sync`. Results are MCP `content` +
 `structuredContent` with `isError` when `ok` is not true.
+
+## Remote OAuth access
+
+Configure the gateway with a public HTTPS resource URL ending in `/mcp`. The MCP client discovers the authorization server using the resource metadata advertised in its Bearer challenge.
+
+| Environment variable | Value |
+| --- | --- |
+| `MCP_OAUTH_RESOURCE` | Full public MCP resource URL |
+| `MCP_OAUTH_ISSUER` | Authorization server's exact HTTPS issuer identifier |
+| `MCP_OAUTH_INTROSPECTION_URL` | HTTPS token introspection endpoint |
+| `MCP_OAUTH_CLIENT_ID` | Resource server's introspection client ID |
+| `MCP_OAUTH_CLIENT_SECRET` | Resource server's introspection credential |
+| `MCP_OAUTH_SCOPE` | Required scope. Defaults to `mcp:access` |
+
+The authorization server must report the access token as active and return its issuer, audience, expiry, and scopes. Once OAuth is configured, MCP requests use OAuth access tokens. Local installations can continue using the gateway's existing token by leaving the OAuth settings unset. [OAuth protected resource metadata](https://www.rfc-editor.org/rfc/rfc9728.html) · [Token introspection](https://www.rfc-editor.org/rfc/rfc7662.html)
 
 ## Honest gaps
 

@@ -94,6 +94,7 @@ mod gateway_resiliency;
 pub mod local_clock;
 mod mcp_http;
 pub mod mcp_hub;
+mod mcp_oauth;
 mod mcp_status_routes;
 mod media_segment_routes;
 pub mod native_chat;
@@ -172,6 +173,7 @@ fn create_routes() -> Router {
         .route("/v1/chat/completions", post(chat_completions))
         .route("/gateway/request/prepare", post(gateway_request_prepare))
         .route("/mcp", post(mcp_http::post))
+        .route(mcp_oauth::METADATA_PATH, get(mcp_oauth::metadata))
         .route("/mcp/request/prepare", post(mcp_protocol_prepare))
         .route("/.well-known/agent-card.json", get(agent_card))
         .route("/a2a", post(a2a_rpc))
