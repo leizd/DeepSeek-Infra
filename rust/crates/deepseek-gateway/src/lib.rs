@@ -92,6 +92,7 @@ pub mod file_source_route;
 pub mod file_text_route;
 mod gateway_resiliency;
 pub mod local_clock;
+mod mcp_http;
 pub mod mcp_hub;
 mod mcp_status_routes;
 mod media_segment_routes;
@@ -170,7 +171,7 @@ fn create_routes() -> Router {
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/gateway/request/prepare", post(gateway_request_prepare))
-        .route("/mcp", post(mcp_rpc))
+        .route("/mcp", post(mcp_http::post))
         .route("/mcp/request/prepare", post(mcp_protocol_prepare))
         .route("/.well-known/agent-card.json", get(agent_card))
         .route("/a2a", post(a2a_rpc))
@@ -399,14 +400,6 @@ async fn a2a_agents() -> Response {
         "agents": a2a_hub::agent_cards("http://127.0.0.1:8000"),
     }))
     .into_response()
-}
-
-async fn mcp_rpc(body: Bytes) -> Response {
-    match mcp_hub::handle_mcp_bytes_async(&body).await {
-        (202, None) => StatusCode::ACCEPTED.into_response(),
-        (_, Some(response)) => Json(response).into_response(),
-        (_, None) => StatusCode::ACCEPTED.into_response(),
-    }
 }
 
 fn spawn_native_a2a_jobs() {
