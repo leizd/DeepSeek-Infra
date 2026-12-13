@@ -16,6 +16,7 @@ use reqwest::{Client, RequestBuilder, Url};
 use serde_json::{Value, json};
 
 use crate::chat_stream::StreamChunkEncoder;
+use crate::chat_telemetry::{ChatTrace, completion_headers, scope_payload};
 use crate::provider_protocol::{Finish, Protocol, StreamState, TextRequest, Usage};
 use crate::scheduler_routes::{env_bool, env_int_clamped};
 
@@ -40,11 +41,16 @@ struct ProviderCache {
     root: PathBuf,
     payload: Value,
     prompt: Value,
+    scope: Value,
+    trace: ChatTrace,
 }
 
 impl ProviderCache {
     fn new(model: &ProviderModel, request: &TextRequest, raw: &Value, outgoing: &Value) -> Self {
+        let scope = scope_payload(raw);
+        let root = crate::data_routes::workspace_root();
         let routing_key = json!({
+            "scope": scope,
             "model": model.id,
             "origin": model.origin.as_str(),
             "max_tokens": request.max_tokens,
@@ -54,7 +60,9 @@ impl ProviderCache {
         });
         let digest = crate::rag_action_routes::blake2b_hex(routing_key.to_string().as_bytes(), 16);
         Self {
-            root: crate::data_routes::workspace_root(),
+            trace: ChatTrace::new(&root, &model.id, request.stream, "external_model_provider"),
+            root,
+            scope,
             payload: json!({
                 "memoryScope": format!("provider:{digest}"),
                 "semanticCacheEnabled": raw["semanticCacheEnabled"] != false,
@@ -162,9 +170,14 @@ fn protocol_for(id: &str) -> Option<Protocol> {
         "openai" => Some(Protocol::Responses),
         "anthropic" => Some(Protocol::Messages),
         "gemini" => Some(Protocol::GenerateContent),
-        "vllm" | "ollama" => Some(Protocol::ChatCompletions),
+        "deepseek" | "vllm" | "ollama" => Some(Protocol::ChatCompletions),
         _ => None,
     }
+}
+
+// Wire format alone says nothing about where a request may be sent.
+fn loopback_model(id: &str) -> bool {
+    id.starts_with("ollama/") || id.starts_with("vllm/")
 }
 
 pub(crate) fn recognizes(id: Option<&Value>) -> bool {
@@ -216,10 +229,7 @@ fn configured_prices() -> HashMap<String, (f64, f64)> {
     configured_ids()
         .into_iter()
         .filter_map(|id| {
-            let price = if protocol_for(&id) == Some(Protocol::ChatCompletions) {
-                (0.0, 0.0)
-            } else {
-                let entry = &prices[&id];
+            let price = if let Some(entry) = prices.get(&id) {
                 let input = entry["input"]
                     .as_f64()
                     .filter(|price| price.is_finite() && *price >= 0.0)?;
@@ -227,6 +237,15 @@ fn configured_prices() -> HashMap<String, (f64, f64)> {
                     .as_f64()
                     .filter(|price| price.is_finite() && *price >= 0.0)?;
                 (input, output)
+            } else if loopback_model(&id) {
+                (0.0, 0.0)
+            } else {
+                let name = id.strip_prefix("deepseek/")?;
+                deepseek_policy::budget_manager::BudgetSettings::default()
+                    .pricing
+                    .into_iter()
+                    .find(|(candidate, _)| candidate == name)?
+                    .1
             };
             Some((id, price))
         })
@@ -242,10 +261,37 @@ impl ProviderModel {
             || !name.bytes().all(|byte| {
                 byte.is_ascii_alphanumeric()
                     || b"._-:".contains(&byte)
-                    || (protocol == Protocol::ChatCompletions && byte == b'/')
+                    || (loopback_model(id) && byte == b'/')
             })
         {
             return Err(unknown_model());
+        }
+        if id.starts_with("deepseek/") {
+            let upstream = crate::chat_execution::UpstreamConfig::from_env();
+            let invalid = || unavailable("PROVIDER_ORIGIN_INVALID", "Invalid DeepSeek endpoint");
+            let endpoint = upstream.validate_origin().map_err(|_| invalid())?;
+            let mut base = endpoint.clone();
+            base.set_path("/");
+            if !matches!(
+                endpoint.path(),
+                "/chat/completions" | "/v1/chat/completions"
+            ) || provider_origin(base.as_str(), Some("api.deepseek.com")).is_none()
+            {
+                return Err(invalid());
+            }
+            if upstream.api_key.is_empty() {
+                return Err(unavailable(
+                    "PROVIDER_KEY_REQUIRED",
+                    "The DeepSeek credential is unavailable",
+                ));
+            }
+            return Ok(Self {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                protocol,
+                origin: endpoint,
+                api_key: Some(upstream.api_key),
+            });
         }
         let (origin_var, key_var, cloud_host) = match protocol {
             Protocol::Responses => (
@@ -312,6 +358,7 @@ impl ProviderModel {
         match self.protocol {
             Protocol::Responses => url.set_path("/v1/responses"),
             Protocol::Messages => url.set_path("/v1/messages"),
+            Protocol::ChatCompletions if self.id.starts_with("deepseek/") => {}
             Protocol::ChatCompletions => url.set_path("/v1/chat/completions"),
             Protocol::GenerateContent => {
                 let method = if stream {
@@ -374,23 +421,30 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, RouteError
         _ => return Err(invalid_request("routingPriority must be cost or latency")),
     };
     let mut routed = body.clone();
+    // Preserve a project carried on the original user turn before normalizing its text.
+    let project = crate::native_rag::chat_project(body);
+    if !project.is_empty() {
+        routed["projectId"] = json!(project);
+    }
     routed["messages"] = json!(input.messages);
     if let Some(fields) = routed.as_object_mut() {
         fields.remove("context_summary");
+        fields.remove("contextSummary");
     }
     let local_only = requires_local(body)?;
     let simple_limit = env_int_clamped("EDGE_SIMPLE_MAX_CHARS", 6000, 256, 120_000) as usize;
     let simple = crate::edge_action_routes::edge_simple_enough(&routed, simple_limit);
-    let local = if local_only || simple {
-        crate::native_llama::available_model().await
-    } else {
-        None
-    };
-    if let Some(model) = local.filter(|model| crate::native_llama::supports_request(&routed, model))
-    {
-        let mut local_request = body.clone();
-        local_request["model"] = json!(model);
-        return crate::native_llama::chat_completion(&local_request).await;
+    let selected = select_provider(&input, local_only, simple, prefer_latency, budget);
+    // A complex turn can still run offline when no priced, healthy cloud candidate fits.
+    // Only select before dispatch. Never send the same request again after an upstream error.
+    if local_only || simple || selected.is_err() {
+        if let Some(model) = crate::native_llama::available_model()
+            .await
+            .filter(|model| crate::native_llama::supports_request(&routed, model))
+        {
+            routed["model"] = json!(model);
+            return crate::native_llama::chat_completion(&routed).await;
+        }
     }
     if body["localRagEnabled"] == true {
         return Err(unavailable(
@@ -398,8 +452,7 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, RouteError
             "Local retrieval requires an available llama-server model",
         ));
     }
-    let model = select_provider(&input, local_only, simple, prefer_latency, budget)?;
-    routed["model"] = json!(model);
+    routed["model"] = json!(selected?);
     dispatch(&routed).await
 }
 
@@ -417,7 +470,7 @@ fn select_provider(
         .into_iter()
         .filter_map(|(id, (input_price, output_price))| {
             let protocol = protocol_for(&id)?;
-            let local = protocol == Protocol::ChatCompletions;
+            let local = loopback_model(&id);
             if (local_only && !local)
                 || ProviderModel::for_id(&id).is_err()
                 || (protocol == Protocol::Responses && input.max_tokens < 16)
@@ -465,7 +518,7 @@ fn output_limit() -> u64 {
     env_int_clamped("DEEPSEEK_PROVIDER_MAX_TOKENS", 4_096, 16, 65_536) as u64
 }
 
-fn requested_budget(body: &Value) -> Result<Option<f64>, RouteError> {
+pub(crate) fn requested_budget(body: &Value) -> Result<Option<f64>, RouteError> {
     body.get("maxEstimatedCostUsd")
         .filter(|value| !value.is_null())
         .map(|value| {
@@ -485,6 +538,41 @@ fn estimated_cost(input: f64, output: u64, (input_price, output_price): (f64, f6
     (input * input_price + output as f64 * output_price) / 1_000_000.0
 }
 
+/// Estimate the initial exchange from the fully assembled prompt, including tools.
+/// This is an admission estimate. The ledger uses observed usage across all rounds.
+pub(crate) fn check_deepseek_budget(
+    limit: f64,
+    model: &str,
+    body: &Value,
+) -> Result<(), RouteError> {
+    let settings = budget_settings();
+    let price = settings
+        .pricing
+        .into_iter()
+        .find(|(id, _)| id == model)
+        .ok_or_else(|| {
+            unavailable(
+                "PROVIDER_PRICE_REQUIRED",
+                "Configure provider pricing to apply a budget",
+            )
+        })?
+        .1;
+    let input = body.to_string().len().saturating_add(64) as f64;
+    let output = body["max_tokens"].as_u64().unwrap_or_else(output_limit);
+    check_cost(estimated_cost(input, output, price), limit)
+}
+
+fn check_cost(cost: f64, limit: f64) -> Result<(), RouteError> {
+    if cost > limit {
+        return Err(error(
+            StatusCode::PAYMENT_REQUIRED,
+            "PROVIDER_BUDGET_EXCEEDED",
+            "The estimated request cost exceeds the requested budget",
+        ));
+    }
+    Ok(())
+}
+
 async fn dispatch(body: &Value) -> Result<Response, RouteError> {
     let model_id = body["model"].as_str().ok_or_else(unknown_model)?;
     if !configured_ids().iter().any(|id| id == model_id) {
@@ -496,7 +584,7 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
             "Select a llama-server model for local retrieval",
         ));
     }
-    if requires_local(body)? && model.protocol != Protocol::ChatCompletions {
+    if requires_local(body)? && !loopback_model(&model.id) {
         return Err(privacy_required());
     }
     let input = TextRequest::parse(body, output_limit()).map_err(invalid_request)?;
@@ -506,40 +594,34 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
             "Responses models require at least 16 output tokens",
         ));
     }
-    let started = Instant::now();
     let created = crate::now_unix_seconds();
-    let outgoing = model.protocol.body(&model.name, &input);
+    let mut outgoing = model.protocol.body(&model.name, &input);
+    if model.id.starts_with("deepseek/") {
+        outgoing["thinking"] = json!({"type": "disabled"});
+    }
     let cache = ProviderCache::new(&model, &input, body, &outgoing);
-    if let Some(hit) =
-        crate::semantic_cache::lookup_turn(&cache.root, &cache.payload, &cache.prompt)
-            .await
-            .and_then(|outcome| outcome.hit)
-    {
-        record_provider_completion(
-            cache,
-            &model.id,
-            input.stream,
-            started,
-            Usage::default(),
-            None,
-            true,
-        )
-        .await;
-        if input.stream {
-            return Ok(crate::chat_stream::cached_stream_response(
-                &hit,
+    let lookup =
+        crate::semantic_cache::lookup_turn(&cache.root, &cache.payload, &cache.prompt).await;
+    let cache_miss = lookup
+        .as_ref()
+        .filter(|result| result.diagnostics["checked"] == true)
+        .map(|_| false);
+    if let Some(hit) = lookup.and_then(|result| result.hit) {
+        let trace =
+            record_provider_completion(cache, &model.id, Usage::default(), None, true).await;
+        let response = if input.stream {
+            crate::chat_stream::cached_stream_response(&hit, created, input.include_usage)
+        } else {
+            completion_response(
+                hit.id,
+                &hit.model,
+                hit.content,
+                Finish::Stop,
+                Usage::default(),
                 created,
-                input.include_usage,
-            ));
-        }
-        return Ok(completion_response(
-            hit.id,
-            &hit.model,
-            hit.content,
-            Finish::Stop,
-            Usage::default(),
-            created,
-        ));
+            )
+        };
+        return Ok(completion_headers(response, trace, Some(true), 0));
     }
     if let Some(limit) = budget {
         let price = configured_prices().get(&model.id).copied().ok_or_else(|| {
@@ -548,13 +630,10 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
                 "Configure provider pricing to apply a budget",
             )
         })?;
-        if estimated_cost(estimated_input_tokens(&input), input.max_tokens, price) > limit {
-            return Err(error(
-                StatusCode::PAYMENT_REQUIRED,
-                "PROVIDER_BUDGET_EXCEEDED",
-                "The estimated request cost exceeds the requested budget",
-            ));
-        }
+        check_cost(
+            estimated_cost(estimated_input_tokens(&input), input.max_tokens, price),
+            limit,
+        )?;
     }
     let client = CLIENT
         .get_or_init(|| {
@@ -567,6 +646,7 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
         .as_ref()
         .map_err(|_| provider_failure())?;
     let attempt = ProviderAttempt::begin(&model.id)?;
+    let started = Instant::now();
     let timeout = env_int_clamped("DEEPSEEK_PROVIDER_TIMEOUT_SECONDS", 120, 5, 600);
     let request = client
         .post(model.endpoint(input.stream))
@@ -611,7 +691,8 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
             attempt.settle(None);
             return Err(provider_failure());
         }
-        return Ok(stream_response(
+        let trace = cache.trace.id();
+        let stream = stream_response(
             response,
             model,
             input,
@@ -620,7 +701,8 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
             created,
             started,
             cache,
-        ));
+        );
+        return Ok(completion_headers(stream, trace, cache_miss, 0));
     }
     let completion = async {
         let document = crate::native_llama::read_json(response, BODY_LIMIT).await?;
@@ -632,24 +714,16 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
         return Err(provider_failure());
     };
     attempt.settle(Some(started.elapsed()));
-    record_provider_completion(
+    let trace = record_provider_completion(
         cache,
         &model.id,
-        false,
-        started,
         usage,
         (finish == Finish::Stop).then(|| content.clone()),
         false,
     )
     .await;
-    Ok(completion_response(
-        completion_id,
-        &model.id,
-        content,
-        finish,
-        usage,
-        created,
-    ))
+    let response = completion_response(completion_id, &model.id, content, finish, usage, created);
+    Ok(completion_headers(response, trace, cache_miss, 0))
 }
 
 fn completion_response(
@@ -745,14 +819,16 @@ fn stream_response(
         attempt.settle(completed.then(|| started.elapsed()));
         if completed {
             let finish = decoder.finish.unwrap_or(Finish::Stop);
-            record_provider_completion(cache, &model.id, true, started, decoder.usage,
+            record_provider_completion(cache, &model.id, decoder.usage,
                 (finish == Finish::Stop).then_some(content), false).await;
             yield Ok(Bytes::from(encoder.chunk(json!({}), Some(finish.as_str()))));
             if input.include_usage {
                 yield Ok(Bytes::from(encoder.usage_frame(&decoder.usage.wire())));
             }
         } else {
-            yield Ok(Bytes::from(StreamChunkEncoder::error_frame("The model provider stream ended without a completion")));
+            let error = "The model provider stream ended without a completion";
+            cache.trace.record(Value::Null, false, error.into()).await;
+            yield Ok(Bytes::from(StreamChunkEncoder::error_frame(error)));
         }
         yield Ok(Bytes::from(encoder.done_frame()));
     };
@@ -762,41 +838,42 @@ fn stream_response(
 async fn record_provider_completion(
     cache: ProviderCache,
     model: &str,
-    streaming: bool,
-    started: Instant,
     usage: Usage,
     cacheable_content: Option<String>,
     cache_hit: bool,
-) {
+) -> Option<String> {
     let model = model.to_string();
     let usage = usage.wire();
-    let _ = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         if !cache_hit {
             if let Ok(assembly) = crate::assembly_env::NativeAssembly::from_env() {
-                crate::chat_ndjson::record_turn_spend(&assembly, &json!({}), &model, &usage, 0, 0);
+                crate::chat_ndjson::record_turn_spend(
+                    &assembly,
+                    &cache.scope,
+                    &model,
+                    &usage,
+                    0,
+                    0,
+                );
             }
             if let Some(content) = cacheable_content {
                 crate::semantic_cache::store(
-                    &cache.root, &cache.payload, &cache.prompt, &model, &content, "", &usage, false,
+                    &cache.root,
+                    &cache.payload,
+                    &cache.prompt,
+                    &model,
+                    &content,
+                    "",
+                    &usage,
+                    false,
                 );
             }
         }
-        crate::trace_writer::record_complete_trace(
-            &cache.root,
-            crate::trace_writer::TraceRecordInput {
-                kind: "chat",
-                title: &format!("chat:{model}"),
-                status: "completed",
-                duration_ms: i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX),
-                metadata: &json!({"model": model, "stream": streaming, "semanticCacheHit": cache_hit}),
-                span_name: "chat.completions",
-                span_kind: "external_model_provider",
-                input: &json!({"model": model}),
-                output: &json!({"usage": usage}),
-                error: "",
-            },
-        );
-    }).await;
+        cache.trace.finish(&json!({"usage": usage}), cache_hit, "")
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 fn completion_id(created: i64) -> String {
@@ -828,6 +905,9 @@ pub(crate) fn privacy_required() -> RouteError {
 }
 
 pub(crate) fn requires_local(body: &Value) -> Result<bool, RouteError> {
+    if !body["localRagEnabled"].is_null() && !body["localRagEnabled"].is_boolean() {
+        return Err(invalid_request("localRagEnabled must be a boolean"));
+    }
     match body.get("privacy").filter(|value| !value.is_null()) {
         None => Ok(body["localRagEnabled"] == true),
         Some(value) if value == "cloud_allowed" => Ok(body["localRagEnabled"] == true),

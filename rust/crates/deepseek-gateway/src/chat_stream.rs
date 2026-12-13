@@ -179,9 +179,7 @@ pub fn upstream_error_message(payload: &str) -> String {
 
 /// Translate one decoded upstream chunk into zero or more deltas.
 ///
-/// Returns `None` for a chunk carrying no forwarded delta (e.g. a
-/// usage-only final frame).
-/// Decode one upstream chunk into every delta it carries.
+/// A terminal usage frame can have an empty choices array.
 ///
 /// Mirrors the oracle's per-chunk body in `stream_deepseek`, which does all of
 /// these **in one pass** rather than short-circuiting:
@@ -199,7 +197,7 @@ pub fn upstream_error_message(payload: &str) -> String {
 /// ```
 ///
 /// So a chunk carrying `tool_calls` still contributes its `content` and
-/// `reasoning`, and a chunk with no `choices` contributes nothing at all.
+/// `reasoning`. Native clients also receive usage-only frames on request.
 fn decode_chunk(chunk: &Value) -> Vec<UpstreamDelta> {
     let Some(object) = chunk.as_object() else {
         return Vec::new();
@@ -215,13 +213,15 @@ fn decode_chunk(chunk: &Value) -> Vec<UpstreamDelta> {
             deltas.push(UpstreamDelta::Model(model.to_string()));
         }
     }
-    // `choices = chunk.get("choices") or []` — no choices means nothing further,
-    // not an empty delta.
+    // Chat Completions sends the final usage separately with choices: [].
     let Some(first) = object
         .get("choices")
         .and_then(Value::as_array)
         .and_then(|choices| choices.first())
     else {
+        if let Some(usage) = object.get("usage").filter(|usage| usage.is_object()) {
+            deltas.push(UpstreamDelta::Usage(usage.clone()));
+        }
         return deltas;
     };
     if let Some(reason) = first
@@ -486,15 +486,14 @@ fn push_json_field(out: &mut String, key: &str, value: &Value, first: bool) {
 /// The oracle's `system_note`s (`正在调用本地工具…`, the budget notice, the
 /// `finish_reason: "length"` truncation notice) are **not** forwarded, because
 /// `openai_chat_stream` maps only `content`, `done` and `error` — everything else
-/// it consumes. For the same reason the per-round `usage` merge has no wire
-/// effect here: the facade's frames carry no usage field. Both are still decoded
-/// (see [`decode_event`]) so the loop is not reading a shape it cannot see.
-#[derive(Clone)]
+/// it consumes. An explicit stream_options.include_usage adds a terminal usage
+/// frame. Default clients keep the existing frame sequence.
 pub(crate) struct OpenAiStreamTelemetry {
     pub(crate) root: std::path::PathBuf,
     pub(crate) assembly: crate::assembly_env::NativeAssembly,
     pub(crate) payload: Value,
-    pub(crate) started: std::time::Instant,
+    pub(crate) trace: crate::chat_telemetry::ChatTrace,
+    pub(crate) include_usage: bool,
 }
 
 pub fn streaming_response(
@@ -548,6 +547,7 @@ pub(crate) fn streaming_response_with_telemetry(
             // `[DONE]` or an error ends *this round's* read, not the whole stream.
             let mut round_over = false;
             let mut stopped = false;
+            let mut round_usage = None;
             let mut stream = current.bytes_stream();
             while let Some(chunk) = stream.next().await {
                 let chunk = match chunk {
@@ -582,12 +582,7 @@ pub(crate) fn streaming_response_with_telemetry(
                             // never streamed — the facade has no reasoning channel.
                             UpstreamDelta::Reasoning(text) => round_reasoning.push_str(&text),
                             UpstreamDelta::ToolCalls(fragments) => accumulator.merge(&fragments),
-                            UpstreamDelta::Usage(usage) => {
-                                usage_totals = crate::chat_execution::merge_usage_totals(
-                                    &usage_totals,
-                                    &usage,
-                                );
-                            }
+                            UpstreamDelta::Usage(usage) => round_usage = Some(usage),
                             UpstreamDelta::FinishReason(reason) => stopped = reason == "stop",
                             UpstreamDelta::ResponseId(_) | UpstreamDelta::Model(_) => {}
                             UpstreamDelta::Done => round_over = true,
@@ -607,6 +602,10 @@ pub(crate) fn streaming_response_with_telemetry(
                 break;
             }
 
+            // Snapshots within one exchange are cumulative; distinct tool rounds add.
+            if let Some(usage) = round_usage {
+                usage_totals = crate::chat_execution::merge_usage_totals(&usage_totals, &usage);
+            }
             // `finalized_stream_tool_calls`: sorted by slot index, then normalized.
             let calls = accumulator.finalize();
             if text_only && !calls.is_empty() {
@@ -655,13 +654,13 @@ pub(crate) fn streaming_response_with_telemetry(
             }
         }
 
+        let usage_frame = telemetry.as_ref().filter(|tel| tel.include_usage && !terminated)
+            .map(|_| encoder.usage_frame(&usage_totals));
         if let Some(tel) = telemetry {
             if crate::may_write_native_store("budget_ledger_store")
                 || crate::may_write_native_store("observability_trace_store")
                 || crate::may_write_native_store("semantic_cache_store")
             {
-                let duration_ms =
-                    i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
                 let tool_calls_i64 = tool_call_count as i64;
                 let err_msg = if terminated {
                     if terminal_error.is_empty() {
@@ -695,11 +694,6 @@ pub(crate) fn streaming_response_with_telemetry(
                             );
                         }
                     }
-                    let status = if err_msg.is_empty() {
-                        "completed"
-                    } else {
-                        "error"
-                    };
                     let output = if err_msg.is_empty() {
                         json!({
                             "model": &telemetry_model,
@@ -709,21 +703,7 @@ pub(crate) fn streaming_response_with_telemetry(
                     } else {
                         Value::Null
                     };
-                    crate::trace_writer::record_complete_trace(
-                        &tel.root,
-                        crate::trace_writer::TraceRecordInput {
-                            kind: "chat",
-                            title: &format!("chat:{telemetry_model}"),
-                            status,
-                            duration_ms,
-                            metadata: &json!({"model": &telemetry_model, "stream": true}),
-                            span_name: "chat.completions",
-                            span_kind: "deepseek_api",
-                            input: &json!({"model": &telemetry_model}),
-                            output: &output,
-                            error: &err_msg,
-                        },
-                    );
+                    tel.trace.finish(&output, false, &err_msg);
                 })
                 .await;
             }
@@ -731,6 +711,9 @@ pub(crate) fn streaming_response_with_telemetry(
 
         if !terminated {
             yield Ok(Bytes::from(encoder.stop_frame()));
+            if let Some(frame) = usage_frame {
+                yield Ok(Bytes::from(frame));
+            }
         }
         yield Ok(Bytes::from(encoder.done_frame()));
     };

@@ -106,6 +106,9 @@ pub async fn api_chat(
             });
         }
     };
+    if let Err((status, error)) = crate::provider_gateway::requires_local(&raw) {
+        return (status, error).into_response();
+    }
     if crate::edge_action_routes::forces_local(&raw)
         || (crate::edge_action_routes::prefers_local_in_auto_mode(&raw)
             && crate::native_llama::can_route_workbench(&raw).await)
@@ -1392,10 +1395,7 @@ fn ndjson_response_with_options(
                             UpstreamDelta::ToolCalls(fragments) => {
                                 merge_stream_tool_call_deltas(&mut calls, Some(&fragments));
                             }
-                            UpstreamDelta::Usage(usage) => {
-                                accumulator.observe_usage(Some(&usage));
-                                round_usage = Some(usage);
-                            }
+                            UpstreamDelta::Usage(usage) => round_usage = Some(usage),
                             UpstreamDelta::FinishReason(reason) => {
                                 accumulator.observe_finish_reason(Some(&json!(reason)));
                             }
@@ -1424,7 +1424,7 @@ fn ndjson_response_with_options(
             if terminated {
                 break;
             }
-            let _ = round_usage;
+            accumulator.observe_usage(round_usage.as_ref());
 
             let finalized = finalized_stream_tool_calls(&calls);
             match decide_round(finalized.len(), tool_round, max_tool_rounds) {

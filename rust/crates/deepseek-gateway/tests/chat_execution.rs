@@ -1734,6 +1734,7 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
     let mut first = base_request.clone();
     first["stream"] = json!(true);
     let response = send(first.clone()).await.unwrap();
+    assert!(response.headers().contains_key("x-deepseek-trace-id"));
     assert_eq!(response.headers()["x-deepseek-semantic-cache"], "miss");
     let text = axum::body::to_bytes(response.into_body(), 65_536)
         .await
@@ -1805,10 +1806,36 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
             .unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
+    {
+        let sent = received.lock().unwrap();
+        assert_eq!(sent.len(), 11);
+        assert!(sent[10].1.get("apiKey").is_none());
+        assert_eq!(sent[10].0.as_deref(), Some("Bearer local-provider-fixture"));
+    }
+    let _auto = EnvGuard::set(&[
+        ("DEEPSEEK_PROVIDER_AUTO_ENABLED", "1"),
+        ("DEEPSEEK_PROVIDER_MODELS", "openai/costly"),
+        (
+            "DEEPSEEK_PROVIDER_PRICES",
+            r#"{"openai/costly":{"input":1,"output":1}}"#,
+        ),
+        ("OPENAI_API_KEY", "fixture-unreachable"),
+        ("DEEPSEEK_OPENAI_ORIGIN", local_base),
+    ]);
+    let app = deepseek_gateway::create_app();
+    let auto = json!({
+        "model":"route/auto", "maxEstimatedCostUsd":0,
+        "messages":[{"role":"developer","content":"Be concise."},
+            {"role":"user","content":[{"type":"text","text":"Compare the latest weather forecasts today."}]}]
+    });
+    let result = app
+        .oneshot(request("POST", "/v1/chat/completions", auto))
+        .await
+        .unwrap();
+    assert_eq!(result.status(), StatusCode::OK);
     let sent = received.lock().unwrap();
-    assert_eq!(sent.len(), 11);
-    assert!(sent[10].1.get("apiKey").is_none());
-    assert_eq!(sent[10].0.as_deref(), Some("Bearer local-provider-fixture"));
+    assert_eq!(sent.len(), 12);
+    assert_eq!(sent[11].1["messages"][0]["role"], "system");
 }
 
 #[tokio::test]
@@ -2023,4 +2050,201 @@ async fn configured_provider_aliases_translate_json_sse_and_circuit_failures() {
         Some("vllm/test-vllm" | "ollama/test-ollama")
     ));
     assert_eq!(sent.lock().unwrap().len(), 12);
+}
+
+#[tokio::test]
+async fn sdk_scope_budget_cache_and_trace_survive_auto_routing_and_streaming() {
+    let _lock = EnvLock::acquire();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let upstream = Router::new().route("/chat/completions", post({
+        let sent = sent.clone();
+        move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<serde_json::Value>| {
+            let sent = sent.clone();
+            async move {
+                assert_eq!(headers[header::AUTHORIZATION], "Bearer fixture-deepseek-key");
+                assert!(body.get("projectId").is_none());
+                assert!(body.get("memoryScope").is_none());
+                assert!(body.get("maxEstimatedCostUsd").is_none());
+                sent.lock().unwrap().push(body.clone());
+                let usage = json!({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15});
+                if body["stream"] == true {
+                    let partial = json!({"choices": [{"delta":{"content":"answer text"}, "finish_reason":"stop"}]});
+                    let final_usage = json!({"choices": [], "usage": usage});
+                    return ([(header::CONTENT_TYPE, "text/event-stream")],
+                        format!("data: {partial}\n\ndata: {final_usage}\n\ndata: [DONE]\n\n")).into_response();
+                }
+                axum::Json(json!({
+                    "model": body["model"], "usage": usage,
+                    "choices": [{"message":{"role":"assistant","content":"answer text"}, "finish_reason":"stop"}]
+                })).into_response()
+            }
+        }
+    }));
+    let url = start_stub(upstream).await;
+    let env = EnvGuard::set(&[
+        ("AUTH_DISABLED", "0"),
+        ("AUTH_TOKEN", "sdk-fixture"),
+        ("DEEPSEEK_API_URL", &url),
+        ("DEEPSEEK_API_KEY", "fixture-deepseek-key"),
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled"),
+        ("DEEPSEEK_PROVIDER_AUTO_ENABLED", "1"),
+        ("DEEPSEEK_PROVIDER_MODELS", "deepseek/deepseek-v4-flash"),
+        (
+            "DEEPSEEK_PROVIDER_PRICES",
+            r#"{"deepseek/deepseek-v4-flash":{"input":2,"output":6}}"#,
+        ),
+        ("EDGE_INFERENCE_ENABLED", "0"),
+        ("SEMANTIC_CACHE_ENABLED", "1"),
+        ("TRACE_ENABLED", "1"),
+        ("GATEWAY_CONTEXT_WINDOW_MESSAGES", "8"),
+    ]);
+    let app = deepseek_gateway::create_app();
+    let call = |payload: serde_json::Value| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header(header::AUTHORIZATION, "Bearer sdk-fixture")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+    };
+    let mut payload = json!({
+        "model":"deepseek/deepseek-v4-flash", "max_tokens": 128,
+        "messages": [{"role":"user", "content":"Explain an eclipse."}],
+        "maxEstimatedCostUsd": 0
+    });
+    for model in ["deepseek-v4-flash", "deepseek/deepseek-v4-flash"] {
+        payload["model"] = json!(model);
+        assert_eq!(
+            call(payload.clone()).await.unwrap().status(),
+            StatusCode::PAYMENT_REQUIRED
+        );
+    }
+    payload["privacy"] = json!("local_only");
+    assert_eq!(
+        call(payload.clone()).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    payload["model"] = json!("route/auto");
+    payload["maxEstimatedCostUsd"] = json!(1);
+    assert_eq!(
+        call(payload.clone()).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(sent.lock().unwrap().is_empty());
+
+    payload["privacy"] = json!("cloud_allowed");
+    payload["context_summary"] = json!("Earlier conversation about astronomy.");
+    let mut messages = vec![json!({"role":"developer", "content":"Always answer in French."})];
+    for n in 0..10 {
+        messages.push(json!({"role":"user","content":format!("Question {n}")}));
+        messages.push(json!({"role":"assistant","content":"Earlier answer."}));
+    }
+    messages.push(json!({"role":"user","content":"Explain an eclipse."}));
+    payload["messages"] = json!(messages);
+    let mut trace_ids = std::collections::HashSet::new();
+    for (project, stream, expected_hit) in [
+        ("red", false, false),
+        ("red", true, true),
+        ("blue", true, false),
+        ("blue", false, true),
+    ] {
+        payload["projectId"] = json!(project);
+        payload["stream"] = json!(stream);
+        payload["stream_options"] = json!({"include_usage": true});
+        let response = call(payload.clone()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let id = response.headers()["x-deepseek-trace-id"]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert!(trace_ids.insert(id.clone()));
+        assert_eq!(
+            response.headers()["x-deepseek-semantic-cache"],
+            if expected_hit { "hit" } else { "miss" }
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap();
+        assert!(std::str::from_utf8(&bytes).unwrap().contains("answer text"));
+        let detail = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/traces/{id}"))
+                    .header(header::AUTHORIZATION, "Bearer sdk-fixture")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(detail.status(), StatusCode::OK);
+        let document: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(detail.into_body(), 65_536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        let trace = &document["trace"];
+        assert_eq!(trace["traceId"], id);
+        assert_eq!(trace["metadata"]["semanticCacheHit"], expected_hit);
+        assert_eq!(
+            trace["summary"]["totalTokens"],
+            if expected_hit { 0 } else { 15 }
+        );
+        assert_eq!(
+            trace["spans"][0]["usage"]["prompt_tokens"],
+            if expected_hit { 0 } else { 10 }
+        );
+        assert_eq!(
+            trace["spans"][0]["cacheHitRate"],
+            if expected_hit { 1.0 } else { 0.0 }
+        );
+    }
+    {
+        let requests = sent.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        for request in requests.iter() {
+            assert_eq!(request["model"], "deepseek-v4-flash");
+            let history = request["messages"].as_array().unwrap();
+            assert!(
+                history[0]["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("astronomy")
+            );
+            assert_eq!(history[1]["content"], "Always answer in French.");
+            assert_eq!(history[2]["role"], "user");
+            assert_eq!(history.last().unwrap()["content"], "Explain an eclipse.");
+            assert!(history.len() < messages.len());
+        }
+    }
+    let db = rusqlite::Connection::open(env._root.path().join(".budget/budget.db")).unwrap();
+    for project in ["project:red", "project:blue"] {
+        let (calls, tokens, cost): (i64, i64, f64) = db.query_row(
+            "SELECT model_calls, prompt_tokens+completion_tokens, cost_usd FROM budget_daily WHERE scope=?1",
+            [project], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();
+        assert_eq!((calls, tokens), (1, 15));
+        assert!((cost - 0.00005).abs() < 1e-10);
+    }
+
+    let native = json!({
+        "model":"deepseek-v4-flash", "tool_choice":"none", "stream":true,
+        "stream_options":{"include_usage":true}, "semanticCacheEnabled":false,
+        "messages":[{"role":"user","content":"A separate question."}]
+    });
+    let result = call(native).await.unwrap();
+    assert_eq!(result.status(), StatusCode::OK);
+    assert!(result.headers().contains_key("x-deepseek-trace-id"));
+    assert!(!result.headers().contains_key("x-deepseek-semantic-cache"));
+    let bytes = axum::body::to_bytes(result.into_body(), 65_536)
+        .await
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("\"total_tokens\":15")
+    );
 }

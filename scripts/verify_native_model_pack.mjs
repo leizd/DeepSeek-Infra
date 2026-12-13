@@ -167,16 +167,34 @@ try {
   assert.equal(completion.diagnostics.localRag.sources[0].fileId, cases[0].relevant[0]);
   assert.match(completion.content.trim(), /\bkanda\b|神田/iu, "The GGUF answer does not identify the station from the passage");
 
-  const capital = (content) => request("/v1/chat/completions", {
-    model: manifest.chat.alias,
-    stream: false,
-    temperature: 0,
-    max_tokens: 32,
-    messages: [
-      { role: "system", content: "Reply with the city name only." },
-      { role: "user", content },
-    ],
-  });
+  const traces = [];
+  const capital = async (content) => {
+    let traceId;
+    let cache;
+    const result = await request("/v1/chat/completions", {
+      model: manifest.chat.alias,
+      stream: false,
+      temperature: 0,
+      max_tokens: 32,
+      messages: [
+        { role: "system", content: "Reply with the city name only." },
+        { role: "user", content },
+      ],
+    }, 90_000, (headers) => {
+      traceId = headers.get("x-deepseek-trace-id");
+      cache = headers.get("x-deepseek-semantic-cache");
+    });
+    assert.match(traceId, /^trace_[A-Za-z0-9_-]+$/u);
+    const { trace } = await request(`/api/traces/${traceId}`);
+    assert.equal(trace.traceId, traceId);
+    assert.equal(trace.status, "completed");
+    assert.equal(cache, traces.length ? "hit" : "miss");
+    assert.equal(trace.metadata.semanticCacheHit, cache === "hit");
+    assert.equal(trace.summary.totalTokens, result.usage.total_tokens);
+    assert.equal(trace.spans[0].cacheHitRate, cache === "hit" ? 1 : 0);
+    traces.push({ traceId, cache, totalTokens: trace.summary.totalTokens });
+    return result;
+  };
   const first = await capital("What is the capital of France?");
   assert.match(first.choices[0].message.content.trim(), /\bparis\b/iu);
   assert.equal(first.choices[0].finish_reason, "stop");
@@ -185,6 +203,7 @@ try {
   assert.match(paraphrase.id, /^semantic-cache-/u);
   assert.equal(paraphrase.choices[0].message.content, first.choices[0].message.content);
   assert.equal(paraphrase.usage.total_tokens, 0);
+  assert.notEqual(traces[0].traceId, traces[1].traceId);
 
   const history = Array.from({ length: 6 }, (_, index) => [
     { role: "user", content: `Earlier exercise ${index}. ${"red green blue yellow ".repeat(170)}` },
@@ -230,7 +249,7 @@ try {
     llamaServerSha256: manifest.serverSha256,
     retrieval,
     completion: { model: completion.model, text: completion.content, usage: completion.usage },
-    semanticCache: { threshold: 0.90, paraphraseHit: true, generatedTokens: paraphrase.usage.total_tokens },
+    semanticCache: { threshold: 0.90, paraphraseHit: true, generatedTokens: paraphrase.usage.total_tokens, traces },
     contextWindow: { droppedMessages, limit: manifest.chat.contextTokens, usage: long.usage },
     localSummary: { model: manifest.chat.alias, text: summary.summary, messages: summary.compressedMessageCount },
   }, null, 2) + "\n");

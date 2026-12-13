@@ -977,8 +977,12 @@ jobs:
         run: |
           set -euo pipefail
           plugin="$RUNNER_TEMP/protoc-gen-grpc-java-1.84.0-linux-x86_64.exe"
-          curl --fail --location --silent --show-error --retry 4 --retry-max-time 180 --max-time 60 --connect-timeout 10 --output "$plugin" \
-            https://repo.maven.apache.org/maven2/io/grpc/protoc-gen-grpc-java/1.84.0/protoc-gen-grpc-java-1.84.0-linux-x86_64.exe
+          artifact="io/grpc/protoc-gen-grpc-java/1.84.0/protoc-gen-grpc-java-1.84.0-linux-x86_64.exe"
+          download() {
+            curl --fail --location --silent --show-error --retry 2 --retry-max-time 90 --max-time 60 --connect-timeout 10 \
+              --output "$plugin" "$1/maven2/$artifact"
+          }
+          download https://repo.maven.apache.org || download https://maven-central.storage-download.googleapis.com
           echo "907c2d4efc2bae9b21cada75c31b36f3821e15b7be96311e214a6be65bcd20aa  $plugin" | sha256sum --check --strict
           chmod +x "$plugin"
           echo "PROTOC_GEN_GRPC_JAVA=$plugin" >> "$GITHUB_ENV"

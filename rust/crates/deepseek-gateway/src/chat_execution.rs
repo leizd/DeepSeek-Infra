@@ -14,15 +14,11 @@
 //! final answer when there is no answer to give: empty `choices`, a missing
 //! `message`, or empty content all fail with `NATIVE_CHAT_NO_ANSWER`.
 //!
-//! Deliberately NOT implemented here (each stays on the Python path until its
-//! own slice lands, and each is an explicit gap rather than a silent drop):
-//! - semantic cache, memory retrieval, context compression, model router
-//! - scheduler leases, resiliency retries, trace/span emission, budget ledger
-//! - the web-search provider and `mcp__*` external bridging — no callback is
-//!   injected, so `web_search` / `compare_search_results` report
-//!   "not enabled for this request" and bridged names stay unsupported
-//! - SSE streaming (`stream_deepseek`); streaming requests are opened by
-//!   [`open_chat_stream`] and read by `chat_stream`
+//! The native /v1 handler selects the backend, prepares memory and context,
+//! and coordinates cache, budget and tracing once per request. The DeepSeek
+//! transport uses `gateway_resiliency`; [`open_chat_stream`] hands the SSE
+//! response to `chat_stream`. Local and configured text providers use
+//! `native_llama` and `provider_gateway` respectively. No Python fallback.
 
 use serde_json::{Map, Value, json};
 use std::time::Duration;
