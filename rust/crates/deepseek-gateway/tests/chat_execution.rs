@@ -1500,12 +1500,14 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
     let app = deepseek_gateway::create_app();
 
     let request = |method: &str, path: &str, payload: serde_json::Value| {
+        let body = payload.to_string();
         Request::builder()
             .method(method)
             .uri(path)
             .header(header::AUTHORIZATION, "Bearer native-gateway-fixture")
             .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(payload.to_string()))
+            .header(header::CONTENT_LENGTH, body.len().to_string())
+            .body(Body::from(body))
             .unwrap()
     };
 
@@ -1785,13 +1787,14 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
         ))
         .await
         .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
+    let status = response.status();
     let answer: serde_json::Value = serde_json::from_slice(
         &axum::body::to_bytes(response.into_body(), 65_536)
             .await
             .unwrap(),
     )
     .unwrap();
+    assert_eq!(status, StatusCode::OK, "local compression reply: {answer}");
     assert_eq!(answer["summary"], "local answer");
     assert_eq!(answer["compressedMessageCount"], 1);
     {
