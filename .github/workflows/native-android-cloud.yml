@@ -159,14 +159,18 @@ jobs:
           set -euo pipefail
           sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           tools="$sdk/cmdline-tools/latest/bin"
+          export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
           export PATH="$sdk/platform-tools:$PATH"
           export ANDROID_AVD_HOME="$RUNNER_TEMP/native-android24-avd"
           export ANDROID_SERIAL="emulator-5554"
           output=artifacts/android-device-24
           mkdir -p "$ANDROID_AVD_HOME" "$output"
           image='system-images;android-24;google_apis;x86_64'
-          "$tools/sdkmanager" --install "$image" < /dev/null
-          printf 'no\n' | "$tools/avdmanager" create avd --name deepseek-ai-24 --package "$image" --force
+          "$tools/sdkmanager" --sdk_root="$sdk" --install platform-tools emulator "$image" < /dev/null 2>&1 \
+            | tee "$output/sdkmanager.log"
+          test -x "$sdk/emulator/emulator"
+          printf 'no\n' | "$tools/avdmanager" create avd --name deepseek-ai-24 --package "$image" --force 2>&1 \
+            | tee "$output/avdmanager.log"
           "$sdk/emulator/emulator" -avd deepseek-ai-24 -port 5554 -accel on -memory 4096 -partition-size 9216 \
             -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot > "$output/emulator.log" 2>&1 &
           emulator_pid=$!
