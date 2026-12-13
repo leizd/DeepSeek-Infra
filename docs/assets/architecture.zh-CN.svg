@@ -1,219 +1,479 @@
-<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" viewBox="0 0 1200 1120" role="img" aria-labelledby="title description" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" xml:lang="zh-CN" viewBox="0 0 1280 1256" role="img" aria-labelledby="title description" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif">
   <title id="title">DeepSeek Infra · 系统架构 · v5.0.0</title>
-  <desc id="description">客户端经 Rust 网关接入。Go 控制面负责调度与执行授权，Rust worker 执行受控操作。各进程独占自己的持久状态。独立服务承载无状态 MCP 和签名联邦，Python 承载离线评测与发布工具。</desc>
+  <desc id="description">客户端经 Rust 网关 (deepseek-gateway) 接入。Go 控制面 (deepseekd) 负责调度与围栏授权，经 gRPC / Protobuf v1 驱动 Rust worker (deepseek-worker) 执行。各进程独占写入各自持久状态。独立服务承载无状态 MCP 与签名联邦，Python 仅用于离线评测、诊断与契约工具。</desc>
   <defs>
-    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
-      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+    <!-- Gradients -->
+    <linearGradient id="header-bg" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e293b"/>
+    </linearGradient>
+    <linearGradient id="supervisor-bg" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#f1f5f9"/>
+      <stop offset="100%" stop-color="#e2e8f0"/>
+    </linearGradient>
+
+    <!-- Top-rounded clips -->
+    <clipPath id="header-clip">
+      <rect x="0" y="0" width="1280" height="88" rx="18"/>
+      <rect x="0" y="44" width="1280" height="44"/>
+    </clipPath>
+    <clipPath id="supervisor-bar-clip">
+      <rect x="36" y="220" width="1208" height="38" rx="14"/>
+      <rect x="36" y="239" width="1208" height="19"/>
+    </clipPath>
+    <clipPath id="pillar-a-clip"><rect x="52" y="272" width="368" height="390" rx="12"/></clipPath>
+    <clipPath id="pillar-b-clip"><rect x="476" y="272" width="340" height="390" rx="12"/></clipPath>
+    <clipPath id="pillar-c-clip"><rect x="876" y="272" width="352" height="390" rx="12"/></clipPath>
+    <clipPath id="store-a-clip"><rect x="52" y="734" width="368" height="116" rx="9"/></clipPath>
+    <clipPath id="store-b-clip"><rect x="476" y="734" width="340" height="116" rx="9"/></clipPath>
+    <clipPath id="store-c-clip"><rect x="876" y="734" width="352" height="116" rx="9"/></clipPath>
+
+    <!-- Soft elevation shadow for primary cards -->
+    <filter id="card-shadow" x="-2%" y="-2%" width="104%" height="106%">
+      <feDropShadow dx="0" dy="1" stdDeviation="1.5" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+
+    <!-- Directional arrow markers -->
+    <marker id="arrow-rust" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#ea580c"/>
     </marker>
-    <style>
-      text { fill: #334155; }
-      .canvas { fill: #ffffff; }
-      .frame { fill: none; stroke: #dbe3ee; }
-      .neutral-band { fill: #f8fafc; stroke: #e2e8f0; }
-      .neutral-card { fill: #ffffff; stroke: #cbd5e1; }
-      .blue-panel { fill: #eff6ff; stroke: #93c5fd; }
-      .blue-accent, .version { fill: #2563eb; }
-      .cyan-panel { fill: #ecfeff; stroke: #06b6d4; }
-      .cyan-accent { fill: #06b6d4; }
-      .amber-panel { fill: #fff7ed; stroke: #f59e0b; }
-      .amber-accent { fill: #f59e0b; }
-      .purple-panel { fill: #faf5ff; stroke: #a855f7; stroke-dasharray: 5 3; }
-      .purple-accent { fill: #a855f7; }
-      .federation-band { fill: #fef2f2; stroke: #fca5a5; }
-      .federation-card { fill: #ffffff; stroke: #fca5a5; }
-      .federation-transfer { fill: #fff1f2; stroke: #f87171; }
-      .offline-band { fill: #f8fafc; stroke: #cbd5e1; stroke-dasharray: 5 3; }
-      .title { fill: #0f172a; font-size: 26px; font-weight: 700; }
-      .subtitle { font-size: 13px; fill: #64748b; }
-      .version-label { fill: #ffffff; font-size: 13px; font-weight: 600; }
-      .layer-label { font-size: 9.5px; letter-spacing: 1.15px; fill: #64748b; }
-      .heading { font-size: 17px; font-weight: 700; }
-      .node-title { font-size: 14px; font-weight: 700; }
-      .subheading, .label { font-size: 11.5px; font-weight: 700; }
-      .body { font-size: 11.5px; }
-      .detail { font-size: 10.5px; fill: #475569; }
-      .muted { fill: #64748b; }
-      .blue-text { fill: #1e40af; }
-      .blue-detail { fill: #1d4ed8; }
-      .cyan-text { fill: #164e63; }
-      .amber-text { fill: #92400e; }
-      .purple-text { fill: #6b21a8; }
-      .federation-text { fill: #991b1b; }
-      .code { font-family: ui-monospace, Consolas, "Microsoft YaHei", monospace; }
-      .flow { stroke: #94a3b8; stroke-width: 1.5; marker-end: url(#arrow); }
-      .boundary { stroke: #cbd5e1; stroke-dasharray: 6 6; }
-      .footer { fill: #64748b; font-size: 10px; }
-    </style>
+    <marker id="arrow-rust-dark" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#c2410c"/>
+    </marker>
+    <marker id="arrow-go" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#0891b2"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrow-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#e11d48"/>
+    </marker>
+    <marker id="arrow-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="#7c3aed"/>
+    </marker>
   </defs>
-  <rect x="0" y="0" width="1200" height="1120" rx="18" class="canvas"/>
-  <rect x="0.5" y="0.5" width="1199" height="1119" rx="18" class="frame"/>
-  <text x="48" y="52" class="title">DeepSeek Infra</text>
-  <text x="48" y="76" class="subtitle">本地优先的 Agentic AI 基础设施 · 82 个生产与客户端域 · Rust 60 · Go 21 · TypeScript 1</text>
-  <rect x="1070" y="34" width="82" height="28" rx="14" class="version"/>
-  <text x="1111" y="53" class="version-label" text-anchor="middle">v5.0.0</text>
 
+  <!-- Self-contained light card: crisp on both GitHub Light and Dark themes -->
+  <rect x="0" y="0" width="1280" height="1256" rx="18" fill="#ffffff"/>
+
+  <!-- BAND 0: HEADER BANNER -->
+  <g clip-path="url(#header-clip)">
+    <rect x="0" y="0" width="1280" height="88" fill="url(#header-bg)"/>
+    <line x1="0" y1="87.5" x2="1280" y2="87.5" stroke="#334155" stroke-width="1"/>
+  </g>
+  <text x="36" y="40" font-size="25" font-weight="700" fill="#ffffff" letter-spacing="-0.3">DeepSeek Infra</text>
+  <text x="36" y="65" font-size="12.5" fill="#cbd5e1">本地优先的 Agentic AI 基础设施 — 82 个生产与客户端域（Rust 60 · Go 21 · TypeScript 1）</text>
+
+  <!-- Header GA badges -->
+  <g font-size="11.5" font-weight="600" text-anchor="middle">
+    <rect x="866" y="29" width="146" height="28" rx="14" fill="#134e4a" stroke="#2dd4bf" stroke-width="1"/>
+    <text x="939" y="47.5" fill="#ccfbf1">82/82 原生运行域</text>
+
+    <rect x="1020" y="29" width="124" height="28" rx="14" fill="#1e3a8a" stroke="#60a5fa" stroke-width="1"/>
+    <text x="1082" y="47.5" fill="#dbeafe">零 Python 生产</text>
+
+    <rect x="1152" y="29" width="92" height="28" rx="14" fill="#0284c7"/>
+    <text x="1198" y="47.5" font-size="12" font-weight="700" fill="#ffffff">v5.0.0 GA</text>
+  </g>
+
+  <!-- BAND 1: CLIENTS, MULTI-PLATFORM SHELLS & STANDARD PROTOCOL INTEROP -->
   <g id="clients">
-    <rect x="48" y="96" width="1104" height="66" rx="10" class="neutral-band"/>
-    <text x="64" y="113" class="layer-label">客户端 · REACT 前端与标准协议接入</text>
-    <rect x="64" y="120" width="138" height="32" rx="7" class="neutral-card"/>
-    <text x="133" y="140" class="body" text-anchor="middle">React 应用 · /</text>
-    <rect x="210" y="120" width="144" height="32" rx="7" class="blue-panel"/>
-    <text x="282" y="140" class="body blue-detail" text-anchor="middle">工作区 API · /api</text>
-    <rect x="362" y="120" width="140" height="32" rx="7" class="neutral-card"/>
-    <text x="432" y="140" class="body" text-anchor="middle">桌面 WebView</text>
-    <rect x="510" y="120" width="124" height="32" rx="7" class="neutral-card"/>
-    <text x="572" y="140" class="body" text-anchor="middle">Android APK</text>
-    <rect x="642" y="120" width="154" height="32" rx="7" class="blue-panel"/>
-    <text x="719" y="140" class="body blue-detail" text-anchor="middle">OpenAI SDK → /v1</text>
-    <rect x="804" y="120" width="156" height="32" rx="7" class="blue-panel"/>
-    <text x="882" y="140" class="body blue-detail" text-anchor="middle">MCP 客户端 → /mcp</text>
-    <rect x="968" y="120" width="168" height="32" rx="7" class="blue-panel"/>
-    <text x="1052" y="140" class="body blue-detail" text-anchor="middle">A2A 节点 → /a2a</text>
-    <text x="616" y="179" class="detail muted">HTTP · SSE 流式传输 · OpenAI / MCP / A2A</text>
+    <rect x="36" y="104" width="1208" height="80" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+    <text x="52" y="123" font-size="10.5" font-weight="700" letter-spacing="1.2" fill="#64748b">客户端 · 零 PYTHON 多端原生壳与标准协议互操作</text>
+
+    <g text-anchor="middle">
+      <rect x="52" y="133" width="186" height="40" rx="8" fill="#ffffff" stroke="#cbd5e1" filter="url(#card-shadow)"/>
+      <text x="145" y="149.5" font-size="12" font-weight="700" fill="#0f172a">React + Vite 前端</text>
+      <text x="145" y="165" font-size="10.5" fill="#64748b">/ · /ui/ · PWA · Trace 视图</text>
+
+      <rect x="250" y="133" width="186" height="40" rx="8" fill="#ffffff" stroke="#cbd5e1" filter="url(#card-shadow)"/>
+      <text x="343" y="149.5" font-size="12" font-weight="700" fill="#0f172a">原生桌面应用</text>
+      <text x="343" y="165" font-size="10.5" fill="#64748b">Win WebView2 · macOS</text>
+
+      <rect x="448" y="133" width="186" height="40" rx="8" fill="#ffffff" stroke="#cbd5e1" filter="url(#card-shadow)"/>
+      <text x="541" y="149.5" font-size="12" font-weight="700" fill="#0f172a">原生 Android APK</text>
+      <text x="541" y="165" font-size="10.5" fill="#64748b">arm64 / x86_64 · ML Kit OCR</text>
+
+      <rect x="646" y="133" width="186" height="40" rx="8" fill="#eff6ff" stroke="#93c5fd" filter="url(#card-shadow)"/>
+      <text x="739" y="149.5" font-size="12" font-weight="700" fill="#1d4ed8">OpenAI 兼容 SDK</text>
+      <text x="739" y="165" font-size="10.5" fill="#3b82f6">POST /v1 · GET /v1/models</text>
+
+      <rect x="844" y="133" width="186" height="40" rx="8" fill="#eff6ff" stroke="#93c5fd" filter="url(#card-shadow)"/>
+      <text x="937" y="149.5" font-size="12" font-weight="700" fill="#1d4ed8">MCP 客户端</text>
+      <text x="937" y="165" font-size="10.5" fill="#3b82f6">POST /mcp · JSON-RPC 2.0</text>
+
+      <rect x="1042" y="133" width="186" height="40" rx="8" fill="#eff6ff" stroke="#93c5fd" filter="url(#card-shadow)"/>
+      <text x="1135" y="149.5" font-size="12" font-weight="700" fill="#1d4ed8">A2A Agent 节点</text>
+      <text x="1135" y="165" font-size="10.5" fill="#3b82f6">/.well-known · POST /a2a</text>
+    </g>
+
+    <!-- Connector 1: Clients -> Rust Public Edge -->
+    <line x1="236" y1="184" x2="236" y2="216" stroke="#ea580c" stroke-width="2" marker-end="url(#arrow-rust)"/>
+    <rect x="252" y="191" width="510" height="22" rx="11" fill="#fff7ed" stroke="#fdba74"/>
+    <text x="507" y="206" font-size="11" font-weight="600" fill="#9a3412" text-anchor="middle">单一公开监听入口 :8000 · HTTP / SSE 流式传输 · JSON-RPC 2.0 · 本地 Bearer 鉴权</text>
   </g>
 
+  <!-- BAND 2 & BAND 3: NATIVE PRODUCTION RUNTIME + EXCLUSIVE PERSISTENCE -->
   <g id="native-runtime">
-    <rect id="runtime-boundary" x="48" y="190" width="1104" height="331" rx="12" class="neutral-band"/>
-    <text x="64" y="211" class="node-title">原生生产运行时</text>
-    <text x="1136" y="211" class="detail code muted" text-anchor="end">DEEPSEEK_RUNTIME_MODE=python_disabled</text>
-    <line x1="600" y1="162" x2="600" y2="222" class="flow"/>
+    <rect id="runtime-boundary" x="36" y="220" width="1208" height="458" rx="14" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
+
+    <!-- Supervisor Bar: deepseek-launch -->
+    <g id="deployment">
+      <g clip-path="url(#supervisor-bar-clip)">
+        <rect x="36" y="220" width="1208" height="38" fill="url(#supervisor-bg)"/>
+        <line x1="36" y1="257.5" x2="1244" y2="257.5" stroke="#cbd5e1" stroke-width="1"/>
+      </g>
+      <rect x="52" y="228" width="170" height="22" rx="6" fill="#0f172a"/>
+      <text x="137" y="243" font-size="11" font-weight="700" fill="#ffffff" text-anchor="middle">deepseek-launch (Go)</text>
+      <text x="234" y="243" font-size="10.8" font-weight="600" fill="#334155">Linux · Win · macOS · Android (CGO_ENABLED=0) · 统一监管 deepseek-gateway + deepseekd + deepseek-worker · DEEPSEEK_RUNTIME_MODE=python_disabled</text>
+    </g>
+
+    <!-- PILLAR A: RUST PUBLIC EDGE, DATA & SECURITY PLANE -->
     <g id="gateway">
-      <rect x="64" y="224" width="664" height="282" rx="10" class="blue-panel"/>
-      <rect x="64" y="224" width="6" height="282" rx="3" class="blue-accent"/>
-      <text x="88" y="251" class="heading blue-text">Rust 网关</text>
-      <text x="88" y="273" class="node-title blue-text">deepseek-gateway · :8000</text>
-      <text x="88" y="292" class="body blue-detail">公开入口 · HTTP / SSE</text>
-      <text x="88" y="320" class="subheading blue-text">客户端与协议</text>
-      <text x="88" y="343" class="body blue-text">• React / TypeScript UI · /</text>
-      <text x="88" y="366" class="body blue-text">• 工作区 API · /api</text>
-      <text x="88" y="389" class="body blue-text">• OpenAI 兼容端点 · /v1</text>
-      <text x="88" y="412" class="body blue-text">• MCP · /mcp 与 A2A · /a2a</text>
-      <text x="88" y="435" class="body blue-text">• 身份认证与访问策略</text>
-      <text x="405" y="320" class="subheading blue-text">模型与数据服务</text>
-      <text x="405" y="343" class="body blue-text">• 模型路由 · DeepSeek / 兼容 API / Ollama</text>
-      <text x="405" y="366" class="body blue-text">• RAG 与本地检索</text>
-      <text x="405" y="389" class="body blue-text">• 工作区与媒体</text>
-      <text x="405" y="412" class="body blue-text">• Rust 浏览器引擎 · CDP</text>
-      <text x="405" y="435" class="body blue-text">• SSE 流式响应</text>
+      <g filter="url(#card-shadow)">
+        <rect x="52" y="272" width="368" height="390" rx="12" fill="#fff7ed"/>
+        <rect x="52" y="272" width="368" height="6" fill="#ea580c" clip-path="url(#pillar-a-clip)"/>
+        <rect x="52" y="272" width="368" height="390" rx="12" fill="none" stroke="#fb923c" stroke-width="1.5"/>
+      </g>
+      <text x="66" y="297" font-size="14.5" font-weight="700" fill="#9a3412">Rust 公开边缘与数据面</text>
+      <rect x="330" y="282" width="76" height="20" rx="10" fill="#ea580c"/>
+      <text x="368" y="295.5" font-size="10.5" font-weight="700" fill="#ffffff" text-anchor="middle">:8000 边缘</text>
+      <text x="66" y="314" font-size="11" fill="#c2410c">deepseek-gateway (Axum) · 单一公开 HTTP / SSE 入口</text>
+
+      <!-- A1: LLM Gateway & Safety -->
+      <rect x="64" y="325" width="344" height="74" rx="8" fill="#ffffff" stroke="#fed7aa"/>
+      <text x="76" y="343" font-size="12" font-weight="700" fill="#9a3412">LLM 网关 · 上下文与污点防火墙</text>
+      <text x="76" y="360" font-size="11" fill="#475569">• OpenAI /v1 · SSE 流式 · 策略模型路由与级联</text>
+      <text x="76" y="375" font-size="11" fill="#475569">• 前缀缓存 Context Engine · Prompt 注入与凭据外泄拦截</text>
+      <text x="76" y="390" font-size="11" fill="#475569">• 优先级请求队列 · 背压卸载 · DLQ · 预算账本</text>
+
+      <!-- A2: MCP, RAG & Workspace -->
+      <rect x="64" y="407" width="344" height="74" rx="8" fill="#ffffff" stroke="#fed7aa"/>
+      <text x="76" y="425" font-size="12" font-weight="700" fill="#9a3412">MCP 工具中心 · 本地 RAG 与工作台</text>
+      <text x="76" y="442" font-size="11" fill="#475569">• deepseek-mcp：JSON-RPC（17 工具 · 资源 · 提示词）</text>
+      <text x="76" y="457" font-size="11" fill="#475569">• deepseek-rag：BM25 + sqlite-vec · f64le 紧凑二进制</text>
+      <text x="76" y="472" font-size="11" fill="#475569">• Workspace Core · 多模态媒体库 · 静态前端 (static/ui/)</text>
+
+      <!-- A3: Policy, Browser & Observability -->
+      <rect x="64" y="489" width="344" height="74" rx="8" fill="#ffffff" stroke="#fed7aa"/>
+      <text x="76" y="507" font-size="12" font-weight="700" fill="#9a3412">安全策略 · 受控浏览器与可观测性</text>
+      <text x="76" y="524" font-size="11" fill="#475569">• deepseek-policy：URL/SSRF、路径越界与能力切片门控</text>
+      <text x="76" y="539" font-size="11" fill="#475569">• deepseek-browser：受控 WebSocket CDP 浏览器引擎</text>
+      <text x="76" y="554" font-size="11" fill="#475569">• OpenTelemetry 链路追踪 · /metrics · /healthz · /readyz</text>
+
+      <!-- A4: Writer Authority Callout -->
+      <rect x="64" y="573" width="344" height="77" rx="8" fill="#ffedd5" stroke="#fb923c"/>
+      <text x="76" y="591" font-size="11.5" font-weight="700" fill="#9a3412">权威数据面写入者（40 个持久数据域）</text>
+      <text x="76" y="608" font-size="10.5" fill="#7c2d12">• 经 .workspace-mutation.lock 串行写入（严禁双写）</text>
+      <text x="76" y="623" font-size="10.5" fill="#7c2d12">• 非 python_disabled 模式触发 409 机械拒写守卫</text>
+      <text x="76" y="638" font-size="10.5" fill="#7c2d12">• /api/* 与控制 RPC 经回环通道代理至 Go deepseekd</text>
     </g>
+
+    <!-- CHANNEL A <-> B: CONTROL PROXY -->
+    <g id="gateway-control" text-anchor="middle">
+      <text x="448" y="420" font-size="10" font-weight="700" fill="#0e7490">HTTP /</text>
+      <text x="448" y="432" font-size="10" font-weight="700" fill="#0e7490">Bearer</text>
+      <text x="448" y="443" font-size="9" fill="#475569">/api/*</text>
+      <line x1="422" y1="452" x2="472" y2="452" stroke="#0891b2" stroke-width="1.8" marker-end="url(#arrow-go)"/>
+      <line x1="474" y1="468" x2="424" y2="468" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow-slate)"/>
+      <text x="448" y="484" font-size="9.5" font-weight="600" fill="#334155">gRPC /</text>
+      <text x="448" y="496" font-size="9.5" font-weight="600" fill="#334155">mTLS</text>
+      <text x="448" y="508" font-size="9" fill="#64748b">:8091</text>
+    </g>
+
+    <!-- PILLAR B: GO AUTHORITATIVE CONTROL PLANE -->
     <g id="control">
-      <rect x="808" y="224" width="328" height="121" rx="10" class="cyan-panel"/>
-      <rect x="808" y="224" width="5" height="121" rx="2.5" class="cyan-accent"/>
-      <text x="828" y="247" class="node-title cyan-text">Go 权威控制面</text>
-      <text x="828" y="266" class="body code cyan-text">deepseekd · CGO_ENABLED=0</text>
-      <text x="828" y="285" class="body cyan-text">• :8090 · 内部 HTTP</text>
-      <text x="828" y="303" class="body cyan-text">• :8091 · 控制 RPC　:8092 · A2A RPC</text>
-      <text x="828" y="321" class="body cyan-text">• 调度 · 租约 · 授权 · 灾备编排</text>
+      <g filter="url(#card-shadow)">
+        <rect x="476" y="272" width="340" height="390" rx="12" fill="#ecfeff"/>
+        <rect x="476" y="272" width="340" height="6" fill="#0891b2" clip-path="url(#pillar-b-clip)"/>
+        <rect x="476" y="272" width="340" height="390" rx="12" fill="none" stroke="#22d3ee" stroke-width="1.5"/>
+      </g>
+      <text x="490" y="297" font-size="14.5" font-weight="700" fill="#155e75">Go 权威控制面</text>
+      <rect x="676" y="282" width="128" height="20" rx="10" fill="#0891b2"/>
+      <text x="740" y="295.5" font-size="10" font-weight="700" fill="#ffffff" text-anchor="middle">:8090 · :8091 · :8092</text>
+      <text x="490" y="314" font-size="11" fill="#0e7490">deepseekd (CGO_ENABLED=0) · 21 个控制域</text>
+
+      <!-- B1: Agent DAG & A2A -->
+      <rect x="488" y="325" width="316" height="74" rx="8" fill="#ffffff" stroke="#a5f3fc"/>
+      <text x="500" y="343" font-size="12" font-weight="700" fill="#155e75">Agent DAG 与 A2A 生命周期</text>
+      <text x="500" y="360" font-size="11" fill="#475569">• Planner → 同层并行 Worker → Critic → Synth</text>
+      <text x="500" y="375" font-size="11" fill="#475569">• 控制 RPC (:8091) · A2A RPC (:8092) · 断点恢复</text>
+      <text x="500" y="390" font-size="11" fill="#475569">• 自动化与任务控制器 · 配置与进程生命周期</text>
+
+      <!-- B2: Scheduling, Fencing & Resilience -->
+      <rect x="488" y="407" width="316" height="74" rx="8" fill="#ffffff" stroke="#a5f3fc"/>
+      <text x="500" y="425" font-size="12" font-weight="700" fill="#155e75">围栏调度 · 自治韧性与预测控制</text>
+      <text x="500" y="442" font-size="11" fill="#475569">• 策略与目标注册表 · 备份与多波次调度器</text>
+      <text x="500" y="457" font-size="11" fill="#475569">• 可续租 Lease · Action 账本 · 纪元权威推进</text>
+      <text x="500" y="472" font-size="11" fill="#475569">• 风险债务 · Fleet SLO · 容量预测 · 容灾编排</text>
+
+      <!-- B3: Federation Control -->
+      <rect x="488" y="489" width="316" height="74" rx="8" fill="#ffffff" stroke="#a5f3fc"/>
+      <text x="500" y="507" font-size="12" font-weight="700" fill="#155e75">联邦控制面与准入授权</text>
+      <text x="500" y="524" font-size="11" fill="#475569">• 运维固定对端信任注册表（显式拒绝 TOFU）</text>
+      <text x="500" y="539" font-size="11" fill="#475569">• 会话与范围受限 Ingress Grant 生命周期</text>
+      <text x="500" y="554" font-size="11" fill="#475569">• 传输控制账本 · 真实崩溃后的单 Effect 接管</text>
+
+      <!-- B4: Control Authority Callout -->
+      <rect x="488" y="573" width="316" height="77" rx="8" fill="#cffafe" stroke="#22d3ee"/>
+      <text x="500" y="591" font-size="11.5" font-weight="700" fill="#155e75">权威控制存储与 Fail-Closed 约束</text>
+      <text x="500" y="608" font-size="10.5" fill="#164e63">• 独占写入 go-control/ SQLite（零跨语言共享写）</text>
+      <text x="500" y="623" font-size="10.5" fill="#164e63">• 唯一合法推进 executionEpoch 纪元</text>
+      <text x="500" y="638" font-size="10.5" fill="#164e63">• Go 堆内存零私钥（签名全部委托 Rust 执行）</text>
     </g>
+
+    <!-- CHANNEL B <-> C: VERSIONED gRPC / PROTOBUF -->
+    <g id="control-worker" text-anchor="middle">
+      <text x="846" y="420" font-size="10.5" font-weight="700" fill="#0f172a">gRPC</text>
+      <text x="846" y="433" font-size="9.5" font-weight="600" fill="#0e7490">proto/*/v1</text>
+      <line x1="818" y1="448" x2="872" y2="448" stroke="#0891b2" stroke-width="2" marker-end="url(#arrow-go)"/>
+      <line x1="874" y1="464" x2="820" y2="464" stroke="#ea580c" stroke-width="2" marker-end="url(#arrow-rust)"/>
+      <text x="846" y="481" font-size="9.5" font-weight="700" fill="#9a3412">actionId</text>
+      <text x="846" y="493" font-size="9.5" font-weight="700" fill="#9a3412">+ epoch</text>
+      <text x="846" y="506" font-size="9.5" fill="#64748b">零 CGO</text>
+    </g>
+
+    <!-- PILLAR C: RUST EXECUTION WORKER, STORAGE & CRYPTO VAULT -->
     <g id="worker">
-      <rect x="808" y="381" width="328" height="125" rx="10" class="amber-panel"/>
-      <rect x="808" y="381" width="5" height="125" rx="2.5" class="amber-accent"/>
-      <text x="828" y="402" class="node-title amber-text">Rust 执行面</text>
-      <text x="828" y="421" class="body code amber-text">deepseek-worker · :50052 · gRPC</text>
-      <text x="828" y="440" class="body amber-text">• Agent 节点 · 存储操作 · 加密备份</text>
-      <text x="828" y="458" class="body amber-text">• 签名授权 · 数据传输与修复</text>
-      <text x="828" y="482" class="body code amber-text">actionId + executionEpoch</text>
+      <g filter="url(#card-shadow)">
+        <rect x="876" y="272" width="352" height="390" rx="12" fill="#fff7ed"/>
+        <rect x="876" y="272" width="352" height="6" fill="#c2410c" clip-path="url(#pillar-c-clip)"/>
+        <rect x="876" y="272" width="352" height="390" rx="12" fill="none" stroke="#fb923c" stroke-width="1.5"/>
+      </g>
+      <text x="890" y="297" font-size="14.5" font-weight="700" fill="#9a3412">Rust 执行面与密码金库</text>
+      <rect x="1132" y="282" width="82" height="20" rx="10" fill="#c2410c"/>
+      <text x="1173" y="295.5" font-size="10.5" font-weight="700" fill="#ffffff" text-anchor="middle">:50052 gRPC</text>
+      <text x="890" y="314" font-size="10.8" fill="#c2410c">deepseek-worker · gRPC / Protobuf v1 · 字节搬运与金库</text>
+
+      <!-- C1: Admission Fencing & Effect Journal -->
+      <rect x="888" y="325" width="328" height="74" rx="8" fill="#ffffff" stroke="#fed7aa"/>
+      <text x="900" y="343" font-size="12" font-weight="700" fill="#9a3412">纪元准入围栏与 Effect 账本</text>
+      <text x="900" y="360" font-size="11" fill="#475569">• 严格校验 actionId + executionEpoch 精确匹配</text>
+      <text x="900" y="375" font-size="11" fill="#475569">• 拒绝 STALE_EXECUTION_EPOCH / FENCE_MISMATCH</text>
+      <text x="900" y="390" font-size="11" fill="#475569">• 未知远端副作用稳态落盘 EFFECT_UNKNOWN</text>
+
+      <!-- C2: Storage, Transfer, FastCDC & Age -->
+      <rect x="888" y="407" width="328" height="74" rx="8" fill="#ffffff" stroke="#fed7aa"/>
+      <text x="900" y="425" font-size="12" font-weight="700" fill="#9a3412">零拷贝存储 · FastCDC 与 Age 加密</text>
+      <text x="900" y="442" font-size="11" fill="#475569">• deepseek-storage / -transfer：直连 S3 / MinIO 流式</text>
+      <text x="900" y="457" font-size="11" fill="#475569">• deepseek-backup：FastCDC v3 扫描 · 投影式恢复</text>
+      <text x="900" y="472" font-size="11" fill="#475569">• backup-crypto：标准流式随机化 Age v1 加密</text>
+
+      <!-- C3: Federation Vault & Proofs -->
+      <rect x="888" y="489" width="328" height="74" rx="8" fill="#ffffff" stroke="#fed7aa"/>
+      <text x="900" y="507" font-size="12" font-weight="700" fill="#9a3412">Ed25519 私钥托管与证明验证</text>
+      <text x="900" y="524" font-size="11" fill="#475569">• deepseek-federation：联邦私钥严格留存于 Rust</text>
+      <text x="900" y="539" font-size="11" fill="#475569">• deepseek-proof：Receipt v4 · Commit v4 · 默克尔链</text>
+      <text x="900" y="554" font-size="11" fill="#475569">• 字节级核验 object-set-v1 与 evidence-proof-v2</text>
+
+      <!-- C4: 15-Crate Inventory -->
+      <rect x="888" y="573" width="328" height="77" rx="8" fill="#ffedd5" stroke="#fb923c"/>
+      <text x="900" y="591" font-size="11.5" font-weight="700" fill="#9a3412">Rust 15-Crate 工作区（Edition 2024 · 60 生产域）</text>
+      <text x="900" y="608" font-size="10.5" fill="#7c2d12">gateway · worker · protocol · core · policy · mcp · rag</text>
+      <text x="900" y="623" font-size="10.5" fill="#7c2d12">browser · backup · backup-crypto · storage · transfer</text>
+      <text x="900" y="638" font-size="10.5" fill="#7c2d12">federation · proof · stateless-mcp</text>
     </g>
-    <g id="gateway-control">
-      <text x="768" y="267" class="detail" text-anchor="middle">HTTP / Bearer</text>
-      <line x1="728" y1="275" x2="807" y2="275" class="flow"/>
-      <text x="768" y="306" class="detail" text-anchor="middle">gRPC / mTLS</text>
-      <line x1="728" y1="314" x2="807" y2="314" class="flow"/>
+
+    <!-- CONNECTOR 2: COLUMN-ALIGNED SINGLE-WRITER ARROWS -->
+    <g font-size="10" font-weight="600">
+      <line x1="236" y1="678" x2="236" y2="701" stroke="#ea580c" stroke-width="2" marker-end="url(#arrow-rust)"/>
+      <text x="246" y="694" fill="#c2410c">独占读写 · 40 .dot-dirs</text>
+
+      <line x1="646" y1="678" x2="646" y2="701" stroke="#0891b2" stroke-width="2" marker-end="url(#arrow-go)"/>
+      <text x="656" y="694" fill="#0e7490">独占 SQLite 写权</text>
+
+      <line x1="1052" y1="678" x2="1052" y2="701" stroke="#c2410c" stroke-width="2" marker-end="url(#arrow-rust-dark)"/>
+      <text x="1062" y="694" fill="#9a3412">独占 Effect 与金库落盘</text>
     </g>
-    <g id="control-worker">
-      <line x1="972" y1="345" x2="972" y2="379" class="flow"/>
-      <text x="986" y="367" class="detail">gRPC / Protobuf v1</text>
-    </g>
+
+    <!-- BAND 3: LOCAL PRIVATE PERSISTENCE (ONE TABLE, ONE WRITER) -->
     <g id="persistent-state">
-      <rect x="48" y="738" width="1104" height="105" rx="10" class="neutral-band"/>
-      <text x="64" y="757" class="layer-label">本地数据与持久化层 · 每张表由所属进程独占写入</text>
+      <rect x="36" y="705" width="1208" height="190" rx="12" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1"/>
+      <text x="52" y="724" font-size="10.5" font-weight="700" letter-spacing="1.2" fill="#475569">本地私有持久化层 · 单表单一权威写入者（严禁跨语言共享 SQLite 写权）</text>
+
+      <!-- Column 1: Rust Edge Stores -->
       <g id="workspace-state">
-        <rect x="64" y="768" width="348" height="57" rx="8" class="blue-panel"/>
-        <text x="238" y="791" class="label" text-anchor="middle">工作区状态</text>
-        <text x="238" y="810" class="detail" text-anchor="middle">Rust 网关 · 40 个持久数据域</text>
+        <rect x="52" y="734" width="368" height="116" rx="9" fill="#ffffff"/>
+        <rect x="52" y="734" width="368" height="5" fill="#ea580c" clip-path="url(#store-a-clip)"/>
+        <rect x="52" y="734" width="368" height="116" rx="9" fill="none" stroke="#fb923c"/>
+        <text x="64" y="753" font-size="11.5" font-weight="700" fill="#9a3412">工作区状态 · Rust 40 个持久数据域</text>
+
+        <rect x="64" y="762" width="168" height="36" rx="6" fill="#fff7ed" stroke="#fed7aa"/>
+        <text x="148" y="777" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">本地 RAG (.local-rag)</text>
+        <text x="148" y="791" font-size="9.5" fill="#64748b" text-anchor="middle">BM25 + sqlite-vec · 引用溯源</text>
+
+        <rect x="240" y="762" width="168" height="36" rx="6" fill="#fff7ed" stroke="#fed7aa"/>
+        <text x="324" y="777" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">长期记忆与语义缓存</text>
+        <text x="324" y="791" font-size="9.5" fill="#64748b" text-anchor="middle">.memory · .semantic-cache</text>
+
+        <rect x="64" y="805" width="168" height="36" rx="6" fill="#fff7ed" stroke="#fed7aa"/>
+        <text x="148" y="820" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">工作区与媒体产物</text>
+        <text x="148" y="834" font-size="9.5" fill="#64748b" text-anchor="middle">.projects · .generated · .media</text>
+
+        <rect x="240" y="805" width="168" height="36" rx="6" fill="#fff7ed" stroke="#fed7aa"/>
+        <text x="324" y="820" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">追踪、审计与预算队列</text>
+        <text x="324" y="834" font-size="9.5" fill="#64748b" text-anchor="middle">.traces · .tool-audit · .budget</text>
       </g>
+
+      <!-- Column 2: Go Control Store -->
       <g id="control-state">
-        <rect x="426" y="768" width="348" height="57" rx="8" class="cyan-panel"/>
-        <text x="600" y="791" class="label" text-anchor="middle">go-control/ · SQLite</text>
-        <text x="600" y="810" class="detail" text-anchor="middle">Go 控制面 · 21 个控制域</text>
+        <rect x="476" y="734" width="340" height="116" rx="9" fill="#ffffff"/>
+        <rect x="476" y="734" width="340" height="5" fill="#0891b2" clip-path="url(#store-b-clip)"/>
+        <rect x="476" y="734" width="340" height="116" rx="9" fill="none" stroke="#22d3ee"/>
+        <text x="488" y="753" font-size="11.5" font-weight="700" fill="#155e75">go-control/ · SQLite (21 个 Go 控制域)</text>
+
+        <rect x="488" y="762" width="154" height="36" rx="6" fill="#ecfeff" stroke="#a5f3fc"/>
+        <text x="565" y="777" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">策略与目标注册表</text>
+        <text x="565" y="791" font-size="9.5" fill="#64748b" text-anchor="middle">期望状态 · 配置与切面</text>
+
+        <rect x="650" y="762" width="154" height="36" rx="6" fill="#ecfeff" stroke="#a5f3fc"/>
+        <text x="727" y="777" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">Agent DAG 与 A2A</text>
+        <text x="727" y="791" font-size="9.5" fill="#64748b" text-anchor="middle">执行图状态 · 自动化任务</text>
+
+        <rect x="488" y="805" width="154" height="36" rx="6" fill="#ecfeff" stroke="#a5f3fc"/>
+        <text x="565" y="820" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">Action 账本与 Lease</text>
+        <text x="565" y="834" font-size="9.5" fill="#64748b" text-anchor="middle">纪元围栏 · 多波次调度</text>
+
+        <rect x="650" y="805" width="154" height="36" rx="6" fill="#ecfeff" stroke="#a5f3fc"/>
+        <text x="727" y="820" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">风险、SLO 与联邦授权</text>
+        <text x="727" y="834" font-size="9.5" fill="#64748b" text-anchor="middle">容量预测 · 对端信任表</text>
       </g>
+
+      <!-- Column 3: Rust Worker & Crypto Stores -->
       <g id="worker-state">
-        <rect x="788" y="768" width="348" height="57" rx="8" class="amber-panel"/>
-        <text x="962" y="791" class="label" text-anchor="middle">Worker 状态</text>
-        <text x="962" y="810" class="detail" text-anchor="middle">Rust worker · 授权与执行日志</text>
+        <rect x="876" y="734" width="352" height="116" rx="9" fill="#ffffff"/>
+        <rect x="876" y="734" width="352" height="5" fill="#c2410c" clip-path="url(#store-c-clip)"/>
+        <rect x="876" y="734" width="352" height="116" rx="9" fill="none" stroke="#fb923c"/>
+        <text x="888" y="753" font-size="11.5" font-weight="700" fill="#9a3412">Worker 状态 · 授权与执行日志、私钥金库</text>
+
+        <rect x="888" y="762" width="160" height="36" rx="6" fill="#fff7ed" stroke="#fed7aa"/>
+        <text x="968" y="777" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">Effect 账本与检查点</text>
+        <text x="968" y="791" font-size="9.5" fill="#64748b" text-anchor="middle">数据面副作用状态记录</text>
+
+        <rect x="1056" y="762" width="160" height="36" rx="6" fill="#fff7ed" stroke="#fed7aa"/>
+        <text x="1136" y="777" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">加密备份与容灾 (.backups)</text>
+        <text x="1136" y="791" font-size="9.5" fill="#64748b" text-anchor="middle">object-set-v1 · 索引 · 暂存</text>
+
+        <rect x="888" y="805" width="160" height="36" rx="6" fill="#fff7ed" stroke="#fed7aa"/>
+        <text x="968" y="820" font-size="11" font-weight="600" fill="#0f172a" text-anchor="middle">运行日志与 A2A 快照</text>
+        <text x="968" y="834" font-size="9.5" fill="#64748b" text-anchor="middle">.agent-runs · .a2a · .browser</text>
+
+        <rect x="1056" y="805" width="160" height="36" rx="6" fill="#fef2f2" stroke="#fca5a5"/>
+        <text x="1136" y="820" font-size="11" font-weight="700" fill="#991b1b" text-anchor="middle">Ed25519 私钥金库</text>
+        <text x="1136" y="834" font-size="9.5" fill="#b91c1c" text-anchor="middle">.federation · 仅 Rust 托管</text>
       </g>
+
+      <!-- Mechanical Invariants Ribbon -->
+      <rect x="52" y="858" width="1176" height="27" rx="7" fill="#ecfdf5" stroke="#6ee7b7"/>
+      <text x="640" y="875.5" font-size="11" font-weight="600" fill="#065f46" text-anchor="middle">机器强制不变量：单表单一权威写入者  ·  actionId + executionEpoch 全链路围栏  ·  gRPC / Protobuf v1  ·  冻结契约 object-set-v1 / Receipt v4 / Commit v4</text>
     </g>
   </g>
 
-  <g id="deployment">
-    <rect x="48" y="531" width="760" height="51" rx="8" class="neutral-card"/>
-    <text x="64" y="550" class="node-title blue-text">原生部署 · deepseek-launch</text>
-    <text x="64" y="570" class="body">Linux / Docker · Windows · macOS · Android</text>
-    <text x="418" y="570" class="detail">Go 启动器监督网关、控制面和 worker</text>
+  <!-- BAND 4: SIGNED FEDERATION DR & OPTIONAL STATELESS MCP SCALE-OUT -->
+  <g id="federation">
+    <rect x="36" y="910" width="788" height="162" rx="12" fill="#fff1f2" stroke="#fda4af" stroke-width="1"/>
+    <text x="52" y="930" font-size="10.5" font-weight="700" letter-spacing="1.1" fill="#be123c">签名联邦与跨 FLEET 灾难恢复 · 双向 ED25519 信任 · 无全局共识</text>
+    <text x="52" y="946" font-size="10.5" fill="#881337">运维固定根信任（拒绝 TOFU）· 接收端受控签发 Ingress · 异地纯密文托管 · 可验证隔离容灾恢复</text>
+
+    <g id="fleet-source">
+      <rect x="52" y="958" width="216" height="100" rx="8" fill="#ffffff" stroke="#fda4af"/>
+      <text x="64" y="977" font-size="11.5" font-weight="700" fill="#9f1239">Fleet A · 主权源端</text>
+      <text x="64" y="995" font-size="10" fill="#475569">• deepseek-federation-node (Rust)</text>
+      <text x="64" y="1013" font-size="10" fill="#475569">• Go Authority A · 传输控制账本</text>
+      <text x="64" y="1031" font-size="10" fill="#475569">• MinIO A1 + A2（独立本地耐久）</text>
+      <text x="64" y="1048" font-size="9.5" fill="#9f1239" font-weight="600">Ed25519 私钥仅留存于 Rust</text>
+    </g>
+
+    <line x1="270" y1="998" x2="294" y2="998" stroke="#e11d48" stroke-width="1.6" marker-end="url(#arrow-rose)"/>
+    <line x1="295" y1="1018" x2="271" y2="1018" stroke="#e11d48" stroke-width="1.6" marker-end="url(#arrow-rose)"/>
+
+    <g id="federation-transfer">
+      <rect x="297" y="958" width="266" height="100" rx="8" fill="#ffe4e6" stroke="#fb7185"/>
+      <text x="430" y="977" font-size="11.5" font-weight="700" fill="#be123c" text-anchor="middle">签名握手与范围受控 Ingress</text>
+      <text x="430" y="997" font-size="10.2" fill="#881337" text-anchor="middle">1. 挑战 / 就绪握手 ↔ 签发 Ingress Grant</text>
+      <text x="430" y="1015" font-size="10.2" fill="#881337" text-anchor="middle">2. 流式随机化 Age 密文 object-set-v1</text>
+      <text x="430" y="1033" font-size="10.2" fill="#881337" text-anchor="middle">3. Receipt v4 + Commit v4 + 签名取证</text>
+      <text x="430" y="1049" font-size="9.5" fill="#9f1239" text-anchor="middle" font-weight="600">SIGKILL 后按 transferId 幂等对账恢复</text>
+    </g>
+
+    <line x1="565" y1="998" x2="589" y2="998" stroke="#e11d48" stroke-width="1.6" marker-end="url(#arrow-rose)"/>
+    <line x1="590" y1="1018" x2="566" y2="1018" stroke="#e11d48" stroke-width="1.6" marker-end="url(#arrow-rose)"/>
+
+    <g id="fleet-receiver">
+      <rect x="592" y="958" width="216" height="100" rx="8" fill="#ffffff" stroke="#fda4af"/>
+      <text x="604" y="977" font-size="11.5" font-weight="700" fill="#9f1239">Fleet B · 主权接收端</text>
+      <text x="604" y="995" font-size="10" fill="#475569">• deepseek-federation-node (Rust)</text>
+      <text x="604" y="1013" font-size="10" fill="#475569">• Go Authority B · 独立准入策略</text>
+      <text x="604" y="1031" font-size="10" fill="#475569">• MinIO B1 + B2（仅用己方凭据）</text>
+      <text x="604" y="1048" font-size="9.5" fill="#9f1239" font-weight="600">按次签发绑定传输的受限授权</text>
+    </g>
   </g>
 
   <g id="stateless-mcp">
-    <rect x="824" y="531" width="328" height="51" rx="10" class="purple-panel"/>
-    <rect x="824" y="531" width="5" height="51" rx="2.5" class="purple-accent"/>
-    <text x="844" y="545" class="subheading purple-text">独立无状态 MCP</text>
-    <text x="844" y="561" class="detail purple-text">deepseek-stateless-mcp · Rust</text>
-    <text x="844" y="577" class="detail purple-text">Redis · 持久任务与幂等索引</text>
+    <rect x="840" y="910" width="404" height="162" rx="12" fill="#f5f3ff" stroke="#c4b5fd" stroke-width="1.2" stroke-dasharray="6 4"/>
+    <text x="856" y="930" font-size="10.5" font-weight="700" letter-spacing="1.0" fill="#6d28d9">独立无状态 MCP 执行平面 · 横向扩展</text>
+    <text x="856" y="946" font-size="10.5" fill="#5b21b6">独立 Compose 栈 · Rust deepseek-stateless-mcp</text>
+
+    <g text-anchor="middle">
+      <rect x="856" y="958" width="102" height="44" rx="8" fill="#ffffff" stroke="#c4b5fd"/>
+      <text x="907" y="977" font-size="11" font-weight="700" fill="#5b21b6">NGINX</text>
+      <text x="907" y="992" font-size="9.5" fill="#7c3aed">:8010 轮询均衡</text>
+
+      <line x1="960" y1="980" x2="976" y2="980" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#arrow-violet)"/>
+
+      <rect x="978" y="958" width="118" height="44" rx="8" fill="#ffffff" stroke="#a78bfa"/>
+      <text x="1037" y="977" font-size="11" font-weight="700" fill="#5b21b6">2× Rust MCP</text>
+      <text x="1037" y="992" font-size="9.5" fill="#7c3aed">代码检索 · 测试运行</text>
+
+      <line x1="1098" y1="980" x2="1114" y2="980" stroke="#7c3aed" stroke-width="1.6" marker-end="url(#arrow-violet)"/>
+
+      <rect x="1116" y="958" width="112" height="44" rx="8" fill="#ffffff" stroke="#a78bfa"/>
+      <text x="1172" y="977" font-size="11" font-weight="700" fill="#5b21b6">Redis AOF</text>
+      <text x="1172" y="992" font-size="9.5" fill="#7c3aed">Lua 租约 · 围栏令牌</text>
+    </g>
+
+    <rect x="856" y="1012" width="372" height="46" rx="8" fill="#ede9fe" stroke="#c4b5fd"/>
+    <text x="868" y="1030" font-size="10.5" fill="#4c1d95">• 幂等任务执行 · 故障租约接管 · OTel 指标导出 (:9464)</text>
+    <text x="868" y="1047" font-size="10.5" fill="#4c1d95">• Generation 围栏逻辑备份（TypeScript 仅保留作行为对照）</text>
   </g>
-  <g id="federation">
-    <rect x="48" y="590" width="1104" height="136" rx="10" class="federation-band"/>
-    <text x="64" y="609" class="layer-label federation-text">签名联邦与跨 FLEET 灾备</text>
-    <text x="64" y="625" class="detail federation-text">独立信任根 · 接收端受控入口 · 异地密文保管</text>
-    <g id="fleet-source">
-      <rect x="64" y="635" width="324" height="78" rx="8" class="federation-card"/>
-      <text x="226" y="655" class="label federation-text" text-anchor="middle">Fleet A · 源端</text>
-      <text x="226" y="674" class="detail" text-anchor="middle">deepseek-federation-node</text>
-      <text x="226" y="690" class="detail" text-anchor="middle">本地密钥托管与备份对象</text>
-    </g>
-    <g id="federation-transfer">
-      <rect x="402" y="635" width="396" height="78" rx="8" class="federation-transfer"/>
-      <text x="600" y="655" class="label federation-text" text-anchor="middle">签名握手与跨 Fleet 传输</text>
-      <text x="600" y="674" class="detail" text-anchor="middle">Ed25519 信任与范围受限的接收授权</text>
-      <text x="600" y="690" class="detail" text-anchor="middle">异地密文与签名恢复证据</text>
-    </g>
-    <g id="fleet-receiver">
-      <rect x="812" y="635" width="324" height="78" rx="8" class="federation-card"/>
-      <text x="974" y="655" class="label federation-text" text-anchor="middle">Fleet B · 接收端</text>
-      <text x="974" y="674" class="detail" text-anchor="middle">deepseek-federation-node</text>
-      <text x="974" y="690" class="detail" text-anchor="middle">接收端策略与对象存储</text>
-    </g>
-  </g>
+
+  <!-- BAND 5: EXTERNAL PRIVACY BOUNDARY & OFFLINE PYTHON TOOLING -->
   <g id="external-links">
-    <line x1="48" y1="858" x2="1152" y2="858" class="boundary"/>
-    <text x="48" y="898" class="layer-label">外部服务 · 显式调用</text>
-    <g id="model-providers">
-      <rect x="392" y="873" width="374" height="54" rx="8" class="blue-panel"/>
-      <text x="579" y="896" class="label" text-anchor="middle">DeepSeek · 兼容 API · Ollama</text>
-      <text x="579" y="913" class="detail" text-anchor="middle">由 deepseek-gateway 接入</text>
-    </g>
-    <g id="object-storage">
-      <rect x="780" y="873" width="372" height="54" rx="8" class="neutral-card"/>
-      <text x="966" y="896" class="label" text-anchor="middle">S3 / MinIO · 备份对象与副本</text>
-      <text x="966" y="913" class="detail" text-anchor="middle">由 deepseek-worker 经原生存储链路访问</text>
+    <line x1="36" y1="1090" x2="1244" y2="1090" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="6 5"/>
+    <text x="36" y="1123" font-size="12" font-weight="600" fill="#334155">数据默认不出端 · 仅显式授权调用跨过此隐私边界</text>
+
+    <g font-size="11.5" font-weight="600" text-anchor="middle">
+      <g id="model-providers">
+        <rect x="540" y="1103" width="178" height="32" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+        <text x="629" y="1123.5" fill="#1d4ed8">DeepSeek API (Pro/Flash)</text>
+
+        <rect x="728" y="1103" width="134" height="32" rx="8" fill="#eff6ff" stroke="#93c5fd"/>
+        <text x="795" y="1123.5" fill="#1d4ed8">Tavily 联网搜索</text>
+
+        <rect x="1066" y="1103" width="178" height="32" rx="8" fill="#f8fafc" stroke="#cbd5e1"/>
+        <text x="1155" y="1123.5" fill="#334155">Ollama / 端侧推理</text>
+      </g>
+
+      <g id="object-storage">
+        <rect x="872" y="1103" width="184" height="32" rx="8" fill="#fff7ed" stroke="#fdba74"/>
+        <text x="964" y="1123.5" fill="#9a3412">S3 / MinIO（Age 密文）</text>
+      </g>
     </g>
   </g>
+
   <g id="offline-python">
-    <rect x="48" y="945" width="1104" height="107" rx="10" class="offline-band"/>
-    <text x="64" y="965" class="subheading">Python 离线工具</text>
-    <g id="offline-evals">
-      <rect x="64" y="976" width="348" height="58" rx="8" class="neutral-card"/>
-      <text x="238" y="999" class="label" text-anchor="middle">安全、RAG 与 Agent 评测</text>
-      <text x="238" y="1018" class="detail" text-anchor="middle">evals/ · infra/evaluation/</text>
-    </g>
-    <g id="offline-release">
-      <rect x="426" y="976" width="348" height="58" rx="8" class="neutral-card"/>
-      <text x="600" y="999" class="label" text-anchor="middle">发布证据、诊断与真机验收</text>
-      <text x="600" y="1018" class="detail" text-anchor="middle">scripts/ · infra/diagnostics/</text>
-    </g>
-    <g id="offline-contracts">
-      <rect x="788" y="976" width="348" height="58" rx="8" class="neutral-card"/>
-      <text x="962" y="999" class="label" text-anchor="middle">冻结的跨语言契约</text>
-      <text x="962" y="1018" class="detail" text-anchor="middle">JSON 黄金用例 · Protobuf 代码生成</text>
-    </g>
+    <rect x="36" y="1150" width="1208" height="56" rx="10" fill="#f1f5f9" stroke="#94a3b8" stroke-dasharray="5 4"/>
+    <rect x="52" y="1165" width="166" height="26" rx="6" fill="#475569"/>
+    <text x="135" y="1182" font-size="10.5" font-weight="700" fill="#ffffff" text-anchor="middle">仅离线 · 非生产运行时</text>
+
+    <text x="234" y="1173" font-size="11.5" font-weight="700" fill="#334155">Python 离线工具（deepseek_infra/ · 2 个非生产参考域）</text>
+    <text x="234" y="1192" font-size="10.5" fill="#64748b">evals/ · infra/evaluation/（安全、RAG 与 Agent 评测）· scripts/ · infra/diagnostics/（发布证据与真机验收）· compat/native-runtime/（冻结契约与 Protobuf 代码生成）</text>
   </g>
-  <text x="600" y="1080" class="footer" text-anchor="middle">v5.0.0 · Rust / Go 原生运行时 · 生产交付零 Python 解释器</text>
+
+  <!-- FOOTER -->
+  <text x="640" y="1234" font-size="10.5" fill="#64748b" text-anchor="middle">DeepSeek Infra v5.0.0 GA — 原生 Rust（60 运行域 · 15 Crates）+ Go CGO_ENABLED=0（21 控制域）+ React/Vite（1 客户端域）· 生产交付零 Python 解释器</text>
+
+  <!-- Outer subtle frame stroke drawn last so header clip stays crisp -->
+  <rect x="0.5" y="0.5" width="1279" height="1255" rx="18" fill="none" stroke="#cbd5e1" stroke-width="1"/>
 </svg>
