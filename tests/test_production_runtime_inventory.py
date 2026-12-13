@@ -51,6 +51,7 @@ def test_production_runtime_inventory_matches_sources() -> None:
     assert {
         "root_app_shim",
         "launch_desktop_server_mobile",
+        "launch_mobile_shim",
         "desktop_webview",
         "launcher_package",
         "android_python_bridge",
