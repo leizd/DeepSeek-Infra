@@ -48,6 +48,11 @@ RETIRED_PYTHON_ENTRIES = (
         "kind": "desktop",
     },
     {
+        "id": "launch_mobile_shim",
+        "path": "launch_mobile.py",
+        "kind": "desktop",
+    },
+    {
         "id": "desktop_webview",
         "path": "deepseek_infra/desktop_app.py",
         "kind": "desktop",

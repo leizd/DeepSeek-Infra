@@ -35,6 +35,12 @@
       "absent": true
     },
     {
+      "id": "launch_mobile_shim",
+      "path": "launch_mobile.py",
+      "kind": "desktop",
+      "absent": true
+    },
+    {
       "id": "desktop_webview",
       "path": "deepseek_infra/desktop_app.py",
       "kind": "desktop",
