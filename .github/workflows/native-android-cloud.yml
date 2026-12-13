@@ -153,7 +153,38 @@ jobs:
           sudo chmod 666 /dev/kvm
           test -r /dev/kvm
           test -w /dev/kvm
+      - name: Run the Android 24 model suite on a bounded headless emulator
+        if: inputs.local_ai_models && matrix.api == 24
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          tools="$sdk/cmdline-tools/latest/bin"
+          export PATH="$sdk/platform-tools:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/native-android24-avd"
+          export ANDROID_SERIAL="emulator-5554"
+          output=artifacts/android-device-24
+          mkdir -p "$ANDROID_AVD_HOME" "$output"
+          image='system-images;android-24;google_apis;x86_64'
+          "$tools/sdkmanager" --install "$image" < /dev/null
+          printf 'no\n' | "$tools/avdmanager" create avd --name deepseek-ai-24 --package "$image" --force
+          "$sdk/emulator/emulator" -avd deepseek-ai-24 -port 5554 -accel on -memory 4096 -partition-size 9216 \
+            -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot > "$output/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'timeout 10s adb -s "$ANDROID_SERIAL" emu kill >/dev/null 2>&1 || kill "$emulator_pid" 2>/dev/null || true' EXIT
+          # Avoid the emulator action's unbounded input key event on this image.
+          deadline=$((SECONDS + 420))
+          until [[ "$(timeout 5s adb shell getprop sys.boot_completed 2>/dev/null || true)" == 1 ]]; do
+            if ! kill -0 "$emulator_pid" || (( SECONDS >= deadline )); then
+              echo 'Android 24 did not boot'
+              exit 1
+            fi
+            sleep 2
+          done
+          python scripts/verify_native_android_cloud.py run --expected-commit "$GITHUB_SHA" --api-level 24 \
+            --apk artifacts/android-build/native-runtime.apk --test-apk artifacts/android-build/native-tests.apk \
+            --build-report artifacts/android-build/build-context.json --output "$output"
       - name: Run every existing packaged native integration test
+        if: ${{ !inputs.local_ai_models || matrix.api != 24 }}
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: ${{ matrix.api }}
