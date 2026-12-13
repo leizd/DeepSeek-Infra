@@ -5,7 +5,6 @@ import { useChat } from "../../contexts/ChatContext";
 import { useOverlay } from "../../contexts/OverlayContext";
 import { useProjects } from "../../contexts/ProjectsContext";
 import { useSettings } from "../../contexts/SettingsContext";
-import { isLocalChatModel } from "../../domain/chat/models";
 import { Icon } from "../../shared/ui/Icon";
 import { AttachmentList } from "../attachments/AttachmentList";
 import { ATTACHMENT_ACCEPT } from "../attachments/attachmentMapper";
@@ -21,7 +20,7 @@ export function Composer({ initialPrompt, onInitialPromptUsed }: { initialPrompt
   const composer = useComposer();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const busy = chat.state.requestStatus === "streaming";
-  const local = isLocalChatModel(settings.model);
+  const local = composer.local;
   const retrievalEnabled = local ? settings.localRagEnabled : settings.searchEnabled;
   const setRetrievalEnabled = local ? settings.setLocalRagEnabled : settings.setSearchEnabled;
 

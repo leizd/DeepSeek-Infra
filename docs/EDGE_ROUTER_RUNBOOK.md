@@ -41,7 +41,7 @@ node scripts/provision_local_ai_models.mjs /path/to/native-bundle
 
 模型包启用由本地向量模型驱动的对话缓存。工作台和 SDK 共用缓存，并按生成参数、模型校验值、项目及检索片段限定复用范围。SDK 缓存命中返回 `x-deepseek-semantic-cache: hit` 和零生成用量。手动托管时，通过 `EDGE_MODEL_SHA256` 提供已验证的 GGUF 校验值。
 
-设置 `EDGE_MODE=auto` 或在工作台聊天请求中添加 `edgeMode: "auto"`，网关会在本地服务就绪时把简单的纯文本请求交给 GGUF 模型。复杂或需要联网的请求进入现有云端路径。`privacy: "local_only"` 始终要求本地执行。
+配置本地模型后，可在工作台的模型菜单选择「端云自动」。本地服务就绪时，简单的纯文本请求交给 GGUF 模型，复杂或需要联网的请求由工作台默认云端模型处理。工作台检测到离线或缺少云端密钥时，会发送 `privacy: "local_only"` 并提供本地检索选项。也可通过 `EDGE_MODE=auto` 或在工作台聊天请求中指定 `edgeMode: "auto"` 启用自动路由。
 
 ### Android 离线模型版
 

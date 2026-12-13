@@ -15,6 +15,8 @@ export interface ChatRequestSettings {
   apiKey: string;
   tavilyApiKey: string;
   model: string;
+  edgeMode?: "auto";
+  privacy?: "local_only";
   thinkingEnabled: boolean;
   searchEnabled: boolean;
   localRagEnabled?: boolean;
@@ -44,8 +46,12 @@ function requestMessage(message: ChatMessage, includeImages: boolean): JsonRecor
   return record;
 }
 
+function isLocalRequest(settings: ChatRequestSettings): boolean {
+  return isLocalChatModel(settings.model) || settings.privacy === "local_only";
+}
+
 function messagesToApiMessages(messages: readonly ChatMessage[], settings: ChatRequestSettings): JsonRecord[] {
-  if (isLocalChatModel(settings.model)) {
+  if (isLocalRequest(settings)) {
     return messages
       .filter((message) => !message.error && message.content.trim())
       .map(({ role, content, projectId }) => ({ role, content, ...(projectId ? { projectId } : {}) }));
@@ -56,7 +62,7 @@ function messagesToApiMessages(messages: readonly ChatMessage[], settings: ChatR
 }
 
 export function basePayloadFields(settings: ChatRequestSettings): Omit<ChatRequestPayload, "messages"> {
-  const local = isLocalChatModel(settings.model);
+  const local = isLocalRequest(settings);
   const apiKey = settings.apiKey.trim();
   const tavilyApiKey = settings.tavilyApiKey.trim();
   const searchEnabled = !local && settings.searchEnabled;
@@ -64,6 +70,8 @@ export function basePayloadFields(settings: ChatRequestSettings): Omit<ChatReque
     ...(!local && apiKey ? { apiKey } : {}),
     ...(searchEnabled && tavilyApiKey ? { tavilyApiKey } : {}),
     model: settings.model,
+    ...(settings.edgeMode ? { edgeMode: settings.edgeMode } : {}),
+    ...(settings.privacy ? { privacy: settings.privacy } : {}),
     stream: true,
     agentMode: false,
     autoRoute: false,
@@ -94,7 +102,7 @@ export function buildChatPayload(
 ): ChatRequestPayload {
   return {
     ...basePayloadFields(settings),
-    ...(context.memoryScope && settings.memoryEnabled && !isLocalChatModel(settings.model)
+    ...(context.memoryScope && settings.memoryEnabled && !isLocalRequest(settings)
       ? { memoryScope: context.memoryScope }
       : {}),
     messages: messagesToApiMessages([...existingMessages, userMessage], settings),
@@ -147,7 +155,7 @@ export function buildContinuationPayload(
   messages.push({
     role: "user",
     content: continuationPromptFor(assistantMessage),
-    ...(isLocalChatModel(settings.model) && lastUser?.projectId ? { projectId: lastUser.projectId } : {}),
+    ...(isLocalRequest(settings) && lastUser?.projectId ? { projectId: lastUser.projectId } : {}),
   });
   return {
     ...basePayloadFields(settings),
