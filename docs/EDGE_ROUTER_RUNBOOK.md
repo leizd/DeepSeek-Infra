@@ -126,6 +126,8 @@ SDK 请求可传入 `context_summary`，使用 [上下文压缩 API](API.md) 返
 
 手动运行主 CI 时可以启用 `local_ai_models`。作业安装固定模型，在只开放回环接口的网络命名空间启动发行包，并记录跨语言检索指标和 GGUF 对话结果。报告路径为 `real-local-ai-models.json`。
 
+同一作业启动 Rust stateless MCP 和 Redis，用一个原生命令产生任务日志。网关在客户端同意后把日志交给本地模型，并把摘要通过 MCP 返回。链路证据写入 `native-stateless-mcp.json`。
+
 模型不可用时，核对网关实际访问到的 provider 地址、模型服务状态和认证配置。路由预览描述判定结果，实际推理需要请求真实模型服务并验证返回内容。主 CI 的受控 provider 结果与实机模型报告各自绑定其运行环境。
 
 旧 Python GGUF、MLC 和 Ollama 冒烟步骤保存在[归档文档](https://github.com/leizd/DeepSeek-Infra/blob/dcd5ebb832c292826de83fdc49228e1b3ee66085/docs/EDGE_ROUTER_RUNBOOK.md)中。

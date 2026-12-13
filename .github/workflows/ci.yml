@@ -281,11 +281,20 @@ jobs:
           python -m venv "$clients"
           "$clients/bin/python" -m pip install --no-cache-dir a2a-sdk==1.4.1 langgraph==1.3.3 crewai==1.15.52
           npm install --prefix "$clients" --no-audit --no-fund @anthropic-ai/claude-code@2.1.143
+          if ! command -v redis-server >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends redis-server
+          fi
+          docker build -f stateless-mcp/Dockerfile -t deepseek-infra-stateless-mcp:local-ai-test .
+          stateless_container="$(docker create deepseek-infra-stateless-mcp:local-ai-test)"
+          trap 'docker rm "$stateless_container" >/dev/null' EXIT
+          docker cp "$stateless_container:/usr/local/bin/deepseek-stateless-mcp" "$clients/deepseek-stateless-mcp"
+          chmod 0755 "$clients/deepseek-stateless-mcp"
           node scripts/provision_local_ai_models.mjs "$stage"
           sudo unshare --net bash -c 'ip link set lo up; exec runuser -u "$1" -- "${@:2}"' \
             bash "$(id -un)" "$(command -v node)" scripts/verify_native_model_pack.mjs \
             "$stage" artifacts/native-default-image/real-local-ai-models.json "$GITHUB_SHA" \
-            "$clients/bin/python" "$clients/node_modules/.bin/claude"
+            "$clients/bin/python" "$clients/node_modules/.bin/claude" "$clients/deepseek-stateless-mcp"
       - name: Verify real-process Go control-domain cutover (policy & target)
         run: |
           set -euo pipefail

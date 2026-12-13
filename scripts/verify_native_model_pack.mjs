@@ -6,6 +6,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { startStatelessFixture } from "../tests/native/verify_native_stateless_mcp.mjs";
 
 const corpus = [
   { id: "rail", text: "東京の神田駅の窓口で地下鉄の一日乗車券を購入できます。", query: "Where can I buy a day pass for the subway in Tokyo?" },
@@ -14,9 +15,9 @@ const corpus = [
   { id: "backup", text: "Incremental snapshots store only blocks changed after the previous backup.", query: "增量备份保存哪些数据？" },
 ];
 
-const [bundlePath, reportPath, revision, clientPython, claudeCli] = process.argv.slice(2);
+const [bundlePath, reportPath, revision, clientPython, claudeCli, statelessServer] = process.argv.slice(2);
 assert.ok(bundlePath && reportPath && /^[a-f0-9]{40}$/u.test(revision ?? ""),
-  "Usage: node scripts/verify_native_model_pack.mjs <bundle-root> <report.json> <source-sha> [client-python claude-cli]");
+  "Usage: node scripts/verify_native_model_pack.mjs <bundle-root> <report.json> <source-sha> [client-python claude-cli [stateless-server]]");
 assert.equal(Boolean(clientPython), Boolean(claudeCli), "Framework verification requires both client executables");
 const origin = "http://127.0.0.1:18000";
 const interfaces = Object.values(networkInterfaces()).flat();
@@ -31,6 +32,7 @@ let child;
 let waitForExit;
 let launchError;
 let tail = "";
+let stateless;
 
 async function request(route, payload, timeout = 90_000, observeHeaders) {
   const multipart = payload instanceof FormData;
@@ -77,6 +79,7 @@ async function waitForModels() {
 }
 
 try {
+  if (statelessServer) stateless = await startStatelessFixture(statelessServer);
   child = spawn(path.join(bundle, "bin", "deepseek-launch"),
     ["--server", "--host", "127.0.0.1", "--port", "18000", "--no-open", "--no-prompt"], {
       env: {
@@ -90,6 +93,7 @@ try {
         SEMANTIC_CACHE_THRESHOLD: "0.90",
         DEEPSEEK_A2A_PUBLIC_ORIGIN: origin,
         DEEPSEEK_A2A_LOCAL_MODEL: manifest.chat.alias,
+        ...stateless?.env,
       },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -203,6 +207,26 @@ try {
     contextWindow: { droppedMessages, limit: manifest.chat.contextTokens, usage: long.usage },
     localSummary: { model: manifest.chat.alias, text: summary.summary, messages: summary.compressedMessageCount },
   }, null, 2) + "\n");
+  if (stateless) {
+    const mcpEvidence = await stateless.verify(origin, token, async (sample) => {
+      const reply = await request("/v1/chat/completions", {
+        model: manifest.chat.alias,
+        temperature: 0,
+        max_tokens: sample.maxTokens,
+        messages: [
+          { role: "system", content: sample.systemPrompt },
+          ...sample.messages.map((message) => ({ role: message.role, content: message.content.text })),
+        ],
+      });
+      return {
+        model: reply.model,
+        role: "assistant",
+        content: { type: "text", text: reply.choices[0].message.content.trim() },
+      };
+    });
+    const filename = path.join(path.dirname(reportPath), "native-stateless-mcp.json");
+    await writeFile(filename, JSON.stringify({ testedRevision: revision, ...mcpEvidence }, null, 2) + "\n");
+  }
   if (clientPython && claudeCli) {
     const clientReport = path.join(path.dirname(reportPath), "native-ai-clients.json");
     try {
@@ -234,5 +258,6 @@ try {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     await waitForExit;
   }
+  await stateless?.close();
   await rm(root, { recursive: true, force: true });
 }
