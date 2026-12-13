@@ -24,12 +24,18 @@ async function tlsFixture(workspace) {
   const openssl = (args) => promisify(execFile)("openssl", args, { cwd: workspace, timeout: 10_000 });
   await openssl(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
     "-subj", "/CN=DeepSeek OAuth acceptance CA", "-addext", "basicConstraints=critical,CA:TRUE",
+    "-addext", "keyUsage=critical,keyCertSign,cRLSign",
     "-keyout", "ca-key.pem", "-out", "ca.pem"]);
   await openssl(["req", "-new", "-newkey", "rsa:2048", "-nodes",
     "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+    "-addext", "basicConstraints=critical,CA:FALSE",
+    "-addext", "keyUsage=critical,digitalSignature,keyEncipherment",
+    "-addext", "extendedKeyUsage=serverAuth",
     "-keyout", "key.pem", "-out", "leaf.csr"]);
   await openssl(["x509", "-req", "-in", "leaf.csr", "-CA", "ca.pem", "-CAkey", "ca-key.pem",
     "-CAcreateserial", "-copy_extensions", "copy", "-days", "1", "-out", "cert.pem"]);
+  await openssl(["verify", "-x509_strict", "-purpose", "sslserver", "-verify_ip", "127.0.0.1",
+    "-CAfile", "ca.pem", "cert.pem"]);
   const caFile = path.join(workspace, "ca.pem");
   const [key, cert, ca] = await Promise.all([
     readFile(path.join(workspace, "key.pem")), readFile(path.join(workspace, "cert.pem")), readFile(caFile, "utf8"),
@@ -122,6 +128,7 @@ export async function startOAuthFixture(modules, origin) {
       req.pipe(upstream);
     });
     const issuerServer = createServer(tls);
+    issuerServer.on("tlsClientError", (error) => console.error("OAuth issuer TLS error", error.code));
     servers.push(proxy, issuerServer);
     const [publicOrigin, issuer] = await Promise.all(servers.map(listen));
     const resource = `${publicOrigin}/mcp`;
@@ -153,6 +160,7 @@ export async function startOAuthFixture(modules, origin) {
         },
       },
     });
+    provider.on("introspection.error", (_ctx, error) => console.error("OAuth issuer introspection error", error.error));
     const handler = provider.callback();
     issuerServer.on("request", (req, res) => {
       if (req.url.startsWith("/interaction/")) {

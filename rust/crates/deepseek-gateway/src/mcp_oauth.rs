@@ -116,10 +116,17 @@ impl Config {
             ))
             .send()
             .await
-            .map_err(|_| ())?
-            .error_for_status()
-            .map_err(|_| ())?;
+            .map_err(|error| {
+                eprintln!(
+                    "MCP OAuth introspection request failed: {:?}",
+                    error.without_url()
+                );
+            })?;
         if response.status() != StatusCode::OK {
+            eprintln!(
+                "MCP OAuth introspection returned HTTP {}",
+                response.status().as_u16()
+            );
             return Err(());
         }
         let mut body = Vec::new();
@@ -129,7 +136,8 @@ impl Config {
             }
             body.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&body).map_err(|_| ())
+        serde_json::from_slice(&body)
+            .map_err(|_| eprintln!("MCP OAuth introspection returned an invalid JSON response"))
     }
 
     fn documents(&self) -> Value {
