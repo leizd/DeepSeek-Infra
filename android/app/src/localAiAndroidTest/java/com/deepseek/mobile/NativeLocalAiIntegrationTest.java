@@ -11,14 +11,17 @@ import android.util.Log;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -44,6 +47,7 @@ public class NativeLocalAiIntegrationTest {
         try {
             String bearer = Uri.parse(runtime.start()).getQueryParameter("token");
             assertNotNull(bearer);
+            awaitModelServers();
             JSONArray models = request("/v1/models", bearer, null, null).getJSONArray("data");
             String alias = "";
             for (int index = 0; index < models.length(); index++) {
@@ -88,6 +92,29 @@ public class NativeLocalAiIntegrationTest {
             Log.i("DeepSeekLocalAi", "GGUF chat and index verified on device, recall@1=" + retrieval.getDouble("recallAtK"));
         } finally {
             runtime.stop();
+        }
+    }
+
+    private static void awaitModelServers() throws IOException {
+        long deadline = SystemClock.elapsedRealtime() + 120_000;
+        for (int port : new int[]{8081, 8082, 8083}) {
+            int status;
+            do {
+                HttpURLConnection connection = (HttpURLConnection) new URL(
+                    "http://127.0.0.1:" + port + "/health").openConnection(Proxy.NO_PROXY);
+                connection.setInstanceFollowRedirects(false);
+                connection.setConnectTimeout(1000);
+                connection.setReadTimeout(1000);
+                try {
+                    status = connection.getResponseCode();
+                } catch (IOException starting) {
+                    status = -1;
+                } finally {
+                    connection.disconnect();
+                }
+                if (status != HttpURLConnection.HTTP_OK) SystemClock.sleep(250);
+            } while (status != HttpURLConnection.HTTP_OK && SystemClock.elapsedRealtime() < deadline);
+            assertEquals("llama-server readiness on loopback port " + port, HttpURLConnection.HTTP_OK, status);
         }
     }
 
@@ -140,7 +167,10 @@ public class NativeLocalAiIntegrationTest {
                     output.write(data);
                 }
             }
-            assertEquals("HTTP " + route, 200, connection.getResponseCode());
+            int status = connection.getResponseCode();
+            if (status != HttpURLConnection.HTTP_OK) {
+                throw new AssertionError("HTTP " + route + " returned " + status + " (" + errorCode(connection) + ")");
+            }
             try (InputStream input = connection.getInputStream(); ByteArrayOutputStream body = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[8192];
                 for (int count; (count = input.read(buffer)) != -1;) {
@@ -151,5 +181,20 @@ public class NativeLocalAiIntegrationTest {
         } finally {
             connection.disconnect();
         }
+    }
+
+    private static String errorCode(HttpURLConnection connection) {
+        try (InputStream error = connection.getErrorStream()) {
+            if (error != null) {
+                byte[] buffer = new byte[1024];
+                int count = error.read(buffer);
+                if (count > 0) {
+                    return new JSONObject(new String(buffer, 0, count, StandardCharsets.UTF_8)).optString("code", "unknown");
+                }
+            }
+        } catch (IOException | JSONException invalid) {
+            return "unknown";
+        }
+        return "unknown";
     }
 }
