@@ -120,6 +120,8 @@ llama-server --host 127.0.0.1 --port 8083 --model /path/to/reranker.gguf --alias
 
 SDK 请求可传入 `context_summary`，使用 [上下文压缩 API](API.md) 返回的摘要，并附上最近消息。网关使用现有的上下文窗口和 token 裁剪策略。
 
+模型包会把 GGUF 上下文大小传给网关。输入超过预算时，网关优先保留系统消息和最近的完整轮次，SDK 响应以 `x-deepseek-context-dropped-messages` 返回裁掉的消息数。独立托管时可通过 `EDGE_CONTEXT_TOKENS` 传入与 llama-server 一致的窗口大小。`/api/compress-context` 接收 `compressionModel` 为本地模型别名，也可用 `privacy: "local_only"` 生成离线摘要。
+
 ## 证据与故障排查
 
 手动运行主 CI 时可以启用 `local_ai_models`。作业安装固定模型，在只开放回环接口的网络命名空间启动发行包，并记录跨语言检索指标和 GGUF 对话结果。报告路径为 `real-local-ai-models.json`。

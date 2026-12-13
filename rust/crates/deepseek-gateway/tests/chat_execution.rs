@@ -1770,6 +1770,42 @@ async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
     let response = send(paraphrase).await.unwrap();
     assert_eq!(response.headers()["x-deepseek-semantic-cache"], "miss");
     assert_eq!(received.lock().unwrap().len(), 10);
+
+    let compression = json!({
+        "compressionModel": "llama/offline-chat",
+        "apiKey": "cloud-key-must-not-be-forwarded",
+        "messages": [{"role": "user", "content": "Keep the project codename."}],
+    });
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/compress-context",
+            compression.clone(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let answer: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(answer["summary"], "local answer");
+    assert_eq!(answer["compressedMessageCount"], 1);
+    {
+        let _disabled = EnvGuard::set(&[("EDGE_INFERENCE_ENABLED", "0")]);
+        let response = app
+            .oneshot(request("POST", "/api/compress-context", compression))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let sent = received.lock().unwrap();
+    assert_eq!(sent.len(), 11);
+    assert!(sent[10].1.get("apiKey").is_none());
+    assert_eq!(sent[10].0.as_deref(), Some("Bearer local-provider-fixture"));
 }
 
 #[tokio::test]

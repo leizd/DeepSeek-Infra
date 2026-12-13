@@ -148,7 +148,7 @@ func localInferenceProcesses(layout Layout, gatewayBind string, env []string) ([
 		case localChatProcess:
 			gatewayEnv = append(gatewayEnv, "EDGE_INFERENCE_ENABLED=1", "EDGE_INFERENCE_PROVIDER=llama_server",
 				"EDGE_LLAMA_BASE_URL="+origin, "EDGE_MODEL_NAME="+model.Alias, "EDGE_LLAMA_TOKEN="+token,
-				"EDGE_MODEL_SHA256="+strings.ToLower(model.SHA256))
+				"EDGE_MODEL_SHA256="+strings.ToLower(model.SHA256), "EDGE_CONTEXT_TOKENS="+strconv.Itoa(model.ContextTokens))
 		case localEmbeddingProcess:
 			modelEnv = append(modelEnv, "LLAMA_ARG_EMBEDDINGS=1")
 			gatewayEnv = append(gatewayEnv, "LOCAL_RAG_EMBEDDING_PROVIDER=llama_server",

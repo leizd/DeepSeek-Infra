@@ -13,6 +13,9 @@ use axum::{
 use deepseek_policy::chat_stream_events::{
     ChatEvent, ChatStreamAccumulator, STREAM_MEDIA_TYPE, encode_stream_event,
 };
+use deepseek_policy::context_engine::{
+    ContextEngineSettings, available_input_tokens, estimate_message_tokens,
+};
 use futures_util::{Stream, StreamExt, TryStreamExt};
 use reqwest::{Client, RequestBuilder, Url};
 use serde_json::{Value, json};
@@ -56,6 +59,7 @@ struct LlamaServer {
     origin: Url,
     model: String,
     model_sha256: Option<String>,
+    context_tokens: Option<i64>,
     token: Option<String>,
     client: Client,
     timeout: Duration,
@@ -97,6 +101,7 @@ impl LlamaServer {
         Some(Self {
             origin,
             model,
+            context_tokens: configured_context_tokens(),
             model_sha256: std::env::var("EDGE_MODEL_SHA256")
                 .ok()
                 .filter(|value| {
@@ -242,7 +247,18 @@ pub(crate) fn loopback_origin(text: &str) -> Option<Url> {
     ip.is_loopback().then_some(url)
 }
 
-fn prepare_payload(body: &Value, model: &str) -> Result<Value, LocalError> {
+fn configured_context_tokens() -> Option<i64> {
+    std::env::var("EDGE_CONTEXT_TOKENS")
+        .ok()
+        .and_then(|value| value.trim().parse().ok())
+        .filter(|tokens| (512..=65_536).contains(tokens))
+}
+
+fn prepare_payload(
+    body: &Value,
+    model: &str,
+    context_tokens: Option<i64>,
+) -> Result<Value, LocalError> {
     let messages = body["messages"]
         .as_array()
         .filter(|messages| !messages.is_empty())
@@ -299,7 +315,7 @@ fn prepare_payload(body: &Value, model: &str) -> Result<Value, LocalError> {
             .as_u64()
             .filter(|value| (1..=limit).contains(value))
             .ok_or_else(|| invalid_request("max_tokens exceeds the configured local limit"))?,
-        None => limit,
+        None => context_tokens.map_or(limit, |window| limit.min(window as u64 / 2)),
     };
     let mut payload = json!({
         "model": model,
@@ -320,6 +336,60 @@ fn prepare_payload(body: &Value, model: &str) -> Result<Value, LocalError> {
         payload["stream_options"] = json!({"include_usage": true});
     }
     Ok(payload)
+}
+
+fn fit_context_window(payload: &mut Value, window: Option<i64>) -> Result<usize, LocalError> {
+    let Some(window) = window else {
+        return Ok(0);
+    };
+    let settings = ContextEngineSettings {
+        default_context_window: window,
+        reserve_output_tokens: payload["max_tokens"].as_i64().expect("bounded output size"),
+        ..ContextEngineSettings::default()
+    };
+    let available = available_input_tokens(None, &settings);
+    let messages = payload["messages"]
+        .as_array_mut()
+        .expect("validated messages");
+    let mut used: i64 = messages.iter().map(estimate_message_tokens).sum();
+    if used <= available {
+        return Ok(0);
+    }
+    let last_user = messages
+        .iter()
+        .rposition(|message| {
+            message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty())
+        })
+        .expect("validated user message");
+    // Drop complete older turns while retaining every system message in order.
+    let keep_from = messages[..=last_user]
+        .iter()
+        .position(|message| {
+            if message["role"] == "user" && used <= available {
+                return true;
+            }
+            if message["role"] != "system" {
+                used -= estimate_message_tokens(message);
+            }
+            false
+        })
+        .ok_or(LocalError {
+            status: StatusCode::BAD_REQUEST,
+            kind: "invalid_request_error",
+            code: "context_length_exceeded",
+            message: "The latest turn and system messages exceed the local model context window",
+        })?;
+    let before = messages.len();
+    let mut index = 0;
+    messages.retain(|message| {
+        let keep = index >= keep_from || message["role"] == "system";
+        index += 1;
+        keep
+    });
+    Ok(before - messages.len())
 }
 
 pub(crate) fn bounded_body(
@@ -412,37 +482,60 @@ pub(crate) fn configured_model() -> Option<String> {
 }
 
 pub(crate) fn supports_request(body: &Value, model: &str) -> bool {
-    prepare_payload(body, model).is_ok()
+    let window = configured_context_tokens();
+    prepare_payload(body, model, window)
+        .and_then(|mut payload| fit_context_window(&mut payload, window))
+        .is_ok()
 }
 
 pub(crate) async fn can_route_workbench(body: &Value) -> bool {
     let Some(server) = LlamaServer::from_env() else {
         return false;
     };
-    prepare_workbench_payload(body, &server.model).is_ok() && server.ready().await
+    prepare_workbench_payload(body, &server.model, server.context_tokens)
+        .and_then(|mut payload| fit_context_window(&mut payload, server.context_tokens))
+        .is_ok()
+        && server.ready().await
 }
 
 pub(crate) async fn complete_agent_text(
     model: &str,
     messages: Vec<Value>,
 ) -> Result<String, String> {
-    async fn complete(model: &str, messages: Vec<Value>) -> Result<String, LocalError> {
+    complete_text(&json!({"model": model, "messages": messages, "temperature": 0}))
+        .await
+        .map(|turn| turn.content())
+        .map_err(|error| error.code.to_string())
+}
+
+pub(crate) async fn complete_text(
+    body: &Value,
+) -> Result<UpstreamTurn, deepseek_policy::app_error::AppError> {
+    async fn complete(body: &Value) -> Result<UpstreamTurn, LocalError> {
         let server = LlamaServer::from_env().ok_or_else(local_unavailable)?;
-        let payload = json!({"model": model, "messages": messages, "temperature": 0});
-        server.check_model(&payload)?;
-        let payload = prepare_payload(&payload, model)?;
+        server.check_model(body)?;
+        let mut payload = prepare_payload(body, &server.model, server.context_tokens)?;
+        if payload["stream"] == true {
+            return Err(invalid_request(
+                "This operation requires a complete response",
+            ));
+        }
+        fit_context_window(&mut payload, server.context_tokens)?;
         let response = server.open_chat(&payload).await?;
         let (_, turn) = server.read_completion(response).await?;
-        let text = turn.content();
-        if text.trim().is_empty() {
+        if turn.content().trim().is_empty() {
             return Err(malformed_response());
         }
-        Ok(text)
+        Ok(turn)
     }
 
-    complete(model, messages)
+    complete(body)
         .await
-        .map_err(|error| error.code.to_string())
+        .map_err(|error| deepseek_policy::app_error::AppError {
+            status: error.status.as_u16(),
+            code: error.code,
+            message: error.message.to_string(),
+        })
 }
 
 struct LocalRun {
@@ -470,6 +563,7 @@ impl LocalRun {
                     "origin": server.origin.as_str(),
                     "model": server.model,
                     "sha256": sha256,
+                    "context_tokens": server.context_tokens,
                     "project": chat_project(raw),
                     "passages": rag.map(|selection| &selection.fingerprint),
                     "max_tokens": prompt["max_tokens"],
@@ -561,6 +655,7 @@ fn completion_headers(
     mut response: Response,
     trace: Option<String>,
     cache: Option<bool>,
+    dropped: usize,
 ) -> Response {
     if let Some(trace) = trace.and_then(|id| header::HeaderValue::from_str(&id).ok()) {
         response.headers_mut().insert("x-deepseek-trace-id", trace);
@@ -570,6 +665,13 @@ fn completion_headers(
             "x-deepseek-semantic-cache",
             header::HeaderValue::from_static(if hit { "hit" } else { "miss" }),
         );
+    }
+    if dropped > 0 {
+        let value =
+            header::HeaderValue::from_str(&dropped.to_string()).expect("message count header");
+        response
+            .headers_mut()
+            .insert("x-deepseek-context-dropped-messages", value);
     }
     response
 }
@@ -614,11 +716,12 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCod
         let server = LlamaServer::from_env().ok_or_else(local_unavailable)?;
         server.check_model(body)?;
         let root = crate::data_routes::workspace_root();
-        let mut payload = prepare_payload(body, &server.model)?;
+        let mut payload = prepare_payload(body, &server.model, server.context_tokens)?;
         let prompt = payload.clone();
         let rag = attach_chat_context(&root, body, &mut payload)
             .await
             .map_err(retrieval_error)?;
+        let dropped = fit_context_window(&mut payload, server.context_tokens)?;
         let run = LocalRun::new(&root, &server, body, prompt, rag.as_ref());
         let lookup = run.lookup().await;
         let cache_miss = lookup.as_ref().map(|_| false);
@@ -632,7 +735,7 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCod
             let (trace, _) = run
                 .finish(String::new(), String::new(), cache_usage(), false, true)
                 .await;
-            return Ok(completion_headers(response, trace, Some(true)));
+            return Ok(completion_headers(response, trace, Some(true), dropped));
         }
         let response = server.open_chat(&payload).await?;
         if streaming {
@@ -640,6 +743,7 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCod
                 local_stream(response, run, None),
                 None,
                 cache_miss,
+                dropped,
             ));
         }
         let (body, turn) = server.read_completion(response).await?;
@@ -658,6 +762,7 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCod
             Json(body).into_response(),
             trace,
             cache_miss,
+            dropped,
         ))
     }
 
@@ -670,12 +775,17 @@ pub(crate) async fn workbench_chat(body: &Value, root: &Path) -> Response {
         if requests_local_model(body.get("model")) {
             server.check_model(body)?;
         }
-        let mut payload = prepare_workbench_payload(body, &server.model)?;
+        let mut payload = prepare_workbench_payload(body, &server.model, server.context_tokens)?;
         let prompt = payload.clone();
         let mut diagnostics = json!({"provider": "llama_server"});
         let rag = attach_chat_context(root, body, &mut payload)
             .await
             .map_err(retrieval_error)?;
+        let dropped = fit_context_window(&mut payload, server.context_tokens)?;
+        if dropped > 0 {
+            diagnostics["contextManager"] =
+                json!({"slidingWindowApplied": true, "droppedMessages": dropped});
+        }
         let run = LocalRun::new(root, &server, body, prompt, rag.as_ref());
         if let Some(rag) = rag {
             diagnostics["localRag"] = rag.diagnostics;
@@ -726,8 +836,12 @@ pub(crate) async fn workbench_chat(body: &Value, root: &Path) -> Response {
         .unwrap_or_else(LocalError::workbench)
 }
 
-fn prepare_workbench_payload(body: &Value, model: &str) -> Result<Value, LocalError> {
-    let mut payload = prepare_payload(body, model)?;
+fn prepare_workbench_payload(
+    body: &Value,
+    model: &str,
+    context_tokens: Option<i64>,
+) -> Result<Value, LocalError> {
+    let mut payload = prepare_payload(body, model, context_tokens)?;
     let has_attachments = body["messages"].as_array().is_some_and(|messages| {
         messages.iter().any(|message| {
             message["attachments"]
@@ -915,7 +1029,47 @@ fn ndjson_response(body: Body) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::loopback_origin;
+    use super::{fit_context_window, loopback_origin};
+    use serde_json::json;
+
+    #[test]
+    fn the_local_budget_drops_old_turns_and_keeps_all_system_messages() {
+        let opening = json!({"role": "system", "content": "Preserve privacy."});
+        let pinned = json!({"role": "system", "content": "Use the current task constraints."});
+        let recent = json!({"role": "user", "content": "This is the current question."});
+        let mut payload = json!({
+            "max_tokens": 128,
+            "messages": [
+                opening,
+                {"role": "user", "content": "old turn ".repeat(400)},
+                {"role": "assistant", "content": "old answer"},
+                pinned,
+                recent,
+            ],
+        });
+        assert_eq!(fit_context_window(&mut payload, Some(512)).ok(), Some(2));
+        assert_eq!(payload["messages"], json!([opening, pinned, recent]));
+        assert_eq!(payload["max_tokens"], 128);
+    }
+
+    #[test]
+    fn an_oversized_current_turn_is_refused_whole() {
+        let mut payload = json!({
+            "max_tokens": 128,
+            "messages": [
+                {"role": "user", "content": "large input ".repeat(300)},
+                {"role": "user", "content": ""},
+            ],
+        });
+        let original = payload.clone();
+        assert_eq!(
+            fit_context_window(&mut payload, Some(512))
+                .err()
+                .map(|error| error.code),
+            Some("context_length_exceeded")
+        );
+        assert_eq!(payload, original);
+    }
 
     #[test]
     fn model_endpoint_must_be_a_loopback_origin() {

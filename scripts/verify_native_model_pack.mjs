@@ -32,7 +32,7 @@ let waitForExit;
 let launchError;
 let tail = "";
 
-async function request(route, payload, timeout = 90_000) {
+async function request(route, payload, timeout = 90_000, observeHeaders) {
   const multipart = payload instanceof FormData;
   const response = await fetch(`${origin}${route}`, {
     method: payload ? "POST" : "GET",
@@ -49,6 +49,7 @@ async function request(route, payload, timeout = 90_000) {
     const explanation = typeof note === "string" ? ` ${note.slice(0, 200)}` : "";
     throw new Error(`${route} returned ${response.status} (${detail?.error?.code ?? detail?.code ?? "unknown"})${explanation}`);
   }
+  observeHeaders?.(response.headers);
   return response.json();
 }
 
@@ -157,6 +158,38 @@ try {
   assert.equal(paraphrase.choices[0].message.content, first.choices[0].message.content);
   assert.equal(paraphrase.usage.total_tokens, 0);
 
+  const history = Array.from({ length: 6 }, (_, index) => [
+    { role: "user", content: `Earlier exercise ${index}. ${"red green blue yellow ".repeat(170)}` },
+    { role: "assistant", content: "I recorded that exercise." },
+  ]).flat();
+  let droppedMessages = 0;
+  const long = await request("/v1/chat/completions", {
+    model: manifest.chat.alias,
+    temperature: 0,
+    max_tokens: 32,
+    messages: [
+      { role: "system", content: "Reply using the word requested in the current question." },
+      ...history,
+      { role: "user", content: "Reply with only the word VIOLET." },
+    ],
+  }, 90_000, (headers) => {
+    droppedMessages = Number(headers.get("x-deepseek-context-dropped-messages"));
+  });
+  assert.ok(Number.isInteger(droppedMessages) && droppedMessages > 0);
+  assert.match(long.choices[0].message.content.trim(), /\bviolet\b/iu);
+  assert.ok(long.usage.total_tokens <= manifest.chat.contextTokens);
+
+  const summary = await request("/api/compress-context", {
+    compressionModel: manifest.chat.alias,
+    privacy: "local_only",
+    messages: [
+      { role: "user", content: "The project codename is ORCHID. Store its name in the project summary." },
+      { role: "assistant", content: "I recorded the project codename ORCHID." },
+    ],
+  });
+  assert.equal(summary.compressedMessageCount, 2);
+  assert.match(summary.summary, /\borchid\b/iu);
+
   await mkdir(path.dirname(reportPath), { recursive: true });
   await writeFile(reportPath, JSON.stringify({
     schemaVersion: 1,
@@ -167,6 +200,8 @@ try {
     retrieval,
     completion: { model: completion.model, text: completion.content, usage: completion.usage },
     semanticCache: { threshold: 0.90, paraphraseHit: true, generatedTokens: paraphrase.usage.total_tokens },
+    contextWindow: { droppedMessages, limit: manifest.chat.contextTokens, usage: long.usage },
+    localSummary: { model: manifest.chat.alias, text: summary.summary, messages: summary.compressedMessageCount },
   }, null, 2) + "\n");
   if (clientPython && claudeCli) {
     const clientReport = path.join(path.dirname(reportPath), "native-ai-clients.json");
