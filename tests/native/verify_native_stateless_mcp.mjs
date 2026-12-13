@@ -157,6 +157,8 @@ async function verifyExchange({ client, serviceToken, target, sample }) {
   client.setRequestHandler("sampling/createMessage", async ({ params }) => {
     assert.ok(share && interactions.at(-1) === "elicitation");
     assert.ok(params.messages[0].content.text.includes(marker));
+    assert.ok(params.systemPrompt.includes(task.status));
+    assert.ok(params.maxTokens <= 128);
     interactions.push("sampling");
     answer = await sample(params);
     assert.ok(answer.content.text.trim());
@@ -170,7 +172,13 @@ async function verifyExchange({ client, serviceToken, target, sample }) {
   const finished = await call(params);
   assert.deepEqual(interactions, ["elicitation", "elicitation", "sampling"]);
   assert.equal(finished.isError, false);
+  const facts = finished.structuredContent;
+  assert.equal(facts.taskId, taskId);
+  assert.equal(facts.taskStatus, task.status);
+  assert.equal(facts.summarySource, "client_sampling", `Unexpected summary fallback: ${facts.omittedReason}`);
   assert.equal(finished.content[0].text, answer.content.text);
+  assert.ok(finished.content[0].text.length <= 1024);
   return { taskId, durableBackend: "redis", consentDeclineVerified: true, consentBeforeSampling: true,
+    taskStatus: facts.taskStatus, summarySource: facts.summarySource, stopReason: answer.stopReason,
     summary: finished.content[0].text };
 }

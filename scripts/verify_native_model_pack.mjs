@@ -270,6 +270,7 @@ try {
       return {
         model: reply.model,
         role: "assistant",
+        stopReason: reply.choices[0].finish_reason === "length" ? "maxTokens" : "endTurn",
         content: { type: "text", text: reply.choices[0].message.content.trim() },
       };
     });

@@ -525,7 +525,13 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
                             json!({"content":[{"type":"text","text":"Redis task service"}]})
                         }
                         "query_logs" => {
-                            json!({"structuredContent":{"lines":[{"line":"three tests passed"}]}})
+                            let arguments = &body["params"]["arguments"];
+                            let task_id = if arguments["maxLines"] == 11 {
+                                json!("11111111-1111-4111-8111-111111111111")
+                            } else {
+                                arguments["taskId"].clone()
+                            };
+                            json!({"structuredContent":{"taskId":task_id,"status":"succeeded","lines":[{"line":"three tests passed"}]}})
                         }
                         _ => panic!("unexpected tool"),
                     },
@@ -632,6 +638,20 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["error"]["code"], -32602);
 
+    // An excerpt for a different task must never be sent for sampling.
+    let mut mismatched = summary_request.clone();
+    mismatched["arguments"]["maxLines"] = json!(11);
+    let response = call("tools/call", mismatched.clone()).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let first: Value = serde_json::from_slice(&bytes).unwrap();
+    mismatched["requestState"] = first["result"]["requestState"].clone();
+    mismatched["inputResponses"] = consent["inputResponses"].clone();
+    let response = call("tools/call", mismatched).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let denied: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(denied["result"]["isError"], true);
+    assert!(denied["result"].get("inputRequests").is_none());
+
     let response = call("tools/call", consent).await.unwrap();
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
@@ -641,15 +661,37 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
         sampling["params"]["messages"][0]["content"]["text"],
         "three tests passed"
     );
+    assert!(
+        sampling["params"]["systemPrompt"]
+            .as_str()
+            .unwrap()
+            .contains("succeeded")
+    );
+    assert_eq!(sampling["params"]["maxTokens"], 128);
     let mut sampled = summary_request;
     sampled["requestState"] = body["result"]["requestState"].clone();
     sampled["inputResponses"] = json!({"client_summary":{
         "role":"assistant","content":{"type":"text","text":"All three tests passed."},"model":"fixture"
     }});
+    let mut repeated = sampled.clone();
+    repeated["inputResponses"]["client_summary"]["content"]["text"] =
+        json!("echoed log line\n".repeat(41));
+    let response = call("tools/call", repeated).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let fallback: Value = serde_json::from_slice(&bytes).unwrap();
+    let facts = &fallback["result"]["structuredContent"];
+    assert_eq!(facts["taskStatus"], "succeeded");
+    assert_eq!(facts["summarySource"], "task_status");
+    assert_eq!(facts["omittedReason"], "repetitive");
+
     let response = call("tools/call", sampled).await.unwrap();
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["result"]["resultType"], "complete");
+    assert_eq!(
+        body["result"]["structuredContent"]["summarySource"],
+        "client_sampling"
+    );
     assert_eq!(
         body["result"]["content"][0]["text"],
         "All three tests passed."
