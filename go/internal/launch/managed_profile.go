@@ -570,12 +570,11 @@ func runManagedRuntimeWith(ctx context.Context, processes []Process, environment
 	if err = validatePrivateControlDeployment(plan.Env); err != nil {
 		return err
 	}
-	// Initial admission already requires the three native services and rejects
-	// duplicate or foreign roles. Retain the optional prepared UI as the fourth
-	// supervised child, regardless of the caller's original order.
+	// Start the gateway and platform window before loading the optional models.
+	// The public control route can become ready independently of model warm-up.
 	ordered := make([]Process, 0, len(plan.Processes))
-	for _, role := range []string{"deepseek-worker", "deepseekd", localChatProcess, localEmbeddingProcess,
-		localRerankingProcess, "deepseek-gateway", "deepseek-desktop"} {
+	for _, role := range []string{"deepseek-worker", "deepseekd", "deepseek-gateway", "deepseek-desktop",
+		localChatProcess, localEmbeddingProcess, localRerankingProcess} {
 		for _, process := range plan.Processes {
 			if process.Name == role {
 				ordered = append(ordered, process)

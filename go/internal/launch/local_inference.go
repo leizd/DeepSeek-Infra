@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -48,6 +49,11 @@ func isLocalModelProcess(name string) bool {
 	default:
 		return false
 	}
+}
+
+// HasLocalModelPack reports whether the launch plan includes managed inference.
+func (plan Plan) HasLocalModelPack() bool {
+	return slices.ContainsFunc(plan.Processes, func(process Process) bool { return isLocalModelProcess(process.Name) })
 }
 
 func localInferenceProcesses(layout Layout, gatewayBind string, env []string) ([]Process, []string, error) {

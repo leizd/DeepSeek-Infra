@@ -244,8 +244,8 @@ def request(origin: str, uri: str, token: str, data: bytes | None = None, conten
 
 
 def wait_ready(process: subprocess.Popen[bytes], origin: str, profile: Path, native: NativeProcesses,
-               binaries: dict[str, str]) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
-    deadline = time.monotonic() + 75
+               binaries: dict[str, str], timeout: int) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+    deadline = time.monotonic() + timeout
     while process.poll() is None and time.monotonic() < deadline:
         try:
             token = (profile / ".auth-token").read_text().strip().splitlines()[0]
@@ -333,13 +333,14 @@ def main() -> int:
         actualAllPhasesRecoveryQualified=False, allSupportedOSQualified=False, fullMigrationQualified=False, readiness="NOT_READY")
     try:
         model_bundle = prepare_desktop_local_ai(profile, out, environment)
+        ready_seconds = 150 if model_bundle else 75
         with (out / "launcher.log").open("wb") as log:
             def launch() -> subprocess.Popen[bytes]:
                 return subprocess.Popen([str(binaries / "deepseek-launch"), "--app", "--host", "127.0.0.1", "--port", str(port),
                                          "--no-open", "--no-prompt"], cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
 
             process = launch()
-            token, first, window = wait_ready(process, origin, profile, native, checksums)
+            token, first, window = wait_ready(process, origin, profile, native, checksums, ready_seconds)
             tokens.append(token)
             initial = profile_proof(profile)
             request(origin, "/api/control/status", token, evidence=(out, report, "control-before.json"))
@@ -371,7 +372,7 @@ def main() -> int:
             stop(process, first, native)
             report["firstGracefulShutdownStoppedOriginalNativeTree"] = True
             process = launch()
-            token, second, window = wait_ready(process, origin, profile, native, checksums)
+            token, second, window = wait_ready(process, origin, profile, native, checksums, ready_seconds)
             tokens.append(token)
             restarted = profile_proof(profile)
             request(origin, "/api/control/status", token, evidence=(out, report, "control-after.json"))

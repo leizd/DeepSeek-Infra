@@ -212,8 +212,9 @@ def profile_proof(profile: Path) -> dict[str, Any]:
                 publicFiles=public, writerOwner=owner, writerFence=fence, authoritativeDomains=12)
 
 
-def wait_ready(process: subprocess.Popen[bytes], origin: str, profile: Path) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
-    deadline = time.monotonic() + 75
+def wait_ready(process: subprocess.Popen[bytes], origin: str, profile: Path,
+               timeout: int) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
+    deadline = time.monotonic() + timeout
     while process.poll() is None and time.monotonic() < deadline:
         try:
             token = (profile / ".auth-token").read_text().strip().splitlines()[0]
@@ -312,6 +313,7 @@ def main() -> int:
     tokens: list[str] = []
     try:
         model_bundle = prepare_desktop_local_ai(profile, out, environment)
+        ready_seconds = 150 if model_bundle else 75
         with (out / "launcher.log").open("wb") as log:
             def launch() -> subprocess.Popen[bytes]:
                 return subprocess.Popen([str(binaries / "deepseek-launch.exe"), "--app", "--host", "127.0.0.1", "--port", str(port), "--no-open", "--no-prompt"],
@@ -319,7 +321,7 @@ def main() -> int:
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
             process = launch()
-            token, first, view = wait_ready(process, origin, profile)
+            token, first, view = wait_ready(process, origin, profile, ready_seconds)
             tokens.append(token)
             initial = profile_proof(profile)
             report.update(initialProcesses=first, initialWindow=view, initialNativeOrigin=initial)
@@ -338,7 +340,7 @@ def main() -> int:
             close_window(process, view, {row["pid"] for row in first})
             report["firstWindowCloseStoppedNativeTree"] = True
             process = launch()
-            token, second, view = wait_ready(process, origin, profile)
+            token, second, view = wait_ready(process, origin, profile, ready_seconds)
             tokens.append(token)
             restarted = profile_proof(profile)
             if {row["pid"] for row in first}.intersection(row["pid"] for row in second):

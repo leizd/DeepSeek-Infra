@@ -77,7 +77,7 @@ func checkVerifiedLocalModelPack(t *testing.T, packName string) {
 		roles = append(roles, process.Name)
 		byRole[process.Name] = process
 	}
-	want := []string{"deepseekd", "deepseek-worker", localChatProcess, localEmbeddingProcess, localRerankingProcess, "deepseek-gateway"}
+	want := []string{"deepseekd", "deepseek-worker", "deepseek-gateway", localChatProcess, localEmbeddingProcess, localRerankingProcess}
 	if !reflect.DeepEqual(roles, want) {
 		t.Fatalf("process order = %v", roles)
 	}

@@ -116,10 +116,7 @@ func ProductionPlanForLayout(layout Layout, address string) (Plan, error) {
 	}
 	if len(models) > 0 {
 		plan = withProductionEnvironment(plan, gatewayModelEnv)
-		ordered := make([]Process, 0, len(processes)+len(models))
-		ordered = append(ordered, plan.Processes[:2]...)
-		ordered = append(ordered, models...)
-		plan.Processes = append(ordered, plan.Processes[2:]...)
+		plan.Processes = append(plan.Processes, models...)
 	}
 	return plan, nil
 }

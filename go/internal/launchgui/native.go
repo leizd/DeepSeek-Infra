@@ -66,7 +66,11 @@ func (native Native) start(ctx context.Context, config launcherconfig.Config, ou
 	done, ready := make(chan error, 1), make(chan error, 1)
 	go func() { done <- run(ctx, plan.Processes, plan.Env, output) }()
 	go func() {
-		bounded, cancel := context.WithTimeout(ctx, 45*time.Second)
+		timeout := 45 * time.Second
+		if plan.HasLocalModelPack() {
+			timeout = entry.LocalModelPackReadyTimeout
+		}
+		bounded, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
 		ready <- wait(bounded, privateURL)
 	}()

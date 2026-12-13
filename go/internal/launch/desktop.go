@@ -63,6 +63,8 @@ func withDesktop(plan Plan, binDir, dataRoot string, launcher bool) (Plan, error
 	if launcher {
 		profile = ".launcher-webview"
 		env = append(env, "DEEPSEEK_DESKTOP_KIND=launcher")
+	} else if plan.HasLocalModelPack() {
+		env = append(env, entry.LocalModelPackEnv+"=1")
 	}
 	env = append(env, "DEEPSEEK_DESKTOP_URL="+privateURL, "DEEPSEEK_DESKTOP_PROFILE="+filepath.Join(root, profile))
 	plan.Processes = append(append([]Process(nil), plan.Processes...), Process{Name: "deepseek-desktop", Path: path, Env: env})
