@@ -53,25 +53,12 @@ async function waitFor(probe, description) {
   throw new Error(`Timed out waiting for ${description}`);
 }
 
-async function rpc(origin, token, method, params, modern = false) {
+async function rpc(origin, token, method, params) {
   const headers = {
     authorization: `Bearer ${token}`,
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
   };
-  if (modern) {
-    const version = "2026-07-28";
-    headers["mcp-protocol-version"] = version;
-    headers["mcp-method"] = method;
-    if (params.name) headers["mcp-name"] = params.name;
-    params = {
-      ...params,
-      _meta: {
-        "io.modelcontextprotocol/protocolVersion": version,
-        "io.modelcontextprotocol/clientCapabilities": { elicitation: { form: {} }, sampling: {} },
-      },
-    };
-  }
   const id = randomUUID();
   const response = await fetch(`${origin}/mcp`, {
     method: "POST", headers,
@@ -130,11 +117,11 @@ export async function startStatelessFixture(server) {
       MCP_STATELESS_SUMMARY_KEY: summaryKey,
     },
     close,
-    verify: (origin, gatewayToken, sample) => verifyExchange({ origin, gatewayToken, serviceToken, target, sample }),
+    verify: (client, sample) => verifyExchange({ client, serviceToken, target, sample }),
   };
 }
 
-export async function verifyExchange({ origin, gatewayToken, serviceToken, target, sample }) {
+async function verifyExchange({ client, serviceToken, target, sample }) {
   const direct = (name, args) => rpc(brokerOrigin, serviceToken, "tools/call", { name, arguments: args });
   const created = await direct("start_test_run", { target, idempotencyKey: randomUUID(), timeoutSeconds: 10 });
   assert.ok(!created.isError, "The native broker refused the isolated task fixture");
@@ -148,31 +135,42 @@ export async function verifyExchange({ origin, gatewayToken, serviceToken, targe
   assert.equal(task.status, "succeeded");
   assert.ok(task.stdout.includes(marker));
 
-  const call = (params) => rpc(origin, gatewayToken, "tools/call", params, true);
+  const { tools } = await client.listTools();
+  assert.ok(tools.some(({ name }) => name === summaryTool));
+  const call = (params) => client.callTool(params, { timeout: 150_000 });
   const advertised = await call({ name: "mcp__stateless__server_info", arguments: {} });
   assert.equal(advertised.isError, false);
   const serverInfo = advertised.structuredContent.result.content[0].text;
   assert.equal(JSON.parse(serverInfo).durableTaskState, "redis");
   const params = { name: summaryTool, arguments: { taskId, maxLines: 12 } };
-  const consent = await call(params);
-  assert.equal(consent.resultType, "input_required");
-  assert.equal(consent.inputRequests.share_logs.method, "elicitation/create");
-  assert.ok(!JSON.stringify(consent).includes(marker));
-  const sampling = await call({
-    ...params, requestState: consent.requestState,
-    inputResponses: { share_logs: { action: "accept", content: { share: true } } },
+  let share = false;
+  let answer;
+  const interactions = [];
+  // The official SDK fulfills input_required and echoes requestState.
+  // https://ts.sdk.modelcontextprotocol.io/v2/migration/support-2026-07-28
+  client.setRequestHandler("elicitation/create", async ({ params }) => {
+    assert.equal(params.mode, "form");
+    assert.ok(!JSON.stringify(params).includes(marker));
+    interactions.push("elicitation");
+    return share ? { action: "accept", content: { share: true } } : { action: "decline" };
   });
-  const requested = sampling.inputRequests.client_summary;
-  assert.equal(sampling.resultType, "input_required");
-  assert.equal(requested.method, "sampling/createMessage");
-  assert.ok(requested.params.messages[0].content.text.includes(marker));
-  const answer = await sample(requested.params);
-  assert.ok(answer.content.text.trim());
-  const finished = await call({
-    ...params, requestState: sampling.requestState, inputResponses: { client_summary: answer },
+  client.setRequestHandler("sampling/createMessage", async ({ params }) => {
+    assert.ok(share && interactions.at(-1) === "elicitation");
+    assert.ok(params.messages[0].content.text.includes(marker));
+    interactions.push("sampling");
+    answer = await sample(params);
+    assert.ok(answer.content.text.trim());
+    return answer;
   });
-  assert.equal(finished.resultType, "complete");
+  const declined = await call(params);
+  assert.equal(declined.isError, true);
+  assert.equal(declined.content[0].text, "The log excerpts were not shared");
+  assert.deepEqual(interactions, ["elicitation"]);
+  share = true;
+  const finished = await call(params);
+  assert.deepEqual(interactions, ["elicitation", "elicitation", "sampling"]);
   assert.equal(finished.isError, false);
   assert.equal(finished.content[0].text, answer.content.text);
-  return { taskId, durableBackend: "redis", consentBeforeSampling: true, summary: finished.content[0].text };
+  return { taskId, durableBackend: "redis", consentDeclineVerified: true, consentBeforeSampling: true,
+    summary: finished.content[0].text };
 }

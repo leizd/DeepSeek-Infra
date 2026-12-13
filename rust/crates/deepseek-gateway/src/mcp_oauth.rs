@@ -25,6 +25,7 @@ struct Config {
     client_id: String,
     client_secret: String,
     scope: String,
+    client: Client,
 }
 
 fn https_url(value: &str) -> Option<Url> {
@@ -39,6 +40,11 @@ fn https_url(value: &str) -> Option<Url> {
 }
 
 impl Config {
+    fn configured() -> &'static Result<Option<Self>, ()> {
+        static CONFIG: OnceLock<Result<Option<Config>, ()>> = OnceLock::new();
+        CONFIG.get_or_init(Self::from_env)
+    }
+
     fn from_env() -> Result<Option<Self>, ()> {
         let read = |key: &str| match std::env::var(key) {
             Ok(value) => Ok(value),
@@ -51,6 +57,7 @@ impl Config {
         let client_id = read("MCP_OAUTH_CLIENT_ID")?;
         let client_secret = read("MCP_OAUTH_CLIENT_SECRET")?;
         let scope = read("MCP_OAUTH_SCOPE")?;
+        let ca_file = read("MCP_OAUTH_CA_FILE")?;
         if [
             &resource,
             &issuer,
@@ -58,6 +65,7 @@ impl Config {
             &client_id,
             &client_secret,
             &scope,
+            &ca_file,
         ]
         .into_iter()
         .all(String::is_empty)
@@ -90,26 +98,16 @@ impl Config {
             client_id,
             client_secret,
             scope,
+            client: introspection_client(&ca_file)?,
         }))
     }
 
     async fn introspect(&self, token: &str) -> Result<Introspection, ()> {
-        static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
-        let client = CLIENT
-            .get_or_init(|| {
-                Client::builder()
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(Duration::from_secs(2))
-                    .timeout(Duration::from_secs(5))
-                    .build()
-            })
-            .as_ref()
-            .map_err(|_| ())?;
         let encoded_client = utf8_percent_encode(&self.client_id, NON_ALPHANUMERIC).to_string();
         let encoded_secret = utf8_percent_encode(&self.client_secret, NON_ALPHANUMERIC).to_string();
         let encoded_token = utf8_percent_encode(token, NON_ALPHANUMERIC);
-        let mut response = client
+        let mut response = self
+            .client
             .post(self.introspection.clone())
             .basic_auth(encoded_client, Some(encoded_secret))
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
@@ -215,6 +213,26 @@ impl Config {
     }
 }
 
+fn introspection_client(ca_file: &str) -> Result<Client, ()> {
+    let mut builder = Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(5));
+    if !ca_file.is_empty() {
+        let pem = std::fs::read(ca_file).map_err(|_| ())?;
+        let roots = reqwest::Certificate::from_pem_bundle(&pem).map_err(|_| ())?;
+        if roots.is_empty() {
+            return Err(());
+        }
+        builder = builder.tls_built_in_root_certs(false);
+        for root in roots {
+            builder = builder.add_root_certificate(root);
+        }
+    }
+    builder.build().map_err(|_| ())
+}
+
 enum Denial {
     Token,
     Scope,
@@ -258,7 +276,7 @@ fn unavailable() -> Response {
 }
 
 pub(crate) async fn authenticate(headers: &HeaderMap) -> Option<Result<(), Response>> {
-    match Config::from_env() {
+    match Config::configured() {
         Ok(None) => None,
         Ok(Some(config)) => Some(config.authorize(headers).await),
         Err(()) => Some(Err(unavailable())),
@@ -266,7 +284,7 @@ pub(crate) async fn authenticate(headers: &HeaderMap) -> Option<Result<(), Respo
 }
 
 pub(crate) async fn metadata() -> Response {
-    match Config::from_env() {
+    match Config::configured() {
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Ok(Some(config)) => Json(config.documents()).into_response(),
         Err(()) => unavailable(),
@@ -310,6 +328,7 @@ mod tests {
             client_id: "client".into(),
             client_secret: "secret".into(),
             scope: DEFAULT_SCOPE.into(),
+            client: introspection_client("").unwrap(),
         };
         assert!(https_url(config.introspection.as_str()).is_none());
         assert_eq!(

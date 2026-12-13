@@ -221,7 +221,7 @@ def main() -> None:
         "testedRevision": args.revision, "a2aVersion": "1.0", "a2aSdkVersion": version("a2a-sdk"),
         "langgraph": {"version": version("langgraph"), **cases["langgraph"]},
         "crewai": {"version": version("crewai"), **cases["crewai"]},
-        "claudeCode": verify_claude(args.claude, origin, credential, args.file_id),
+        "claudeCode": verify_claude(args.claude, origin, os.environ.get("DEEPSEEK_MCP_TEST_TOKEN", credential), args.file_id),
     }
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 

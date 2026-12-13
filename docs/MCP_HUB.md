@@ -32,6 +32,7 @@ Configure the gateway with a public HTTPS resource URL ending in `/mcp`. The MCP
 | `MCP_OAUTH_CLIENT_ID` | Resource server's introspection client ID |
 | `MCP_OAUTH_CLIENT_SECRET` | Resource server's introspection credential |
 | `MCP_OAUTH_SCOPE` | Required scope. Defaults to `mcp:access` |
+| `MCP_OAUTH_CA_FILE` | Optional PEM certificate bundle for a privately hosted issuer. Introspection trusts the configured roots. Restart the gateway after replacing the bundle. |
 
 The authorization server must report the access token as active and return its issuer, audience, expiry, and scopes. Once OAuth is configured, MCP requests use OAuth access tokens. Local installations can continue using the gateway's existing token by leaving the OAuth settings unset. [OAuth protected resource metadata](https://www.rfc-editor.org/rfc/rfc9728.html) · [Token introspection](https://www.rfc-editor.org/rfc/rfc7662.html)
 
@@ -42,6 +43,8 @@ Set `MCP_STATELESS_SERVICE_URL` to the task service's `/mcp` endpoint and set `M
 Set `MCP_STATELESS_SUMMARY_KEY` to a randomly generated 32–64 byte secret to enable log summaries for authenticated clients with form elicitation and sampling. `mcp__stateless__summarize_test_logs` asks for consent before fetching log excerpts, then asks the client's selected model for a summary. Continuations expire after ten minutes and bind the caller credential to the requested task and line limit. Use the same key across gateway replicas serving this tool. [MCP multi-round-trip requests](https://ts.sdk.modelcontextprotocol.io/v2/migration/support-2026-07-28)
 
 ## Verification
+
+The Linux real-model workflow uses the official MCP TypeScript SDK with a disposable `oidc-provider` issuer over loopback TLS. It exchanges an authorization code with PKCE, verifies issuer and audience binding, then exercises declined consent and accepted consent followed by local GGUF sampling against the Redis-backed task service. The workflow records the SDK and issuer versions in `native-stateless-mcp.json`. [MCP SDK OAuth flow](https://ts.sdk.modelcontextprotocol.io/v2/clients/oauth)
 
 - `mcp_hub::tests::tools_call_runs_python_eval` — `2+2` → `4`
 - `mcp_initialize_and_tools_call_are_native` on `POST /mcp`
