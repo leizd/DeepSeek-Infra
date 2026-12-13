@@ -2,6 +2,9 @@
 
 import argparse
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import version
 import json
 import os
@@ -9,7 +12,8 @@ from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
-from typing import TypedDict
+from threading import Thread
+from typing import Any, TypedDict
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -23,6 +27,9 @@ from pydantic import BaseModel
 
 
 QUESTION = "What is the capital of France? Reply with the city name only."
+CLAUDE_TOOL = "mcp__deepseek-runtime__read_file_chunk"
+TOOL_USE_ID = "toolu_native_file_probe"
+FILE_QUOTE = "blocks changed after the previous backup"
 
 
 class Result(TypedDict):
@@ -92,7 +99,69 @@ async def run_frameworks(origin: str, credential: str) -> dict[str, Result]:
         return {"langgraph": graph_result["evidence"], "crewai": crew_result}
 
 
-def verify_claude(executable: Path, origin: str, credential: str) -> str:
+@contextmanager
+def claude_messages_fixture(file_id: str) -> Iterator[tuple[str, list[bool]]]:
+    received: list[bool] = []
+
+    class Messages(BaseHTTPRequestHandler):
+        def log_message(self, _format: str, *args: object) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            if self.path.split("?", 1)[0] != "/v1/messages" or not 0 < length <= 2_000_000:
+                self.send_error(400)
+                return
+            request = json.loads(self.rfile.read(length))
+            results = [
+                block for message in request["messages"]
+                for block in message["content"] if isinstance(block, dict)
+                and block.get("type") == "tool_result" and block.get("tool_use_id") == TOOL_USE_ID
+            ]
+            content: dict[str, Any]
+            if results:
+                matched = not results[0].get("is_error") and FILE_QUOTE in json.dumps(results[0]["content"])
+                received.append(matched)
+                finish = "end_turn"
+                content = {"type": "text", "text": "MCP read verified" if matched else "Unexpected MCP file result"}
+            elif any(tool.get("name") == CLAUDE_TOOL for tool in request.get("tools", [])):
+                finish = "tool_use"
+                content = {"type": "tool_use", "id": TOOL_USE_ID, "name": CLAUDE_TOOL, "input": {"fileId": file_id, "chunkIndex": 1}}
+            else:
+                self.send_error(400, "Claude Code did not offer the native file tool")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+
+            def emit(kind: str, **data: Any) -> None:
+                self.wfile.write(f"event: {kind}\ndata: {json.dumps(dict(type=kind, **data))}\n\n".encode())
+
+            message = {"type": "message", "id": "msg_native_probe", "model": request["model"], "role": "assistant",
+                       "content": [], "stop_reason": None, "stop_sequence": None,
+                       "usage": {"input_tokens": 10, "output_tokens": 1}}
+            emit("message_start", message=message)
+            if finish == "tool_use":
+                emit("content_block_start", index=0, content_block={**content, "input": {}})
+                emit("content_block_delta", index=0, delta={"type": "input_json_delta", "partial_json": json.dumps(content["input"])})
+            else:
+                emit("content_block_start", index=0, content_block={"type": "text", "text": ""})
+                emit("content_block_delta", index=0, delta={"type": "text_delta", "text": content["text"]})
+            emit("content_block_stop", index=0)
+            emit("message_delta", delta={"stop_reason": finish, "stop_sequence": None}, usage={"output_tokens": 8})
+            emit("message_stop")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Messages) as server:
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", received
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def verify_claude(executable: Path, origin: str, credential: str, file_id: str) -> dict[str, str | bool]:
     with TemporaryDirectory(prefix="native-ai-claude-") as directory:
         env = {
             "PATH": os.environ["PATH"], "CLAUDE_CONFIG_DIR": directory,
@@ -122,7 +191,15 @@ def verify_claude(executable: Path, origin: str, credential: str) -> str:
         if not re.search(r"^deepseek-runtime: .*✓ Connected\s*$", listing, re.MULTILINE):
             detail = listing.replace(credential, "[token]").strip()[-1200:]
             raise ValueError(f"Claude Code did not connect to the native MCP endpoint. {detail}")
-        return claude("--version").strip()
+        client_version = claude("--version").strip()
+        with claude_messages_fixture(file_id) as (model_origin, received):
+            env.update(ANTHROPIC_BASE_URL=model_origin, ANTHROPIC_API_KEY="local-fixture", ENABLE_TOOL_SEARCH="false")
+            answer = claude("--print", "Read the fixture file using the DeepSeek MCP tool.", "--model", "sonnet",
+                            "--strict-mcp-config", "--mcp-config", json.dumps({"mcpServers": {"deepseek-runtime": config}}),
+                            "--tools", "", "--allowedTools", CLAUDE_TOOL, "--max-turns", "3")
+            if received != [True] or "MCP read verified" not in answer:
+                raise ValueError("Claude Code did not return the actual native file content to the loopback Messages fixture")
+        return {"version": client_version, "mcpConnected": True, "nativeFileToolVerified": True, "modelEndpoint": "loopback-fixture"}
 
 
 def main() -> None:
@@ -131,6 +208,7 @@ def main() -> None:
     parser.add_argument("--claude", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--revision", required=True)
+    parser.add_argument("--file-id", required=True)
     args = parser.parse_args()
     origin = args.origin.rstrip("/")
     if not re.fullmatch(r"http://127\.0\.0\.1:[0-9]+", origin) or not urlsplit(origin).port:
@@ -143,7 +221,7 @@ def main() -> None:
         "testedRevision": args.revision, "a2aVersion": "1.0", "a2aSdkVersion": version("a2a-sdk"),
         "langgraph": {"version": version("langgraph"), **cases["langgraph"]},
         "crewai": {"version": version("crewai"), **cases["crewai"]},
-        "claudeCode": {"version": verify_claude(args.claude, origin, credential), "mcpConnected": True},
+        "claudeCode": verify_claude(args.claude, origin, credential, args.file_id),
     }
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 

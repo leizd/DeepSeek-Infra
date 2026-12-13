@@ -15,19 +15,32 @@ const corpus = [
   { id: "backup", text: "Incremental snapshots store only blocks changed after the previous backup.", query: "增量备份保存哪些数据？" },
 ];
 
-const [bundlePath, reportPath, revision, clientPython, claudeCli, statelessServer] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const desktop = args[0] === "--desktop";
+const [bundlePath, reportPath, revision, ...options] = desktop ? args.slice(1) : args;
+const [clientPython, claudeCli, statelessServer] = desktop ? [] : options;
 assert.ok(bundlePath && reportPath && /^[a-f0-9]{40}$/u.test(revision ?? ""),
-  "Usage: node scripts/verify_native_model_pack.mjs <bundle-root> <report.json> <source-sha> [client-python claude-cli [stateless-server]]");
+  "Expected <bundle-root> <report.json> <source-sha> before the client or desktop arguments");
 assert.equal(Boolean(clientPython), Boolean(claudeCli), "Framework verification requires both client executables");
-const origin = "http://127.0.0.1:18000";
+const origin = desktop ? options[0] : "http://127.0.0.1:18000";
 const interfaces = Object.values(networkInterfaces()).flat();
-assert.ok(interfaces.length > 0 && interfaces.every((entry) => entry.internal),
-  "Real model verification requires a loopback-only network namespace");
+const loopbackOnly = interfaces.length > 0 && interfaces.every((entry) => entry.internal);
+if (desktop) {
+  assert.ok(process.env.GITHUB_ACTIONS === "true" && ["win32", "darwin"].includes(process.platform),
+    "Desktop model verification requires a hosted Windows or macOS app runner");
+  assert.equal(options.length, 2, "Desktop verification requires <origin> <disposable-profile>");
+  assert.match(origin, /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/u);
+} else {
+  assert.ok(loopbackOnly, "Real model verification requires a loopback-only network namespace");
+}
 
 const bundle = await realpath(bundlePath);
 const manifest = JSON.parse(await readFile(path.join(bundle, "local-ai", "local-inference.json"), "utf8"));
-const token = randomBytes(32).toString("hex");
-const root = await mkdtemp(path.join(tmpdir(), "deepseek-local-ai-"));
+const token = desktop
+  ? (await readFile(path.join(await realpath(options[1]), ".auth-token"), "utf8")).trim().split(/\r?\n/u)[0]
+  : randomBytes(32).toString("hex");
+assert.ok(token, "The application's disposable profile must contain an auth token");
+const root = desktop ? null : await mkdtemp(path.join(tmpdir(), "deepseek-local-ai-"));
 let child;
 let waitForExit;
 let launchError;
@@ -60,7 +73,7 @@ async function waitForModels() {
   let problem;
   while (Date.now() < deadline) {
     if (launchError) throw launchError;
-    if (child.exitCode !== null) throw new Error(`deepseek-launch exited with code ${child.exitCode}`);
+    if (child && child.exitCode !== null) throw new Error(`deepseek-launch exited with code ${child.exitCode}`);
     try {
       const models = await request("/v1/models", undefined, 4_000);
       const readiness = await Promise.all([8081, 8082, 8083].map(async (port) => {
@@ -80,32 +93,34 @@ async function waitForModels() {
 
 try {
   if (statelessServer) stateless = await startStatelessFixture(statelessServer);
-  child = spawn(path.join(bundle, "bin", "deepseek-launch"),
-    ["--server", "--host", "127.0.0.1", "--port", "18000", "--no-open", "--no-prompt"], {
-      env: {
-        PATH: process.env.PATH,
-        DEEPSEEK_INFRA_ROOT: root,
-        DEEPSEEK_INFRA_BUNDLE_ROOT: bundle,
-        AUTH_TOKEN: token,
-        EDGE_LLAMA_TIMEOUT_SECONDS: "120",
-        LOCAL_RAG_LLAMA_TIMEOUT_SECONDS: "60",
-        LOCAL_RAG_RERANKER_TIMEOUT_SECONDS: "60",
-        SEMANTIC_CACHE_THRESHOLD: "0.90",
-        DEEPSEEK_A2A_PUBLIC_ORIGIN: origin,
-        DEEPSEEK_A2A_LOCAL_MODEL: manifest.chat.alias,
-        ...stateless?.env,
-      },
-      stdio: ["ignore", "pipe", "pipe"],
+  if (root) {
+    child = spawn(path.join(bundle, "bin", "deepseek-launch"),
+      ["--server", "--host", "127.0.0.1", "--port", "18000", "--no-open", "--no-prompt"], {
+        env: {
+          PATH: process.env.PATH,
+          DEEPSEEK_INFRA_ROOT: root,
+          DEEPSEEK_INFRA_BUNDLE_ROOT: bundle,
+          AUTH_TOKEN: token,
+          EDGE_LLAMA_TIMEOUT_SECONDS: "120",
+          LOCAL_RAG_LLAMA_TIMEOUT_SECONDS: "60",
+          LOCAL_RAG_RERANKER_TIMEOUT_SECONDS: "60",
+          SEMANTIC_CACHE_THRESHOLD: "0.90",
+          DEEPSEEK_A2A_PUBLIC_ORIGIN: origin,
+          DEEPSEEK_A2A_LOCAL_MODEL: manifest.chat.alias,
+          ...stateless?.env,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    waitForExit = new Promise((resolve) => {
+      child.once("exit", resolve);
+      child.once("error", (error) => {
+        launchError = error;
+        resolve();
+      });
     });
-  waitForExit = new Promise((resolve) => {
-    child.once("exit", resolve);
-    child.once("error", (error) => {
-      launchError = error;
-      resolve();
-    });
-  });
-  for (const stream of [child.stdout, child.stderr]) {
-    stream.on("data", (chunk) => { tail = (tail + chunk).slice(-8000); });
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on("data", (chunk) => { tail = (tail + chunk).slice(-8000); });
+    }
   }
   await waitForModels();
 
@@ -198,7 +213,10 @@ try {
   await writeFile(reportPath, JSON.stringify({
     schemaVersion: 1,
     testedRevision: revision,
-    loopbackOnly: true,
+    loopbackOnly,
+    desktopApp: desktop,
+    platform: process.platform,
+    architecture: process.arch,
     modelDigests: Object.fromEntries(["chat", "embeddings", "reranker"].map((name) => [name, manifest[name].sha256])),
     llamaServerSha256: manifest.serverSha256,
     retrieval,
@@ -232,7 +250,7 @@ try {
     try {
       await promisify(execFile)(clientPython, [
         "tests/native/verify_native_ai_clients.py", "--origin", origin, "--claude", claudeCli,
-        "--output", clientReport, "--revision", revision,
+        "--output", clientReport, "--revision", revision, "--file-id", cases.at(-1).relevant[0],
       ], {
         env: {
           PATH: [path.dirname(process.execPath), process.env.PATH].filter(Boolean).join(path.delimiter),
@@ -259,5 +277,5 @@ try {
     await waitForExit;
   }
   await stateless?.close();
-  await rm(root, { recursive: true, force: true });
+  if (root) await rm(root, { recursive: true, force: true });
 }

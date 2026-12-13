@@ -363,10 +363,11 @@ v0.9.4 新增的 best-effort 标题生成接口。前端在首轮 assistant 回�
 | `judge` | boolean | 否 | 级联质量门控额外用 Judge 模型对草稿打分；也可由服务端 `MODEL_ROUTER_JUDGE_ENABLED` 默认开启。 |
 | `budget` | object | 否 | 本轮预算覆盖：`{max_total_tokens, max_agent_tokens, max_search_calls, max_tool_calls, max_estimated_cost_usd}`（缺省回退服务端默认；0 表示不限）。 |
 | `budgetPolicy` | string | 否 | `downgrade_to_flash_when_exceeded` 时，所属 scope（项目/记忆 scope）当日超预算会自动降级到便宜模型；默认 `none`。 |
-| `edgeMode` | string | 否 | 端云路由模式：`auto` 默认自动路由；`local` 强制端侧模型；`cloud` / `off` 强制云端。 |
-| `edgeModelPath` | string | 否 | 可选 GGUF 路径覆盖；只有服务端设置 `EDGE_ALLOW_MODEL_PATH_OVERRIDE=1` 时生效。 |
+| `edgeMode` | string | 否 | `auto` 允许在端侧和云端之间选择，`local` 强制本地，`cloud` 或 `off` 使用云端。显式本地模型和 `privacy: "local_only"` 优先。 |
+| `privacy` | string | 否 | `local_only` 要求本地推理并关闭云端回退。 |
+| `localRagEnabled` | boolean | 否 | 请求用本地 embedding 和 reranker 检索当前项目语料，并交由本地模型作答。 |
 
-v1.7.5 新增 Edge Inference Infra。服务端可通过 `EDGE_INFERENCE_ENABLED=1`、`EDGE_INFERENCE_PROVIDER=llama_cpp`、`EDGE_MODEL_PATH=<*.gguf>` 启用本地 GGUF 模型；推荐使用 DeepSeek-R1-Distill 1.5B/7B 的 4-bit 量化文件。`auto` 模式下，简单闲聊、概括、改写、翻译等任务会优先走端侧模型；代码、数学、联网、PPT/文档/思维导图、多 Agent 和带图片任务仍走云端 DeepSeek-V3/R1 路径。云端连接失败时，简单任务会尝试本地回退。`diagnostics.edgeInference` 会记录本轮是否走端侧、provider、路由原因、量化标记和回退错误。
+原生启动器可托管 GGUF 模型包。客户端可从 `/api/config` 读取本地 `llama/…` 模型别名。开启 `edgeMode: "auto"` 后，本地服务就绪时，简单文本请求优先交给 llama-server，复杂或需要联网的请求进入云端流程。本地聊天在 `diagnostics.provider` 中返回 `llama_server`。模型包和独立部署见[端云路由运维手册](EDGE_ROUTER_RUNBOOK.md)。
 
 v1.7.7 新增本地 trace 与语义缓存诊断。普通 JSON 响应和流式 `done` 事件都会在 `diagnostics.traceId` 中返回本轮 trace ID；前端 `Trace` 按钮会用该 ID 读取 `/api/traces/{traceId}`。当请求满足“无工具、无搜索、无附件”条件时，后端会先查本地语义缓存，`diagnostics.semanticCache` 会记录 `checked`、`hit`、`similarity`、`threshold`、`cacheId`、`skippedReason` 和 `stored` 等字段。命中缓存时不会请求 DeepSeek API，响应内容来自 `.semantic-cache/cache.sqlite3`。
 
