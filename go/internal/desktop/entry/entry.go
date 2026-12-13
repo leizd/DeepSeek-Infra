@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+// LocalModelPackEnv is set by the production launcher for an app with managed models.
+const LocalModelPackEnv = "DEEPSEEK_DESKTOP_LOCAL_MODEL_PACK"
+
+// LocalModelPackReadyTimeout bounds app startup when the installed models start cold.
+const LocalModelPackReadyTimeout = 120 * time.Second
+
 // EntryURL preserves the public desktop query contract and exchanges the
 // launch credential through the gateway's existing HttpOnly-cookie path.
 // Callers must never log the returned URL.

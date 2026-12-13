@@ -25,9 +25,8 @@ func withProductionEnvironment(plan Plan, overrides []string) Plan {
 	updated.Env = merge(plan.Env)
 	updated.Processes = append([]Process(nil), plan.Processes...)
 	for index, process := range plan.Processes {
-		// WithDesktop already built a reduced UI environment. Backend changes
-		// must never replace it or make a nil UI inherit the parent's secrets.
-		if process.Name == "deepseek-desktop" {
+		// Platform UI and inference services already have scoped environments.
+		if process.Name == "deepseek-desktop" || isLocalModelProcess(process.Name) {
 			updated.Processes[index].Env = append([]string{}, process.Env...)
 			continue
 		}

@@ -26,6 +26,7 @@ pub mod a2a_control;
 pub mod a2a_hub;
 pub mod a2a_runner;
 pub mod a2a_stream;
+mod a2a_wire;
 mod agent_credential_client;
 mod agent_run_routes;
 mod artifact_preview_routes;
@@ -92,15 +93,23 @@ pub mod file_source_route;
 pub mod file_text_route;
 mod gateway_resiliency;
 pub mod local_clock;
+mod mcp_http;
 pub mod mcp_hub;
+mod mcp_log_summary;
+mod mcp_oauth;
 mod mcp_status_routes;
 mod media_segment_routes;
 pub mod native_chat;
+mod native_embeddings;
+mod native_llama;
+mod native_rag;
 pub mod observability;
 pub mod openai_facade;
 pub mod policy_routes;
 pub mod project_files_route;
 pub mod project_routes;
+mod provider_gateway;
+mod provider_protocol;
 mod rag_action_routes;
 pub mod request_assembly;
 pub mod request_preparation;
@@ -165,7 +174,8 @@ fn create_routes() -> Router {
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
         .route("/gateway/request/prepare", post(gateway_request_prepare))
-        .route("/mcp", post(mcp_rpc))
+        .route("/mcp", post(mcp_http::post))
+        .route(mcp_oauth::METADATA_PATH, get(mcp_oauth::metadata))
         .route("/mcp/request/prepare", post(mcp_protocol_prepare))
         .route("/.well-known/agent-card.json", get(agent_card))
         .route("/a2a", post(a2a_rpc))
@@ -363,7 +373,29 @@ fn unavailable(code: &'static str, message: &'static str) -> (StatusCode, Json<s
     )
 }
 
-async fn agent_card() -> Response {
+fn a2a_interface(
+    headers: &axum::http::HeaderMap,
+) -> Result<(a2a_wire::Wire, String), (StatusCode, Json<serde_json::Value>)> {
+    let wire = a2a_wire::Wire::from_headers(headers).ok_or_else(|| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(a2a_stream::error(
+                &serde_json::Value::Null,
+                -32009,
+                "Unsupported A2A protocol version",
+            )),
+        )
+    })?;
+    let base_url = a2a_wire::base_url().map_err(|message| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":{"code":"A2A_ORIGIN_INVALID","message":message}})),
+        )
+    })?;
+    Ok((wire, base_url))
+}
+
+async fn agent_card(headers: axum::http::HeaderMap) -> Response {
     if !a2a_hub::a2a_enabled() {
         return (
             StatusCode::FORBIDDEN,
@@ -371,8 +403,12 @@ async fn agent_card() -> Response {
         )
             .into_response();
     }
-    match a2a_hub::agent_card("orchestrator", "http://127.0.0.1:8000") {
-        Ok(card) => Json(card).into_response(),
+    let (wire, base_url) = match a2a_interface(&headers) {
+        Ok(result) => result,
+        Err(response) => return response.into_response(),
+    };
+    match a2a_hub::agent_card("orchestrator", &base_url) {
+        Ok(card) => Json(wire.card(card)).into_response(),
         Err(message) => (
             StatusCode::NOT_FOUND,
             Json(json!({"error": {"code": "not_found", "message": message}})),
@@ -381,7 +417,7 @@ async fn agent_card() -> Response {
     }
 }
 
-async fn a2a_agents() -> Response {
+async fn a2a_agents(headers: axum::http::HeaderMap) -> Response {
     if !a2a_hub::a2a_enabled() {
         return (
             StatusCode::FORBIDDEN,
@@ -389,19 +425,15 @@ async fn a2a_agents() -> Response {
         )
             .into_response();
     }
-    Json(json!({
-        "ok": true,
-        "agents": a2a_hub::agent_cards("http://127.0.0.1:8000"),
-    }))
-    .into_response()
-}
-
-async fn mcp_rpc(body: Bytes) -> Response {
-    match mcp_hub::handle_mcp_bytes_async(&body).await {
-        (202, None) => StatusCode::ACCEPTED.into_response(),
-        (_, Some(response)) => Json(response).into_response(),
-        (_, None) => StatusCode::ACCEPTED.into_response(),
-    }
+    let (wire, base_url) = match a2a_interface(&headers) {
+        Ok(result) => result,
+        Err(response) => return response.into_response(),
+    };
+    let agents: Vec<_> = a2a_hub::agent_cards(&base_url)
+        .into_iter()
+        .map(|card| wire.card(card))
+        .collect();
+    Json(json!({"ok": true, "agents": agents})).into_response()
 }
 
 fn spawn_native_a2a_jobs() {
@@ -412,15 +444,19 @@ fn spawn_native_a2a_jobs() {
     }
 }
 
-async fn a2a_rpc(body: Bytes) -> Response {
-    a2a_response(body, "orchestrator").await
+async fn a2a_rpc(headers: axum::http::HeaderMap, body: Bytes) -> Response {
+    a2a_response(headers, body, "orchestrator").await
 }
 
-async fn a2a_agent_rpc(Path(agent_id): Path<String>, body: Bytes) -> Response {
-    a2a_response(body, &agent_id).await
+async fn a2a_agent_rpc(
+    Path(agent_id): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: Bytes,
+) -> Response {
+    a2a_response(headers, body, &agent_id).await
 }
 
-async fn a2a_response(body: Bytes, agent_id: &str) -> Response {
+async fn a2a_response(headers: axum::http::HeaderMap, body: Bytes, agent_id: &str) -> Response {
     if !a2a_hub::a2a_enabled() {
         return (
             StatusCode::FORBIDDEN,
@@ -430,10 +466,14 @@ async fn a2a_response(body: Bytes, agent_id: &str) -> Response {
         )
             .into_response();
     }
+    let (wire, base_url) = match a2a_interface(&headers) {
+        Ok(result) => result,
+        Err(response) => return response.into_response(),
+    };
     if a2a_control::configured() {
-        return a2a_control::handle_bytes(&body, agent_id).await;
+        return a2a_control::handle_versioned(&body, agent_id, &base_url, wire).await;
     }
-    if python_is_de_authorised() {
+    if python_is_de_authorised() || wire == a2a_wire::Wire::V1 {
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": {
             "code":"NATIVE_A2A_CONTROL_NOT_CONFIGURED", "message":"Native A2A requires the Go task control service"
         }}))).into_response();
@@ -442,12 +482,7 @@ async fn a2a_response(body: Bytes, agent_id: &str) -> Response {
         Ok(message) if a2a_stream::is_stream_request(&message) => {
             a2a_stream::streaming_response(&message, agent_id)
         }
-        _ => Json(a2a_hub::handle_a2a_bytes(
-            &body,
-            agent_id,
-            "http://127.0.0.1:8000",
-        ))
-        .into_response(),
+        _ => Json(a2a_hub::handle_a2a_bytes(&body, agent_id, &base_url)).into_response(),
     };
     spawn_native_a2a_jobs();
     response
@@ -740,12 +775,19 @@ async fn api_config() -> Json<serde_json::Value> {
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "deepseek-v4-pro".to_string());
+    let mut models = vec![
+        "deepseek-v4-pro".to_string(),
+        "deepseek-v4-flash".to_string(),
+    ];
+    if let Some(model) = native_llama::configured_model() {
+        models.push(model);
+    }
     Json(json!({
         "version": gateway_version(),
         "hasServerKey": !std::env::var("DEEPSEEK_API_KEY").unwrap_or_default().trim().is_empty(),
         "hasSearch": !std::env::var("TAVILY_API_KEY").unwrap_or_default().trim().is_empty(),
         "defaultModel": default_model,
-        "models": ["deepseek-v4-pro", "deepseek-v4-flash"],
+        "models": models,
         "modelRoutes": {"fast": "deepseek-v4-flash", "expert": "deepseek-v4-pro"},
         "searchModes": ["off", "auto", "on"],
         "uploadLimits": {
@@ -780,10 +822,26 @@ async fn models() -> (StatusCode, Json<serde_json::Value>) {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0);
-    (
-        StatusCode::OK,
-        Json(request_preparation::native_model_catalog(created)),
-    )
+    let mut catalog = request_preparation::native_model_catalog(created);
+    if let (Some(model), Some(models)) = (
+        native_llama::available_model().await,
+        catalog["data"].as_array_mut(),
+    ) {
+        models.push(json!({
+            "id": model,
+            "object": "model",
+            "created": created,
+            "owned_by": "local"
+        }));
+    }
+    if let Some(models) = catalog["data"].as_array_mut() {
+        for id in provider_gateway::model_ids() {
+            if !models.iter().any(|model| model["id"] == id) {
+                models.push(json!({"id": id, "object": "model", "created": created, "owned_by": "configured"}));
+            }
+        }
+    }
+    (StatusCode::OK, Json(catalog))
 }
 
 /// What the composition produced for one `/v1/chat/completions` request.
@@ -971,6 +1029,17 @@ async fn chat_completions(
         )
     })?;
 
+    let local_only = provider_gateway::requires_local(&raw)?;
+    if native_llama::requests_local_model(raw.get("model")) {
+        return native_llama::chat_completion(&raw).await;
+    }
+    if provider_gateway::recognizes(raw.get("model")) {
+        return provider_gateway::chat_completion(&raw).await;
+    }
+    if local_only {
+        return Err(provider_gateway::privacy_required());
+    }
+
     // The body is built the way the oracle builds it: the OpenAI facade translates the
     // request into the internal payload (dropping everything it does not forward), the
     // payload is validated, and only then is the upstream body assembled. Building it
@@ -984,8 +1053,17 @@ async fn chat_completions(
     let router = ModelRouterSettings::default();
     let api_key_fallback = std::env::var("DEEPSEEK_API_KEY").unwrap_or_default();
     let base_url = openai_facade::request_base_url(&headers);
-    let prepared = native_chat::prepare_openai_chat(&raw, &base_url, &router, &api_key_fallback)
-        .map_err(openai_app_error)?;
+    let mut prepared =
+        native_chat::prepare_openai_chat(&raw, &base_url, &router, &api_key_fallback)
+            .map_err(openai_app_error)?;
+    if raw["tool_choice"] == "none" {
+        prepared.payload["toolsEnabled"] = json!(false);
+    }
+    if let Some(summary) = provider_protocol::request_summary(&raw)
+        .map_err(|message| openai_app_error(AppError::invalid_payload(message)))?
+    {
+        prepared.payload["contextSummary"] = json!(summary);
+    }
 
     let assembly = assembly_env::NativeAssembly::from_env().map_err(openai_app_error)?;
 
@@ -1109,6 +1187,46 @@ async fn chat_completions(
     }
     let model = outcome.model.clone();
     let trace_started = std::time::Instant::now();
+    let text_only = request_payload["toolsEnabled"] == false;
+    let cached = if text_only {
+        semantic_cache::lookup_turn(&root, &request_payload, &outcome.body)
+            .await
+            .and_then(|lookup| lookup.hit)
+    } else {
+        None
+    };
+    if let Some(hit) = cached {
+        record_openai_trace(
+            root,
+            &model,
+            outcome.streaming,
+            trace_started,
+            json!({"id": hit.id, "semanticCacheHit": true}),
+            String::new(),
+        )
+        .await;
+        if outcome.streaming {
+            return Ok(chat_stream::cached_stream_response(
+                &hit,
+                now_unix_seconds(),
+                raw["stream_options"]["include_usage"] == true,
+            ));
+        }
+        let result = chat_execution::ChatCompletionResult {
+            id: json!(hit.id),
+            model: hit.model,
+            content: hit.content,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+        };
+        return Ok(Json(chat_execution::openai_completion_response(
+            &result,
+            &model,
+            now_unix_seconds(),
+        ))
+        .into_response());
+    }
     if outcome.streaming {
         // The upstream turn is opened *before* the response is built so a
         // non-success upstream status can surface as an HTTP error. Once the
@@ -1153,12 +1271,16 @@ async fn chat_completions(
     // request's calls, which is the WorkspaceContext contract. The workspace
     // root and the policy profile come from the server environment.
     let executor = chat_tool_loop::ToolRoundExecutor::from_env();
-    let nonstream_result =
-        match chat_tool_loop::execute_chat_turn(&config, &outcome.body, &executor).await {
-            Ok(completed) => chat_execution::final_answer(&completed.turn, &completed.usage)
-                .map(|result| (result, completed)),
-            Err(error) => Err(error),
-        };
+    let completed = if text_only {
+        chat_tool_loop::execute_chat_turn_with_limit(&config, &outcome.body, &executor, 0).await
+    } else {
+        chat_tool_loop::execute_chat_turn(&config, &outcome.body, &executor).await
+    };
+    let nonstream_result = match completed {
+        Ok(completed) => chat_execution::final_answer(&completed.turn, &completed.usage)
+            .map(|result| (result, completed)),
+        Err(error) => Err(error),
+    };
     match nonstream_result {
         Ok((result, completed)) => {
             let duration_ms =
@@ -1167,13 +1289,17 @@ async fn chat_completions(
                 chat_execution::openai_completion_response(&result, &model, now_unix_seconds());
             if may_write_native_store("budget_ledger_store")
                 || may_write_native_store("observability_trace_store")
+                || may_write_native_store("semantic_cache_store")
             {
                 let trace_root = root.clone();
                 let trace_model = model.clone();
                 let trace_in = json!({"model": trace_model});
                 let trace_out = completion.clone();
                 let tool_calls_i64 = completed.tool_call_count as i64;
+                let text_cacheable = text_only && completed.tool_names.is_empty();
                 let spend_usage = completed.usage;
+                let turn = completed.turn;
+                let cache_body = outcome.body;
                 let _ = tokio::task::spawn_blocking(move || {
                     chat_ndjson::record_turn_spend(
                         &assembly,
@@ -1183,6 +1309,18 @@ async fn chat_completions(
                         tool_calls_i64,
                         0,
                     );
+                    if text_cacheable && turn.finish_reason.as_deref() == Some("stop") {
+                        semantic_cache::store(
+                            &trace_root,
+                            &request_payload,
+                            &cache_body,
+                            &trace_model,
+                            &turn.content(),
+                            "",
+                            &spend_usage,
+                            tool_calls_i64 != 0,
+                        );
+                    }
                     trace_writer::record_complete_trace(
                         &trace_root,
                         trace_writer::TraceRecordInput {
@@ -1231,11 +1369,16 @@ async fn record_openai_trace(
     }
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let trace_model = model.to_string();
+    let cache_hit = output["semanticCacheHit"] == true;
     let status = if error.is_empty() {
         "completed"
     } else {
         "error"
     };
+    let mut metadata = json!({"model": trace_model, "stream": streaming});
+    if cache_hit {
+        metadata["semanticCacheHit"] = json!(true);
+    }
     let _ = tokio::task::spawn_blocking(move || {
         trace_writer::record_complete_trace(
             &root,
@@ -1244,9 +1387,13 @@ async fn record_openai_trace(
                 title: &format!("chat:{trace_model}"),
                 status,
                 duration_ms,
-                metadata: &json!({"model": trace_model, "stream": streaming}),
+                metadata: &metadata,
                 span_name: "chat.completions",
-                span_kind: "deepseek_api",
+                span_kind: if cache_hit {
+                    "semantic_cache"
+                } else {
+                    "deepseek_api"
+                },
                 input: &json!({"model": trace_model}),
                 output: &output,
                 error: &error,

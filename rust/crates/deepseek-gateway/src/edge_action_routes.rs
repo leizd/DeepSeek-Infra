@@ -59,7 +59,15 @@ async fn dispatch_reload(method: Method, headers: HeaderMap, body: Bytes) -> Res
             status: 400,
         });
     }
-    let joined = tokio::task::spawn_blocking(edge_status_body).await;
+    if crate::edge_status_routes::configured_provider() == "llama_server" {
+        return route_support::app_error_response(AppError {
+            message: "Manage loading and unloading through the configured llama-server."
+                .to_string(),
+            code: codes::INVALID_PAYLOAD,
+            status: 409,
+        });
+    }
+    let joined = tokio::task::spawn_blocking(|| edge_status_body(None)).await;
     match joined {
         Ok(body) => Json(body).into_response(),
         Err(_) => route_support::app_error_response(route_support::unhandled_error()),
@@ -74,7 +82,8 @@ async fn dispatch_route_preview(method: Method, headers: HeaderMap, body: Bytes)
         Ok(object) => Value::Object(object),
         Err(error) => return route_support::app_error_response(error),
     };
-    let joined = tokio::task::spawn_blocking(move || route_preview(&payload)).await;
+    let model_health = crate::native_llama::model_health().await;
+    let joined = tokio::task::spawn_blocking(move || route_preview(&payload, model_health)).await;
     match joined {
         Ok(Ok(body)) => Json(body).into_response(),
         Ok(Err(error)) => route_support::app_error_response(error),
@@ -109,6 +118,12 @@ fn settings_edge_mode() -> String {
 }
 
 fn edge_mode(payload: &Value) -> String {
+    if payload["privacy"] == "local_only"
+        || payload["localRagEnabled"] == true
+        || crate::native_llama::requests_local_model(payload.get("model"))
+    {
+        return "local".to_string();
+    }
     let raw = if payload.get("edgeMode").is_some_and(python_truthy) {
         value_str(payload.get("edgeMode").unwrap_or(&Value::Null))
     } else if payload.get("localMode").is_some_and(python_truthy) {
@@ -124,6 +139,25 @@ fn edge_mode(payload: &Value) -> String {
     }
 }
 
+pub(crate) fn forces_local(payload: &Value) -> bool {
+    EDGE_LOCAL_MODES.contains(&edge_mode(payload).as_str())
+}
+
+pub(crate) fn prefers_local_in_auto_mode(payload: &Value) -> bool {
+    let requested = ["edgeMode", "localMode"]
+        .iter()
+        .any(|key| payload.get(*key).is_some_and(python_truthy));
+    let operator_auto =
+        std::env::var("EDGE_MODE").is_ok_and(|mode| mode.trim().eq_ignore_ascii_case("auto"));
+    (requested || operator_auto)
+        && edge_mode(payload) == "auto"
+        && edge_payload_supported(payload)
+        && edge_simple_enough(
+            payload,
+            crate::edge_status_routes::simple_query_limit(payload),
+        )
+}
+
 fn edge_payload_supported(payload: &Value) -> bool {
     if matches!(payload.get("agentMode"), Some(Value::Bool(true))) {
         return false;
@@ -137,7 +171,7 @@ fn edge_payload_supported(payload: &Value) -> bool {
     !has_image_attachment(payload)
 }
 
-fn edge_simple_enough(payload: &Value, simple_max_chars: usize) -> bool {
+pub(crate) fn edge_simple_enough(payload: &Value, simple_max_chars: usize) -> bool {
     let query = latest_user_query(payload);
     if query.is_empty() {
         return false;
@@ -186,27 +220,14 @@ fn edge_unavailable_message(status: &Value) -> String {
             .filter(|text| !text.is_empty())
             .unwrap_or("unknown");
         return format!(
-            "Unsupported edge inference provider: {provider}. Use llama_cpp, mlc, or fake."
+            "Unsupported edge inference provider: {provider}. Use llama_server for native inference."
         );
     }
-    if !status
-        .get("dependencyAvailable")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        let provider = status
-            .get("provider")
-            .and_then(Value::as_str)
-            .filter(|text| !text.is_empty())
-            .unwrap_or("llama_cpp");
-        let requirement = if provider == "llama_cpp" {
-            "llama-cpp-python"
-        } else {
-            "mlc-llm"
-        };
-        return format!(
-            "Edge inference dependency is not installed. Install {requirement} for provider {provider}."
-        );
+    if status["provider"] == "llama_server" {
+        return "The configured llama-server or model alias is unavailable.".to_string();
+    }
+    if status["dependencyAvailable"].as_bool() != Some(true) {
+        return "Configure the native llama_server provider for local inference.".to_string();
     }
     if !status
         .get("modelPathConfigured")
@@ -234,8 +255,8 @@ fn edge_unavailable_message(status: &Value) -> String {
     "Edge inference is unavailable.".to_string()
 }
 
-pub(crate) fn route_preview(payload: &Value) -> Result<Value, AppError> {
-    let (status, simple_max_chars) = status_for_payload(payload);
+fn route_preview(payload: &Value, model_health: Option<(String, bool)>) -> Result<Value, AppError> {
+    let (status, simple_max_chars) = status_for_payload(payload, model_health);
     let mode = edge_mode(payload);
     let provider = status
         .get("provider")

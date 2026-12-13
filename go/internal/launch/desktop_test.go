@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/leizd/DeepSeek-Infra/go/internal/desktop/entry"
 )
 
 func TestWithDesktopIsolatesWindowAndRetainsBackendPlan(t *testing.T) {
@@ -45,12 +47,12 @@ func TestWithDesktopIsolatesWindowAndRetainsBackendPlan(t *testing.T) {
 	if !filepath.IsAbs(ui.Path) {
 		t.Fatal("relative window executable")
 	}
-	var entry, profile string
+	var privateEntry, profile string
 	for _, v := range ui.Env {
 		key, value, _ := strings.Cut(v, "=")
 		switch key {
 		case "DEEPSEEK_DESKTOP_URL":
-			entry = value
+			privateEntry = value
 		case "DEEPSEEK_DESKTOP_PROFILE":
 			profile = value
 		case "SYSTEMROOT", "TEMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE":
@@ -66,9 +68,18 @@ func TestWithDesktopIsolatesWindowAndRetainsBackendPlan(t *testing.T) {
 			}
 		}
 	}
-	u, err := url.Parse(entry)
+	u, err := url.Parse(privateEntry)
 	if err != nil || u.Query().Get("token") != "private + token" || u.Query().Get("desktop") != "1" || profile != filepath.Join(root, ".desktop-webview") {
 		t.Fatal("private entry or persistent profile changed")
+	}
+	withModels := base
+	withModels.Processes = append(withModels.Processes, Process{Name: localChatProcess, Path: "llama-server"})
+	app, err := WithDesktop(withModels, bin, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := launchEnvironmentValue(app.Processes[len(app.Processes)-1].Env, entry.LocalModelPackEnv); got != "1" {
+		t.Fatalf("the window did not receive the model-pack readiness signal: %q", got)
 	}
 	base.GatewayURL = "file:///unsafe"
 	if _, err := WithDesktop(base, bin, root); err == nil {

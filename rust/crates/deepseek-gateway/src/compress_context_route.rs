@@ -173,20 +173,36 @@ async fn dispatch(method: Method, headers: HeaderMap, body: Bytes) -> Response {
     }
 
     let payload = match route_support::read_json_object(&headers, &body, MAX_JSON_BODY_BYTES) {
-        Ok(value) => value,
+        Ok(value) => Value::Object(value),
         Err(error) => return route_support::app_error_response(error),
     };
 
-    let api_key = text_or_empty(payload.get("apiKey")).trim().to_string();
-    let api_key = if api_key.is_empty() {
-        std::env::var("DEEPSEEK_API_KEY")
-            .unwrap_or_default()
-            .trim()
-            .to_string()
-    } else {
-        api_key
+    let privacy = match crate::provider_gateway::requires_local(&payload) {
+        Ok(local) => local,
+        Err(error) => return error.into_response(),
     };
-    if api_key.is_empty() {
+    let local_model = ["compressionModel", "model"].iter().find_map(|name| {
+        payload
+            .get(*name)
+            .filter(|value| crate::native_llama::requests_local_model(Some(value)))
+            .and_then(Value::as_str)
+    });
+    let local =
+        privacy || local_model.is_some() || crate::edge_action_routes::forces_local(&payload);
+    let api_key = if local {
+        String::new()
+    } else {
+        let requested = text_or_empty(payload.get("apiKey"));
+        if requested.trim().is_empty() {
+            std::env::var("DEEPSEEK_API_KEY")
+                .unwrap_or_default()
+                .trim()
+                .to_string()
+        } else {
+            requested.trim().to_string()
+        }
+    };
+    if !local && api_key.is_empty() {
         return route_support::app_error_response(AppError {
             message: "Missing DeepSeek API Key. Set DEEPSEEK_API_KEY or enter a key in settings."
                 .to_string(),
@@ -195,7 +211,14 @@ async fn dispatch(method: Method, headers: HeaderMap, body: Bytes) -> Response {
         });
     }
 
-    let model = resolve_compress_model(&payload);
+    let model = if local {
+        local_model
+            .map(str::to_owned)
+            .or_else(crate::native_llama::configured_model)
+            .unwrap_or_default()
+    } else {
+        resolve_compress_model(payload.as_object().expect("validated object"))
+    };
     let Some(messages) = payload
         .get("messages")
         .and_then(Value::as_array)
@@ -262,6 +285,18 @@ async fn dispatch(method: Method, headers: HeaderMap, body: Bytes) -> Response {
         ],
         "stream": false,
     });
+    if local {
+        request_body["temperature"] = json!(0);
+        return match crate::native_llama::complete_text(&request_body).await {
+            Ok(turn) => Json(json!({
+                "summary": char_take(turn.content().trim(), CONTEXT_SUMMARY_MAX_CHARS),
+                "compressedMessageCount": message_count,
+                "usage": turn.usage,
+            }))
+            .into_response(),
+            Err(error) => route_support::app_error_response(error),
+        };
+    }
     if let Some(obj) = request_body
         .as_object_mut()
         .filter(|_| model == "deepseek-v4-flash")

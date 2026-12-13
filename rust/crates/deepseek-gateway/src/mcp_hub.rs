@@ -59,11 +59,11 @@ fn expose_prompts() -> bool {
     env_flag("MCP_EXPOSE_PROMPTS", true)
 }
 
-fn rpc_result(id: &Value, result: Value) -> Value {
+pub(crate) fn rpc_result(id: &Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
-fn rpc_error(id: &Value, code: i64, message: &str, data: Option<Value>) -> Value {
+pub(crate) fn rpc_error(id: &Value, code: i64, message: &str, data: Option<Value>) -> Value {
     let mut error = json!({"code": code, "message": message});
     if let Some(data) = data {
         error
@@ -89,7 +89,7 @@ fn python_str(value: Option<&Value>) -> String {
     }
 }
 
-fn initialize() -> Value {
+pub(crate) fn initialize() -> Value {
     let mut capabilities = json!({"tools": {"listChanged": false}});
     if expose_resources() {
         capabilities.as_object_mut().unwrap().insert(
@@ -578,7 +578,7 @@ pub(crate) async fn handle_mcp_message_async(message: &Value) -> Option<Value> {
     finish_mcp_dispatch(&id, is_notification, &method, outcome)
 }
 
-fn parse_mcp_bytes(body: &[u8]) -> Result<Value, (u16, Option<Value>)> {
+pub(crate) fn parse_mcp_bytes(body: &[u8]) -> Result<Value, (u16, Option<Value>)> {
     if body.is_empty() {
         return Err((
             200,
@@ -605,17 +605,6 @@ pub fn handle_mcp_bytes(body: &[u8]) -> (u16, Option<Value>) {
         Err(err_resp) => return err_resp,
     };
     match handle_mcp_message(&value) {
-        None => (202, None),
-        Some(response) => (200, Some(response)),
-    }
-}
-
-pub(crate) async fn handle_mcp_bytes_async(body: &[u8]) -> (u16, Option<Value>) {
-    let value = match parse_mcp_bytes(body) {
-        Ok(value) => value,
-        Err(err_resp) => return err_resp,
-    };
-    match handle_mcp_message_async(&value).await {
         None => (202, None),
         Some(response) => (200, Some(response)),
     }

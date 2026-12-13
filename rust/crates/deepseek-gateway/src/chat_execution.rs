@@ -274,6 +274,7 @@ pub struct UpstreamTurn {
     pub model: String,
     /// `choices[0].message` as an object.
     pub message: Value,
+    pub finish_reason: Option<String>,
     /// The raw `usage` object (or `Null`), merged across rounds by the loop.
     pub usage: Value,
 }
@@ -363,6 +364,10 @@ pub fn turn_from_payload(payload: &Value) -> Result<UpstreamTurn, ChatExecutionE
         id: object.get("id").cloned().unwrap_or(Value::Null),
         model,
         message: Value::Object(message.clone()),
+        finish_reason: first
+            .get("finish_reason")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         usage: object.get("usage").cloned().unwrap_or(Value::Null),
     })
 }

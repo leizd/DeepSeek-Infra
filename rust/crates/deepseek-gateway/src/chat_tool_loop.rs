@@ -128,6 +128,7 @@ impl WorkspaceBundle {
             entropy: &self.entropy,
             clock: &self.clock,
             file_cache: &self.file_cache,
+            search_files: crate::native_rag::search_files,
             vector_hits: None,
             on_memory_suggestion,
             default_memory_scope: "global",

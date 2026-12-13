@@ -18,6 +18,7 @@ use deepseek_rag::vector::similarity;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
+use crate::native_embeddings::PROVIDER_NAME;
 use crate::rag_action_routes::blake2b_hex;
 use crate::semantic_cache_routes::SemanticCacheSettings;
 
@@ -108,6 +109,92 @@ fn prompt_text_for_body(body: &Value) -> String {
         "messages": body.get("messages").cloned().unwrap_or_else(|| json!([])),
     });
     dumps_compact(&prompt)
+}
+
+fn embedding_input<'a>(
+    settings: &SemanticCacheSettings,
+    body: &'a Value,
+    prompt_text: &'a str,
+    scope: &str,
+) -> Result<(&'a str, String), &'static str> {
+    if settings.provider != PROVIDER_NAME {
+        return Ok((prompt_text, scope.to_string()));
+    }
+    if settings.native_embeddings.is_none() {
+        return Err("embedding_unavailable");
+    }
+    let messages = body["messages"]
+        .as_array()
+        .ok_or("embedding_context_unsupported")?;
+    let (user_index, last_user) = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, turn)| turn["role"] != "system")
+        .filter(|(_, turn)| turn["role"] == "user")
+        .ok_or("embedding_context_unsupported")?;
+    let text = last_user["content"]
+        .as_str()
+        .filter(|text| !text.trim().is_empty())
+        .ok_or("embedding_context_unsupported")?;
+    if deepseek_policy::search::should_search_for_query(text, &Value::Null) {
+        return Err("fresh_query");
+    }
+
+    // Compare rephrasings only within the same instructions and prior turns.
+    let mut context = body
+        .as_object()
+        .ok_or("embedding_context_unsupported")?
+        .clone();
+    context.remove("stream");
+    context.remove("stream_options");
+    let context_messages = context.get_mut("messages").expect("validated messages");
+    context_messages[user_index]["content"] = Value::Null;
+    if let Some(tail) = context_messages
+        .as_array_mut()
+        .and_then(|turns| turns.last_mut())
+    {
+        let clock = tail["content"].as_str().and_then(bucket_ambient_clock);
+        if let Some(clock) = clock.filter(|_| tail["role"] == "system") {
+            tail["content"] = json!(clock);
+        }
+    }
+    let context_digest = blake2b_hex(dumps_compact(&Value::Object(context)).as_bytes(), 16);
+    Ok((text, format!("{scope}:{context_digest}")))
+}
+
+fn bucket_ambient_clock(context: &str) -> Option<String> {
+    let prefix = format!(
+        "{}\n\n{}\n",
+        deepseek_policy::context_taint::PER_TURN_CONTEXT_MARKER,
+        deepseek_policy::dynamic_context::CURRENT_TIME_CONTEXT_HEADER,
+    );
+    let (local, rest) = context.strip_prefix(&prefix)?.split_once('\n')?;
+    let (utc, rest) = rest.split_once('\n')?;
+    let local = clock_hour(local, "Local time: ")?;
+    let utc = clock_hour(utc, "UTC time: ")?;
+    // Keep the deployment time zone and hour, and leave other dynamic context intact.
+    Some(format!("{prefix}{local}\n{utc}\n{rest}"))
+}
+
+fn clock_hour(line: &str, label: &str) -> Option<String> {
+    let timestamp = line.strip_prefix(label)?;
+    let hour = timestamp.get(..13)?;
+    let zone = timestamp.get(19..)?;
+    (timestamp.as_bytes().get(10) == Some(&b'T')).then(|| format!("{label}{hour}:00:00{zone}"))
+}
+
+fn cache_vector(
+    settings: &SemanticCacheSettings,
+    text: &str,
+    dimensions: usize,
+) -> Result<Vec<f64>, &'static str> {
+    match &settings.native_embeddings {
+        Some(embedding) => embedding
+            .embed(&[text])
+            .map(|mut vectors| vectors.remove(0)),
+        None => Ok(hash_text_embedding(text, dimensions)),
+    }
 }
 
 fn scope_for(payload: &Value) -> String {
@@ -413,7 +500,6 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
         .unwrap_or_default();
     let scope = scope_for(payload);
     let exact_only = count_payload_attachments(payload.get("messages")) > 0;
-    let prompt_hash = blake2b_hex(prompt_text.as_bytes(), 16);
     let now = unix_now_secs();
 
     diagnostics["checked"] = json!(true);
@@ -421,7 +507,19 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
     diagnostics["cacheVersion"] = json!(settings.cache_version);
     diagnostics["scope"] = json!(scope);
     diagnostics["exactMatchOnly"] = json!(exact_only);
+    let (embedding_text, cache_scope) = match embedding_input(&settings, body, &prompt_text, &scope)
+    {
+        Ok(input) => input,
+        Err(reason) => {
+            diagnostics["skippedReason"] = json!(reason);
+            return Some(CacheLookupOutcome {
+                diagnostics,
+                hit: None,
+            });
+        }
+    };
 
+    let prompt_hash = blake2b_hex(embedding_text.as_bytes(), 16);
     let conn = match open_rw_db(root) {
         Ok(conn) => conn,
         Err(err) => {
@@ -438,7 +536,7 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
         &conn,
         &model,
         &settings.cache_version,
-        &scope,
+        &cache_scope,
         settings.max_items,
     ) {
         Ok(rows) => rows,
@@ -467,7 +565,17 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
 
     if chosen.is_none() && !exact_only && !eligible.is_empty() {
         let dims = (settings.dimensions.max(1) as usize).min(MAX_EMBEDDING_DIMENSIONS);
-        let query_vec = hash_text_embedding(&prompt_text, dims);
+        let query_vec = match cache_vector(&settings, embedding_text, dims) {
+            Ok(vector) => vector,
+            Err(error) => {
+                diagnostics["skippedReason"] = json!("embedding_unavailable");
+                diagnostics["lastError"] = json!(error);
+                return Some(CacheLookupOutcome {
+                    diagnostics,
+                    hit: None,
+                });
+            }
+        };
         let mut blob_candidates: usize = 0;
         let mut legacy_candidates: usize = 0;
         let mut invalid_blob_candidates: usize = 0;
@@ -591,6 +699,23 @@ pub(crate) fn lookup(root: &Path, payload: &Value, body: &Value) -> Option<Cache
     })
 }
 
+pub(crate) async fn lookup_turn(
+    root: &Path,
+    payload: &Value,
+    body: &Value,
+) -> Option<CacheLookupOutcome> {
+    if !crate::may_write_native_store("semantic_cache_store") {
+        return None;
+    }
+    let root = root.to_path_buf();
+    let payload = payload.clone();
+    let body = body.clone();
+    tokio::task::spawn_blocking(move || lookup(&root, &payload, &body))
+        .await
+        .ok()
+        .flatten()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn store(
     root: &Path,
@@ -661,12 +786,27 @@ pub(crate) fn store(
     } else {
         json!({})
     };
-    let prompt_hash = blake2b_hex(prompt_text.as_bytes(), 16);
     let scope = scope_for(payload);
     let query_text = query_text_for(payload);
     let now = unix_now_secs();
     let dims = (settings.dimensions.max(1) as usize).min(MAX_EMBEDDING_DIMENSIONS);
-    let embedding = hash_text_embedding(&prompt_text, dims);
+    let (embedding_text, cache_scope) = match embedding_input(&settings, body, &prompt_text, &scope)
+    {
+        Ok(input) => input,
+        Err(reason) => {
+            diagnostics["storeSkippedReason"] = json!(reason);
+            return Some(diagnostics);
+        }
+    };
+    let prompt_hash = blake2b_hex(embedding_text.as_bytes(), 16);
+    let embedding = match cache_vector(&settings, embedding_text, dims) {
+        Ok(vector) => vector,
+        Err(error) => {
+            diagnostics["storeSkippedReason"] = json!("embedding_unavailable");
+            diagnostics["lastError"] = json!(error);
+            return Some(diagnostics);
+        }
+    };
     let (rounded, json_text, blob) = match encode_embedding_representations(&embedding, dims) {
         Ok(encoded) => encoded,
         Err(err) => {
@@ -692,7 +832,7 @@ pub(crate) fn store(
                  WHERE prompt_hash = ?1 AND model = ?2 AND cache_version = ?3 AND scope = ?4
                  ORDER BY updated_at DESC LIMIT 1"
             ),
-            params![prompt_hash, body_model, settings.cache_version, scope],
+            params![prompt_hash, body_model, settings.cache_version, cache_scope],
             |row| row.get(0),
         )
         .optional()
@@ -748,7 +888,7 @@ pub(crate) fn store(
             now,
             now,
             settings.cache_version,
-            scope,
+            cache_scope,
             score,
             query_text,
         ],
@@ -780,4 +920,43 @@ pub(crate) fn store(
     diagnostics["embeddingDimensions"] = json!(rounded.len());
     diagnostics["embeddingFormat"] = json!(EMBEDDING_FORMAT_F64LE_V1);
     Some(diagnostics)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bucket_ambient_clock;
+
+    #[test]
+    fn semantic_scope_uses_the_hour_and_keeps_dynamic_instructions() {
+        let frame = |local, utc, context| {
+            format!(
+                "[Per-turn context]\n\n[Current time]\nLocal time: {local} (CST)\nUTC time: {utc}\nInstruction.\n\n{context}"
+            )
+        };
+        let first = frame(
+            "2026-12-12T09:00:01+08:00",
+            "2026-12-12T01:00:01Z",
+            "Summary A",
+        );
+        let later = frame(
+            "2026-12-12T09:59:59+08:00",
+            "2026-12-12T01:59:59Z",
+            "Summary A",
+        );
+        let next_hour = frame(
+            "2026-12-12T10:00:00+08:00",
+            "2026-12-12T02:00:00Z",
+            "Summary A",
+        );
+        let changed = frame(
+            "2026-12-12T09:00:01+08:00",
+            "2026-12-12T01:00:01Z",
+            "Summary B",
+        );
+        let first = bucket_ambient_clock(&first).unwrap();
+        assert_eq!(Some(&first), bucket_ambient_clock(&later).as_ref());
+        assert_ne!(Some(&first), bucket_ambient_clock(&next_hour).as_ref());
+        assert_ne!(Some(&first), bucket_ambient_clock(&changed).as_ref());
+        assert!(first.ends_with("\n\nSummary A"));
+    }
 }

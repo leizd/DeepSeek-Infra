@@ -1421,3 +1421,606 @@ async fn chat_route_fails_closed_when_the_upstream_is_unreachable() {
     );
     assert!(response.get("choices").is_none());
 }
+
+#[tokio::test]
+async fn llama_model_uses_the_loopback_server_for_json_and_sse() {
+    use axum::routing::get;
+
+    let _lock = EnvLock::acquire();
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let upstream = Router::new()
+        .route("/health", get(|| async { axum::Json(json!({"status": "ok"})) }))
+        .route("/v1/embeddings", post(|axum::Json(body): axum::Json<serde_json::Value>| async move {
+            let mut embedding = vec![0.0; 16];
+            embedding[0] = 1.0;
+            assert_eq!(body["model"], "llama/offline-embed");
+            axum::Json(json!({
+                "model": body["model"],
+                "data": [{"index": 0, "embedding": embedding}],
+            }))
+        }))
+        .route(
+            "/v1/models",
+            get(|| async { axum::Json(json!({"data": [{"id": "llama/offline-chat"}]})) }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post({
+                let received = received.clone();
+                move |headers: axum::http::HeaderMap, axum::Json(body): axum::Json<serde_json::Value>| {
+                    let received = received.clone();
+                    async move {
+                        received.lock().unwrap().push((
+                            headers
+                                .get(header::AUTHORIZATION)
+                                .and_then(|value| value.to_str().ok())
+                                .map(str::to_owned),
+                            body.clone(),
+                        ));
+                        if body["stream"] == true {
+                            let partial = "data: {\"id\":\"local-1\",\"object\":\"chat.completion.chunk\",\"model\":\"llama/offline-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"local answer\"},\"finish_reason\":\"stop\"}]}\n\n";
+                            let done = "data: [DONE]\n\n";
+                            let truncated = body["messages"].as_array().unwrap().iter().any(|message| message["content"] == "truncated stream");
+                            return (
+                                [(header::CONTENT_TYPE, "text/event-stream")],
+                                if truncated { partial.to_string() } else { format!("{partial}{done}") },
+                            )
+                                .into_response();
+                        }
+                        axum::Json(json!({
+                            "id": "local-1",
+                            "object": "chat.completion",
+                            "model": "llama/offline-chat",
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": "local answer"}, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 4, "completion_tokens": 2, "total_tokens": 6}
+                        }))
+                        .into_response()
+                    }
+                }
+            }),
+        );
+    let upstream_url = start_stub(upstream).await;
+    let local_base = upstream_url
+        .strip_suffix("/chat/completions")
+        .expect("stub returns its origin with a suffix");
+    let root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[
+        ("DEEPSEEK_INFRA_ROOT", root.path().to_str().unwrap()),
+        ("DEEPSEEK_RUNTIME_MODE", ""),
+        ("AUTH_DISABLED", "0"),
+        ("AUTH_TOKEN", "native-gateway-fixture"),
+        ("DEEPSEEK_API_KEY", ""),
+        ("DEEPSEEK_API_URL", &upstream_url),
+        ("EDGE_INFERENCE_ENABLED", "1"),
+        ("EDGE_INFERENCE_PROVIDER", "llama_server"),
+        ("EDGE_MODEL_NAME", "llama/offline-chat"),
+        ("EDGE_LLAMA_BASE_URL", local_base),
+        ("EDGE_LLAMA_TOKEN", "local-provider-fixture"),
+    ]);
+    let app = deepseek_gateway::create_app();
+
+    let request = |method: &str, path: &str, payload: serde_json::Value| {
+        let body = payload.to_string();
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, "Bearer native-gateway-fixture")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONTENT_LENGTH, body.len().to_string())
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    let catalog = app
+        .clone()
+        .oneshot(request("GET", "/v1/models", serde_json::Value::Null))
+        .await
+        .unwrap();
+    assert_eq!(catalog.status(), StatusCode::OK);
+    let catalog: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(catalog.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        catalog["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|model| model["id"] == "llama/offline-chat")
+    );
+    for (path, field, expected) in [
+        ("/api/config", "/models/2", json!("llama/offline-chat")),
+        ("/api/edge/status", "/edgeInference/loaded", json!(true)),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(request("GET", path, serde_json::Value::Null))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 65_536)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body.pointer(field), Some(&expected));
+    }
+
+    let base_request = json!({
+        "model": "llama/offline-chat",
+        "messages": [{"role": "user", "content": "Summarize this in Chinese."}],
+        "temperature": 0.2
+    });
+    for streaming in [false, true] {
+        let mut payload = base_request.clone();
+        payload["stream"] = json!(streaming);
+        let response = app
+            .clone()
+            .oneshot(request("POST", "/v1/chat/completions", payload))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            if streaming {
+                "text/event-stream"
+            } else {
+                "application/json"
+            }
+        );
+        let body = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap();
+        if streaming {
+            let text = std::str::from_utf8(&body).unwrap();
+            assert!(text.contains("local answer"));
+            assert!(text.ends_with("data: [DONE]\n\n"));
+        } else {
+            let completion: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                completion["choices"][0]["message"]["content"],
+                "local answer"
+            );
+        }
+    }
+
+    let mut workbench = base_request.clone();
+    workbench["stream"] = json!(true);
+    workbench["systemPrompt"] = json!("Answer briefly.");
+    workbench["apiKey"] = json!("cloud-key-must-not-be-forwarded");
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/api/chat", workbench.clone()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        deepseek_policy::chat_stream_events::STREAM_MEDIA_TYPE
+    );
+    let events = axum::body::to_bytes(response.into_body(), 65_536)
+        .await
+        .unwrap();
+    let events: Vec<serde_json::Value> = std::str::from_utf8(&events)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        events[0],
+        json!({"type": "content", "text": "local answer"})
+    );
+    assert_eq!(events[1]["type"], "done");
+    assert_eq!(events[1]["model"], "llama/offline-chat");
+
+    workbench["messages"][0]["content"] = json!("truncated stream");
+    let disconnected = app
+        .clone()
+        .oneshot(request("POST", "/api/chat", workbench))
+        .await
+        .unwrap();
+    assert_eq!(disconnected.status(), StatusCode::OK);
+    let events = axum::body::to_bytes(disconnected.into_body(), 65_536)
+        .await
+        .unwrap();
+    let events = std::str::from_utf8(&events).unwrap();
+    assert!(events.contains("LOCAL_MODEL_BAD_RESPONSE"));
+    assert!(!events.contains("\"type\":\"done\""));
+
+    let mut forced_local = base_request.clone();
+    forced_local["model"] = json!("deepseek-v4-pro");
+    forced_local["edgeMode"] = json!("local");
+    let response = app
+        .clone()
+        .oneshot(request("POST", "/api/chat", forced_local.clone()))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(body["model"], "llama/offline-chat");
+    assert_eq!(body["content"], "local answer");
+    let mut automatic = forced_local.clone();
+    automatic["edgeMode"] = json!("auto");
+    let selected = app
+        .clone()
+        .oneshot(request("POST", "/api/chat", automatic.clone()))
+        .await
+        .unwrap();
+    assert_eq!(selected.status(), StatusCode::OK);
+    let selected: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(selected.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(selected["model"], "llama/offline-chat");
+    automatic["messages"][0]["content"] = json!("What is the latest weather forecast today?");
+    let cloud_required = app
+        .clone()
+        .oneshot(request("POST", "/api/chat", automatic))
+        .await
+        .unwrap();
+    assert!(
+        !cloud_required.status().is_success(),
+        "cloud provider has no configured key"
+    );
+    {
+        let _disabled = EnvGuard::set(&[("EDGE_INFERENCE_ENABLED", "0")]);
+        let response = app
+            .clone()
+            .oneshot(request("POST", "/api/chat", forced_local))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    let mut unsupported = base_request.clone();
+    unsupported["messages"][0]["content"] =
+        json!([{"type": "image_url", "image_url": {"url": "https://example.invalid/x.png"}}]);
+    let invalid = app
+        .clone()
+        .oneshot(request("POST", "/v1/chat/completions", unsupported))
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+
+    let mut unknown = base_request.clone();
+    unknown["model"] = json!("llama/unknown");
+    let missing = app
+        .oneshot(request("POST", "/v1/chat/completions", unknown))
+        .await
+        .unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    {
+        let sent = received.lock().unwrap();
+        assert_eq!(sent.len(), 6);
+        assert!(sent.iter().all(|(auth, body)| {
+            auth.as_deref() == Some("Bearer local-provider-fixture")
+                && body["model"] == "llama/offline-chat"
+                && body.get("apiKey").is_none()
+        }));
+        assert_eq!(
+            sent[2].1["messages"][0],
+            json!({"role": "system", "content": "Answer briefly."})
+        );
+        assert_eq!(sent[2].1["messages"][1], base_request["messages"][0]);
+    }
+
+    let _cache = EnvGuard::set(&[
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled"),
+        ("EDGE_MODEL_SHA256", &"a".repeat(64)),
+        ("LOCAL_RAG_EMBEDDING_PROVIDER", "llama_server"),
+        ("LOCAL_RAG_EMBEDDING_DIMENSIONS", "16"),
+        ("LOCAL_RAG_EMBEDDING_MODEL", "llama/offline-embed"),
+        ("LOCAL_RAG_EMBEDDING_MODEL_SHA256", &"b".repeat(64)),
+        ("LOCAL_RAG_LLAMA_BASE_URL", local_base),
+        ("LOCAL_RAG_LLAMA_TOKEN", ""),
+        ("SEMANTIC_CACHE_ENABLED", "1"),
+        ("TRACE_ENABLED", "1"),
+    ]);
+    let app = deepseek_gateway::create_app();
+    let send = |body| {
+        app.clone()
+            .oneshot(request("POST", "/v1/chat/completions", body))
+    };
+    let mut first = base_request.clone();
+    first["stream"] = json!(true);
+    let response = send(first.clone()).await.unwrap();
+    assert_eq!(response.headers()["x-deepseek-semantic-cache"], "miss");
+    let text = axum::body::to_bytes(response.into_body(), 65_536)
+        .await
+        .unwrap();
+    assert!(
+        std::str::from_utf8(&text)
+            .unwrap()
+            .ends_with("data: [DONE]\n\n")
+    );
+
+    let mut paraphrase = base_request;
+    paraphrase["messages"][0]["content"] = json!("Give a Chinese summary.");
+    let response = send(paraphrase.clone()).await.unwrap();
+    assert_eq!(response.headers()["x-deepseek-semantic-cache"], "hit");
+    assert!(response.headers().contains_key("x-deepseek-trace-id"));
+    let answer: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(answer["choices"][0]["message"]["content"], "local answer");
+    assert_eq!(answer["usage"]["total_tokens"], 0);
+
+    first["projectId"] = json!("separate-project");
+    first["messages"][0]["content"] = json!("truncated stream");
+    for _ in 0..2 {
+        let response = send(first.clone()).await.unwrap();
+        assert_eq!(response.headers()["x-deepseek-semantic-cache"], "miss");
+        let body = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap();
+        assert!(!std::str::from_utf8(&body).unwrap().contains("data: [DONE]"));
+    }
+    let _changed_model = EnvGuard::set(&[("EDGE_MODEL_SHA256", &"c".repeat(64))]);
+    let response = send(paraphrase).await.unwrap();
+    assert_eq!(response.headers()["x-deepseek-semantic-cache"], "miss");
+    assert_eq!(received.lock().unwrap().len(), 10);
+
+    let compression = json!({
+        "compressionModel": "llama/offline-chat",
+        "apiKey": "cloud-key-must-not-be-forwarded",
+        "messages": [{"role": "user", "content": "Keep the project codename."}],
+    });
+    let response = app
+        .clone()
+        .oneshot(request(
+            "POST",
+            "/api/compress-context",
+            compression.clone(),
+        ))
+        .await
+        .unwrap();
+    let status = response.status();
+    let answer: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status, StatusCode::OK, "local compression reply: {answer}");
+    assert_eq!(answer["summary"], "local answer");
+    assert_eq!(answer["compressedMessageCount"], 1);
+    {
+        let _disabled = EnvGuard::set(&[("EDGE_INFERENCE_ENABLED", "0")]);
+        let response = app
+            .oneshot(request("POST", "/api/compress-context", compression))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+    let sent = received.lock().unwrap();
+    assert_eq!(sent.len(), 11);
+    assert!(sent[10].1.get("apiKey").is_none());
+    assert_eq!(sent[10].0.as_deref(), Some("Bearer local-provider-fixture"));
+}
+
+#[tokio::test]
+async fn configured_provider_aliases_translate_json_sse_and_circuit_failures() {
+    use axum::http::{HeaderMap, Uri};
+
+    let _lock = EnvLock::acquire();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let server = Router::new().fallback({
+        let sent = sent.clone();
+        move |uri: Uri, headers: HeaderMap, axum::Json(body): axum::Json<serde_json::Value>| {
+            let sent = sent.clone();
+            async move {
+                let path = uri.path();
+                sent.lock().unwrap().push(path.to_string());
+                let text = "Normalized answer";
+                let streaming = match path {
+                    "/v1beta/models/test-gemini:streamGenerateContent" => {
+                        assert_eq!(uri.query(), Some("alt=sse"));
+                        true
+                    }
+                    _ => body["stream"] == true,
+                };
+                let (nonstream, events) = match path {
+                    "/v1/responses" => {
+                        assert_eq!(headers[header::AUTHORIZATION], "Bearer mock-openai-key");
+                        assert_eq!(body["store"], false);
+                        assert_eq!(body["model"], "test-responses");
+                        assert_eq!(body["max_output_tokens"], 128);
+                        if body["input"].as_array().unwrap().last().unwrap()["content"] == "Simulate provider outage." {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        let answer = json!({
+                            "status": "completed", "output": [{"type": "message", "content": [{"type": "output_text", "text": text}]}],
+                            "usage": {"input_tokens": 10, "output_tokens": 5},
+                        });
+                        (answer.clone(), vec![
+                            json!({"type": "response.output_text.delta", "delta": text}),
+                            json!({"type": "response.completed", "response": answer}),
+                        ])
+                    }
+                    "/v1/messages" => {
+                        assert_eq!(headers["x-api-key"], "mock-claude-key");
+                        assert_eq!(headers["anthropic-version"], "2023-06-01");
+                        assert_eq!(body["system"], "Answer briefly.");
+                        assert_eq!(body["messages"][0]["role"], "user");
+                        (json!({
+                            "content": [{"type": "text", "text": text}], "stop_reason": "end_turn",
+                            "usage": {"input_tokens": 8, "cache_read_input_tokens": 2, "output_tokens": 5},
+                        }), vec![
+                            json!({"type": "message_start", "message": {"usage": {"input_tokens": 8, "cache_read_input_tokens": 2}}}),
+                            json!({"type": "content_block_delta", "delta": {"type": "text_delta", "text": text}}),
+                            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+                            json!({"type": "message_stop"}),
+                        ])
+                    }
+                    "/v1beta/models/test-gemini:generateContent" | "/v1beta/models/test-gemini:streamGenerateContent" => {
+                        assert_eq!(headers["x-goog-api-key"], "mock-gemini-key");
+                        assert_eq!(body["systemInstruction"]["parts"][0]["text"], "Answer briefly.");
+                        assert_eq!(body["generationConfig"]["maxOutputTokens"], 128);
+                        let answer = json!({
+                            "candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": "STOP"}],
+                            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 4, "thoughtsTokenCount": 1, "totalTokenCount": 15},
+                        });
+                        (answer.clone(), vec![answer])
+                    }
+                    "/v1/chat/completions" => {
+                        let token = match body["model"].as_str() {
+                            Some("test-vllm") => "Bearer mock-vllm-key",
+                            Some("test-ollama") => "Bearer mock-ollama-key",
+                            model => panic!("unexpected local provider model {model:?}"),
+                        };
+                        assert_eq!(headers[header::AUTHORIZATION], token);
+                        let usage = json!({"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15});
+                        (json!({
+                            "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+                            "usage": usage,
+                        }), vec![
+                            json!({"choices": [{"delta": {"content": text}, "finish_reason": "stop"}]}),
+                            json!({"choices": [], "usage": usage}),
+                        ])
+                    }
+                    _ => return StatusCode::NOT_FOUND.into_response(),
+                };
+                if !streaming {
+                    return axum::Json(nonstream).into_response();
+                }
+                let mut stream = String::new();
+                for event in events {
+                    stream.push_str("data: ");
+                    stream.push_str(&event.to_string());
+                    stream.push_str("\r\n\r\n");
+                }
+                if path == "/v1/chat/completions" {
+                    stream.push_str("data: [DONE]\r\n\r\n");
+                }
+                ([(header::CONTENT_TYPE, "text/event-stream")], stream).into_response()
+            }
+        }
+    });
+    let stub = start_stub(server).await;
+    let origin = stub.strip_suffix("/chat/completions").unwrap();
+    let _env = EnvGuard::set(&[
+        ("AUTH_DISABLED", "0"),
+        ("AUTH_TOKEN", "provider-gateway-test"),
+        ("DEEPSEEK_RUNTIME_MODE", "shadow"),
+        (
+            "DEEPSEEK_PROVIDER_MODELS",
+            "openai/test-responses,anthropic/test-messages,gemini/test-gemini,vllm/test-vllm,ollama/test-ollama",
+        ),
+        ("DEEPSEEK_PROVIDER_CIRCUIT_FAILURES", "1"),
+        ("DEEPSEEK_PROVIDER_AUTO_ENABLED", "1"),
+        (
+            "DEEPSEEK_PROVIDER_PRICES",
+            r#"{"openai/test-responses":{"input":2,"output":6}}"#,
+        ),
+        ("EDGE_INFERENCE_ENABLED", "0"),
+        ("DEEPSEEK_OPENAI_ORIGIN", origin),
+        ("DEEPSEEK_ANTHROPIC_ORIGIN", origin),
+        ("DEEPSEEK_GEMINI_ORIGIN", origin),
+        ("DEEPSEEK_VLLM_ORIGIN", origin),
+        ("DEEPSEEK_OLLAMA_ORIGIN", origin),
+        ("OPENAI_API_KEY", "mock-openai-key"),
+        ("ANTHROPIC_API_KEY", "mock-claude-key"),
+        ("GEMINI_API_KEY", "mock-gemini-key"),
+        ("VLLM_API_KEY", "mock-vllm-key"),
+        ("OLLAMA_API_KEY", "mock-ollama-key"),
+    ]);
+    let app = deepseek_gateway::create_app();
+    let payload = |model, streaming| {
+        json!({
+            "model": model,
+            "messages": [{"role":"system","content":"Answer briefly."},{"role":"user","content":"Hello"}],
+            "max_completion_tokens": 128,
+            "stream": streaming,
+            "stream_options": {"include_usage": true},
+        })
+    };
+    let request = |body: serde_json::Value| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header(header::AUTHORIZATION, "Bearer provider-gateway-test")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    for id in [
+        "openai/test-responses",
+        "anthropic/test-messages",
+        "gemini/test-gemini",
+        "vllm/test-vllm",
+        "ollama/test-ollama",
+    ] {
+        for streaming in [false, true] {
+            let response = request(payload(id, streaming)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "{id}");
+            let body = axum::body::to_bytes(response.into_body(), 65_536)
+                .await
+                .unwrap();
+            let text = std::str::from_utf8(&body).unwrap();
+            assert!(text.contains("Normalized answer"), "{id}: {text}");
+            assert!(text.contains("\"total_tokens\":15"), "{id}: {text}");
+            if streaming {
+                assert!(text.ends_with("data: [DONE]\n\n"), "{id}: {text}");
+            }
+        }
+    }
+    let mut private = payload("openai/test-responses", false);
+    private["privacy"] = json!("local_only");
+    assert_eq!(
+        request(private).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(sent.lock().unwrap().len(), 10);
+
+    let mut capped = payload("openai/test-responses", false);
+    capped["maxEstimatedCostUsd"] = json!(0);
+    assert_eq!(
+        request(capped).await.unwrap().status(),
+        StatusCode::PAYMENT_REQUIRED
+    );
+    assert_eq!(sent.lock().unwrap().len(), 10);
+
+    let mut failed = payload("openai/test-responses", false);
+    failed["messages"][1]["content"] = json!("Simulate provider outage.");
+    assert_eq!(
+        request(failed).await.unwrap().status(),
+        StatusCode::BAD_GATEWAY
+    );
+    let open = request(payload("openai/test-responses", false))
+        .await
+        .unwrap();
+    assert_eq!(open.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(sent.lock().unwrap().len(), 11);
+
+    let mut automatic = payload("route/auto", false);
+    automatic["privacy"] = json!("local_only");
+    automatic["maxEstimatedCostUsd"] = json!(0);
+    let response = request(automatic).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        body["model"].as_str(),
+        Some("vllm/test-vllm" | "ollama/test-ollama")
+    ));
+    assert_eq!(sent.lock().unwrap().len(), 12);
+}

@@ -381,6 +381,16 @@ impl StreamChunkEncoder {
         self.chunk(json!({"content": text}), None)
     }
 
+    pub(crate) fn usage_frame(&self, usage: &Value) -> Vec<u8> {
+        sse_frame_json(
+            &json!({
+                "id": self.completion_id, "object": "chat.completion.chunk",
+                "created": self.created, "model": self.model, "choices": [], "usage": usage,
+            })
+            .to_string(),
+        )
+    }
+
     /// The final `{}` + `finish_reason: "stop"` frame.
     pub fn stop_frame(&self) -> Vec<u8> {
         self.chunk(json!({}), Some("stop"))
@@ -510,6 +520,10 @@ pub(crate) fn streaming_response_with_telemetry(
     let telemetry_model = model.to_string();
     let encoder =
         StreamChunkEncoder::new(format!("chatcmpl-{created}"), created, model.to_string());
+    let text_only = telemetry
+        .as_ref()
+        .is_some_and(|telemetry| telemetry.payload["toolsEnabled"] == false);
+    let cache_body = text_only.then(|| prepared.clone());
     let body_stream = async_stream::stream! {
         use crate::tool_rounds::{RoundDecision, ToolCallAccumulator};
 
@@ -523,6 +537,7 @@ pub(crate) fn streaming_response_with_telemetry(
         let mut usage_totals = json!({});
         let mut tool_call_count = 0usize;
         let mut streamed_content = String::new();
+        let mut complete_text_turn = false;
 
         for tool_round in 0..(crate::tool_rounds::MAX_TOOL_ROUNDS + 2) {
             let mut accumulator = ToolCallAccumulator::new();
@@ -532,6 +547,7 @@ pub(crate) fn streaming_response_with_telemetry(
             let mut event_name = String::from("message");
             // `[DONE]` or an error ends *this round's* read, not the whole stream.
             let mut round_over = false;
+            let mut stopped = false;
             let mut stream = current.bytes_stream();
             while let Some(chunk) = stream.next().await {
                 let chunk = match chunk {
@@ -572,9 +588,8 @@ pub(crate) fn streaming_response_with_telemetry(
                                     &usage,
                                 );
                             }
-                            UpstreamDelta::FinishReason(_)
-                            | UpstreamDelta::ResponseId(_)
-                            | UpstreamDelta::Model(_) => {}
+                            UpstreamDelta::FinishReason(reason) => stopped = reason == "stop",
+                            UpstreamDelta::ResponseId(_) | UpstreamDelta::Model(_) => {}
                             UpstreamDelta::Done => round_over = true,
                             UpstreamDelta::Error { message } => {
                                 terminal_error = message.clone();
@@ -594,12 +609,21 @@ pub(crate) fn streaming_response_with_telemetry(
 
             // `finalized_stream_tool_calls`: sorted by slot index, then normalized.
             let calls = accumulator.finalize();
+            if text_only && !calls.is_empty() {
+                terminal_error = "The upstream returned a tool call for a text-only request".to_string();
+                yield Ok(Bytes::from(StreamChunkEncoder::error_frame(&terminal_error)));
+                terminated = true;
+                break;
+            }
             match crate::tool_rounds::decide_round(
                 calls.len(),
                 tool_round,
                 crate::tool_rounds::MAX_TOOL_ROUNDS,
             ) {
-                RoundDecision::Finish => break,
+                RoundDecision::Finish => {
+                    complete_text_turn = round_over && stopped && tool_call_count == 0;
+                    break;
+                }
                 RoundDecision::ForceFinalAnswer => {
                     body = crate::tool_rounds::force_final_answer_without_tools(&body);
                 }
@@ -634,6 +658,7 @@ pub(crate) fn streaming_response_with_telemetry(
         if let Some(tel) = telemetry {
             if crate::may_write_native_store("budget_ledger_store")
                 || crate::may_write_native_store("observability_trace_store")
+                || crate::may_write_native_store("semantic_cache_store")
             {
                 let duration_ms =
                     i64::try_from(tel.started.elapsed().as_millis()).unwrap_or(i64::MAX);
@@ -657,6 +682,18 @@ pub(crate) fn streaming_response_with_telemetry(
                             tool_calls_i64,
                             0,
                         );
+                        if let Some(cache_body) = cache_body.filter(|_| complete_text_turn) {
+                            crate::semantic_cache::store(
+                                &tel.root,
+                                &tel.payload,
+                                &cache_body,
+                                &telemetry_model,
+                                &streamed_content,
+                                "",
+                                &usage_totals,
+                                false,
+                            );
+                        }
                     }
                     let status = if err_msg.is_empty() {
                         "completed"
@@ -700,8 +737,29 @@ pub(crate) fn streaming_response_with_telemetry(
     sse_headers(Body::from_stream(body_stream))
 }
 
+pub(crate) fn cached_stream_response(
+    hit: &crate::semantic_cache::CacheHit,
+    created: i64,
+    include_usage: bool,
+) -> Response {
+    let encoder = StreamChunkEncoder::new(hit.id.clone(), created, hit.model.clone());
+    let mut events = encoder.role_frame();
+    if !hit.reasoning.is_empty() {
+        events.extend(encoder.chunk(json!({"reasoning_content": hit.reasoning}), None));
+    }
+    events.extend(encoder.content_frame(&hit.content));
+    events.extend(encoder.stop_frame());
+    if include_usage {
+        events.extend(encoder.usage_frame(&json!({
+            "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
+        })));
+    }
+    events.extend(encoder.done_frame());
+    sse_headers(Body::from(events))
+}
+
 /// SSE headers matching the oracle's streaming response.
-fn sse_headers(body: Body) -> Response {
+pub(crate) fn sse_headers(body: Body) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),

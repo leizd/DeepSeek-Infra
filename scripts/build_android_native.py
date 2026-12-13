@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -140,7 +140,8 @@ def source_identity(root: Path) -> dict[str, Any]:
         raise ValueError("Android source must be the Git working tree root")
     paths = git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "rust", "go", "android", "proto",
                 "frontend", "skills", "release", "compat", "evals/golden/skills", "VERSION", "scripts/build_android_native.py",
-                "scripts/native_android_codegen.py", "scripts/rust_build.py")
+                "scripts/native_android_codegen.py", "scripts/rust_build.py",
+                "scripts/provision_android_local_ai.mjs", "scripts/provision_local_ai_models.mjs")
     digest = hashlib.sha256()
     source_paths = sorted(set(item for item in paths.split(b"\0") if item))
     for raw in source_paths:
@@ -159,8 +160,44 @@ STAGED_EXECUTABLES = {
     "launcher": ("go", "libdeepseek_launch.so"),
 }
 
+LOCAL_AI_EXECUTABLE = ("llama-server", "libdeepseek_llama_server.so")
 
-def stage_bundle(root: Path, output: Path, binaries: dict[str, dict[str, Path]]) -> dict[str, Any]:
+
+def sha256_stream(stream: BinaryIO) -> str:
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def stage_local_ai_models(pack: Path, assets: Path, manifest: dict[str, Any]) -> None:
+    source_root = (pack / "models").resolve()
+    if source_root != pack / "models":
+        raise ValueError("Android model assets must stay inside the selected pack")
+    digests: dict[str, str] = {}
+    for source in sorted(source_root.iterdir()):
+        if source.suffix.lower() not in {".gguf", ".json", ".txt"} or source.is_symlink() or not source.is_file():
+            raise ValueError(f"Unexpected Android model pack asset: {source.name}")
+        relative = f"models/{source.name}"
+        destination = assets / relative
+        copy_file(source, destination)
+        with destination.open("rb") as stream:
+            digests[source.name] = sha256_stream(stream)
+        manifest["assets"].append({"path": relative, "sha256": digests[source.name]})
+    role, _ = LOCAL_AI_EXECUTABLE
+    for abi, binaries in manifest["binaries"].items():
+        profile = json.loads((assets / "models" / f"local-inference-{abi}.json").read_text(encoding="utf-8"))
+        if profile["schemaVersion"] != 1 or profile["serverSha256"] != binaries[role]["sha256"]:
+            raise ValueError(f"Android inference profile does not match {abi} executable")
+        for name in ("chat", "embeddings", "reranker"):
+            model = profile[name]
+            digest = digests.get(model["file"])
+            if not model["file"].lower().endswith(".gguf") or digest is None or digest != model["sha256"]:
+                raise ValueError(f"Android model digest mismatch: {abi}/{name}")
+
+
+def stage_bundle(root: Path, output: Path, binaries: dict[str, dict[str, Path]],
+                 local_ai_pack: Path | None = None) -> dict[str, Any]:
     if not (root / "static/ui/index.html").is_file():
         raise ValueError("React frontend build is missing")
     golden = root / "evals/golden/skills/skill_eval_cases.jsonl"
@@ -181,6 +218,12 @@ def stage_bundle(root: Path, output: Path, binaries: dict[str, dict[str, Path]])
             role: inspect_executable(executables[role], abi, kind)
             for role, (kind, _) in STAGED_EXECUTABLES.items()
         }
+        if local_ai_pack is not None:
+            role, _ = LOCAL_AI_EXECUTABLE
+            model_server = local_ai_pack / "bin" / abi / role
+            if model_server.is_symlink() or not model_server.resolve().is_relative_to(local_ai_pack):
+                raise ValueError(f"Model server escapes the Android inference pack: {abi}")
+            manifest["binaries"][abi][role] = inspect_executable(model_server, abi, "llama")
     for abi, executables in binaries.items():
         for role, (_, filename) in STAGED_EXECUTABLES.items():
             copy_file(executables[role], output / "jniLibs" / abi / filename)
@@ -209,6 +252,16 @@ def stage_bundle(root: Path, output: Path, binaries: dict[str, dict[str, Path]])
         relative = golden.relative_to(root).as_posix()
         copy_file(golden, assets / relative)
         manifest["assets"].append({"path": relative, "sha256": hashlib.sha256(golden.read_bytes()).hexdigest()})
+        role, filename = LOCAL_AI_EXECUTABLE
+        if local_ai_pack is not None:
+            stage_local_ai_models(local_ai_pack, assets, manifest)
+            manifest["localAiModels"] = True
+        for abi in binaries:
+            model_server_path = output / "jniLibs" / abi / filename
+            if local_ai_pack is not None:
+                copy_file(local_ai_pack / "bin" / abi / role, model_server_path)
+            else:
+                model_server_path.unlink(missing_ok=True)
         (assets / "bundle.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         destination.parent.mkdir(parents=True, exist_ok=True)
         previous = staging / "previous"
@@ -254,7 +307,8 @@ def run(args: list[str], cwd: Path, env: dict[str, str]) -> str:
     return result.stdout.strip()
 
 
-def build(root: Path, sdk: Path, output: Path, cargo_target: Path, toolchain: str) -> dict[str, Any]:
+def build(root: Path, sdk: Path, output: Path, cargo_target: Path, toolchain: str,
+          local_ai_pack: Path | None = None) -> dict[str, Any]:
     check_existing(root)
     initial_identity = source_identity(root)
     env = cache_environment(root, toolchain=toolchain, target_dir=cargo_target, kind="android")
@@ -301,7 +355,7 @@ def build(root: Path, sdk: Path, output: Path, cargo_target: Path, toolchain: st
         raise ValueError("Android source changed during native compilation")
     if hashlib.sha256((goroot / "src/os/pidfd_linux.go").read_bytes()).hexdigest() != go_compatibility["sdkSourceSha256"]:
         raise ValueError("Android Go compilation changed the SDK source")
-    manifest = stage_bundle(root, output, binaries)
+    manifest = stage_bundle(root, output, binaries, local_ai_pack)
     manifest["toolchains"] = {"rust": RUST_VERSION, "go": expected_go, "ndk": NDK_VERSION, "minimumAndroidApi": 24}
     manifest["sourceIdentity"] = initial_identity
     manifest["goCompatibility"] = {"x86_64": go_compatibility, "arm64-v8a": {"mode": "official-android-arm64", "sourceSDKModified": False}}
@@ -367,6 +421,7 @@ def main() -> int:
     parser.add_argument("--sdk", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cargo-target-dir", type=Path)
+    parser.add_argument("--local-ai-pack", type=Path)
     parser.add_argument("--lock-probes-only", action="store_true")
     parser.add_argument("--custody-probes-only", action="store_true")
     parser.add_argument("--rust-toolchain", default=RUST_VERSION + ("-x86_64-pc-windows-gnu" if os.name == "nt" else ""))
@@ -387,7 +442,9 @@ def main() -> int:
     environment = cache_environment(args.root.resolve(), toolchain=args.rust_toolchain,
                                     target_dir=args.cargo_target_dir, kind="android")
     cargo_target = Path(environment["CARGO_TARGET_DIR"])
-    manifest = build(args.root.resolve(), args.sdk.resolve(), args.output.resolve(), cargo_target.resolve(), args.rust_toolchain)
+    local_ai_pack = args.local_ai_pack.resolve() if args.local_ai_pack is not None else None
+    manifest = build(args.root.resolve(), args.sdk.resolve(), args.output.resolve(), cargo_target.resolve(),
+                     args.rust_toolchain, local_ai_pack)
     print(json.dumps({"runtime": manifest["runtime"], "abis": list(manifest["binaries"]), "assets": len(manifest["assets"]),
                       "productionAuthorityQualified": False}))
     return 0

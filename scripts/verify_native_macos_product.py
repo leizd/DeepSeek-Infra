@@ -25,7 +25,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 import prepare_native_macos_product as fixture
-from verify_native_windows_cloud import canonical_source, profile_proof
+from verify_native_windows_cloud import canonical_source, prepare_desktop_local_ai, profile_proof, verify_desktop_local_ai
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = {*fixture.GO_ROLES, "deepseek-worker", "deepseek-gateway"}
@@ -244,8 +244,8 @@ def request(origin: str, uri: str, token: str, data: bytes | None = None, conten
 
 
 def wait_ready(process: subprocess.Popen[bytes], origin: str, profile: Path, native: NativeProcesses,
-               binaries: dict[str, str]) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
-    deadline = time.monotonic() + 75
+               binaries: dict[str, str], timeout: int) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
+    deadline = time.monotonic() + timeout
     while process.poll() is None and time.monotonic() < deadline:
         try:
             token = (profile / ".auth-token").read_text().strip().splitlines()[0]
@@ -332,13 +332,15 @@ def main() -> int:
         fullDesktopQualified=False, zeroPythonWorkloadsQualified=False, completeDynamicDependencyClosureQualified=False,
         actualAllPhasesRecoveryQualified=False, allSupportedOSQualified=False, fullMigrationQualified=False, readiness="NOT_READY")
     try:
+        model_bundle = prepare_desktop_local_ai(profile, out, environment)
+        ready_seconds = 150 if model_bundle else 75
         with (out / "launcher.log").open("wb") as log:
             def launch() -> subprocess.Popen[bytes]:
                 return subprocess.Popen([str(binaries / "deepseek-launch"), "--app", "--host", "127.0.0.1", "--port", str(port),
                                          "--no-open", "--no-prompt"], cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT)
 
             process = launch()
-            token, first, window = wait_ready(process, origin, profile, native, checksums)
+            token, first, window = wait_ready(process, origin, profile, native, checksums, ready_seconds)
             tokens.append(token)
             initial = profile_proof(profile)
             request(origin, "/api/control/status", token, evidence=(out, report, "control-before.json"))
@@ -370,7 +372,7 @@ def main() -> int:
             stop(process, first, native)
             report["firstGracefulShutdownStoppedOriginalNativeTree"] = True
             process = launch()
-            token, second, window = wait_ready(process, origin, profile, native, checksums)
+            token, second, window = wait_ready(process, origin, profile, native, checksums, ready_seconds)
             tokens.append(token)
             restarted = profile_proof(profile)
             request(origin, "/api/control/status", token, evidence=(out, report, "control-after.json"))
@@ -381,6 +383,8 @@ def main() -> int:
             if request(origin, uri, token, evidence=(out, report, "file-source-after.txt")) != ORIGINAL:
                 raise RuntimeError("MACOS_RESTART_LOST_ORIGINAL_FILE")
             report["rawWorkloadResponseVerification"] = verify_workload_responses(out, report)
+            if model_bundle:
+                verify_desktop_local_ai(model_bundle, profile, out, origin, commit, token)
             stop(process, second, native)
             report.update(status="PASS", restartedProcesses=second, restartedWindow=window, restartedNativeOrigin=restarted,
                           originalNativeOriginRetained=True, originalFileRetainedAfterAppRestart=True, writerFenceAdvanced=True,

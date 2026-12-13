@@ -21,7 +21,11 @@ func run() error {
 	}
 	// A killed control writer retains its 30-second durable lease. Give the
 	// legitimate startup claim time to wait for expiry, without a forced takeover.
-	ready, stop := context.WithTimeout(ctx, 40*time.Second)
+	timeout := 40 * time.Second
+	if os.Getenv(entry.LocalModelPackEnv) == "1" {
+		timeout = entry.LocalModelPackReadyTimeout
+	}
+	ready, stop := context.WithTimeout(ctx, timeout)
 	launcher := os.Getenv("DEEPSEEK_DESKTOP_KIND") == "launcher"
 	if launcher {
 		err = entry.WaitLauncherReady(ready, privateURL)

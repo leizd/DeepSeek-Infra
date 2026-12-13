@@ -187,6 +187,35 @@ def test_native_bundle_omits_python_and_preserves_input_files(tmp_path: Path) ->
     assert (output / "assets/native" / golden.relative_to(root)).read_bytes() == golden.read_bytes()
 
 
+def test_android_model_pack_binds_weights_and_the_selected_abi_executable(tmp_path: Path) -> None:
+    test_native_bundle_omits_python_and_preserves_input_files(tmp_path)
+    root, output, pack = tmp_path / "repo", tmp_path / "output", tmp_path / "pack"
+    model_dir = pack / "models"
+    model_dir.mkdir(parents=True)
+    binary = pack / "bin/arm64-v8a/llama-server"
+    binary.parent.mkdir(parents=True)
+    elf(binary)
+    profile: dict[str, object] = {"schemaVersion": 1, "serverSha256": hashlib.sha256(binary.read_bytes()).hexdigest()}
+    for role in ("chat", "embeddings", "reranker"):
+        weight = model_dir / f"{role}.gguf"
+        weight.write_bytes(f"GGUF fixture for {role}".encode())
+        profile[role] = {"file": weight.name, "sha256": hashlib.sha256(weight.read_bytes()).hexdigest()}
+    (model_dir / "local-inference-arm64-v8a.json").write_text(json.dumps(profile), encoding="utf-8")
+    rust, go = tmp_path / "rust", tmp_path / "go"
+    binaries = {"arm64-v8a": {"rust": rust, "go": go, "worker": rust, "launcher": go}}
+    manifest = stage_bundle(root, output, binaries, pack)
+    packaged_server = output / "jniLibs/arm64-v8a/libdeepseek_llama_server.so"
+    assert manifest["localAiModels"] is True
+    assert packaged_server.read_bytes() == binary.read_bytes()
+    (model_dir / "chat.gguf").write_bytes(b"corrupted fixture")
+    with pytest.raises(ValueError, match="Android model digest mismatch"):
+        stage_bundle(root, output, binaries, pack)
+    assert (output / "assets/native/models/chat.gguf").read_bytes() == b"GGUF fixture for chat"
+    assert "localAiModels" not in stage_bundle(root, output, binaries)
+    assert not packaged_server.exists()
+    assert not (output / "assets/native/models").exists()
+
+
 def test_native_bundle_requires_the_runtime_evaluation_corpus_before_staging(tmp_path: Path) -> None:
     root, output = tmp_path / "repo", tmp_path / "output"
     (root / "static/ui").mkdir(parents=True)

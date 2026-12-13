@@ -5,6 +5,7 @@ import { streamChat } from "../../api/chatStream";
 import { normalizeMemorySuggestion } from "../../api/memoryApi";
 import { createReminder } from "../../api/remindersApi";
 import { chatReducer, createInitialChatState } from "../../domain/chat/chatReducer";
+import { AUTO_EDGE_MODEL, isLocalChatModel, usesLocalChat } from "../../domain/chat/models";
 import {
   applyProjectContext,
   buildChatPayload,
@@ -15,6 +16,7 @@ import {
 import { selectCurrentMessages } from "../../domain/chat/selectors";
 import { applyStreamEvent, createAssistantMessage, resetAssistantMessage } from "../../domain/chat/streamReducer";
 import type { Attachment, ChatMessage, ChatRequestPayload, QuoteDraft } from "../../domain/chat/types";
+import { DEFAULT_MODEL } from "../../domain/conversation/migration";
 import {
   conversationStorageKeys,
   createConversationPersistenceAdapter,
@@ -29,6 +31,7 @@ import type { PersistenceFlushResult } from "../../app/reloadBlockers";
 import type { PersistenceFlushFailure } from "../../app/persistenceErrors";
 import { createConversationSyncChannel, type ConversationSyncChannel } from "../../app/conversationSync";
 import { createId } from "../../shared/createId";
+import { useOnlineStatus } from "../../shared/useOnlineStatus";
 import { useMemory } from "../../contexts/MemoryContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useProjects } from "../../contexts/ProjectsContext";
@@ -103,6 +106,9 @@ export interface ChatControllerOptions {
 
 export function useChatController(options: ChatControllerOptions = {}) {
   const settings = useSettings();
+  const online = useOnlineStatus();
+  const cloudKey = Boolean(settings.apiKey.trim() || settings.runtime?.hasServerKey);
+  const auto = settings.model === AUTO_EDGE_MODEL;
   const projects = useProjects();
   const memory = useMemory();
   // 每标签页一个持久化适配器实例：本地 base 与脏检测是标签页级状态，
@@ -479,14 +485,20 @@ export function useChatController(options: ChatControllerOptions = {}) {
     }
   }, [conflict, resolvingConflict, persistence, options.session, finishConflict, recordFailedResult]);
 
-  const requestSettings = useCallback((): ChatRequestSettings => ({
-    apiKey: settings.apiKey,
-    tavilyApiKey: settings.tavilyApiKey,
-    model: settings.model,
-    thinkingEnabled: settings.thinkingEnabled,
-    searchEnabled: settings.searchEnabled,
-    memoryEnabled: settings.memoryEnabled,
-  }), [settings]);
+  const requestSettings = useCallback((isOnline = online): ChatRequestSettings => {
+    const local = usesLocalChat(settings.model, isOnline && cloudKey);
+    return {
+      apiKey: local ? "" : settings.apiKey,
+      tavilyApiKey: local ? "" : settings.tavilyApiKey,
+      model: auto ? settings.runtime?.defaultModel ?? DEFAULT_MODEL : settings.model,
+      edgeMode: auto && !local ? "auto" : undefined,
+      privacy: auto && local ? "local_only" : undefined,
+      thinkingEnabled: !local && settings.thinkingEnabled,
+      searchEnabled: !local && settings.searchEnabled,
+      localRagEnabled: settings.localRagEnabled,
+      memoryEnabled: !local && settings.memoryEnabled,
+    };
+  }, [auto, cloudKey, online, settings]);
 
   const streamIntoMessage = useCallback(
     async (assistantMessage: ChatMessage, payload: ChatRequestPayload): Promise<ChatMessage | null> => {
@@ -531,7 +543,7 @@ export function useChatController(options: ChatControllerOptions = {}) {
 
   const maybeGenerateTitle = useCallback(
     async (conversationId: string, firstTurn: boolean, userText: string, assistantContent: string) => {
-      if (!firstTurn || !assistantContent.trim()) return;
+      if (auto || isLocalChatModel(settings.model) || !firstTurn || !assistantContent.trim()) return;
       try {
         const title = await generateConversationTitle({
           apiKey: settings.apiKey,
@@ -543,13 +555,14 @@ export function useChatController(options: ChatControllerOptions = {}) {
         // Local title remains available when best-effort title generation fails.
       }
     },
-    [settings.apiKey],
+    [auto, settings.apiKey, settings.model],
   );
 
   const hasBackendKey = useCallback(
-    () => Boolean(settings.apiKey.trim() || settings.runtime?.hasServerKey),
-    [settings.apiKey, settings.runtime],
+    () => cloudKey && !usesLocalChat(settings.model, online),
+    [cloudKey, online, settings.model],
   );
+  const canSendChat = auto || isLocalChatModel(settings.model) || hasBackendKey();
 
   const maybeCreateReminder = useCallback((input: string) => {
     const draft = detectReminderFromText(input);
@@ -575,9 +588,11 @@ export function useChatController(options: ChatControllerOptions = {}) {
   const tryStartMessage = useCallback(
     (input: string, options: { attachments?: readonly Attachment[]; online?: boolean } = {}): MessageSubmissionResult => {
       if (restoreFencedRef.current) return { accepted: false, reason: "restore-fenced" };
-      if (options.online === false) return { accepted: false, reason: "offline" };
+      const isOnline = online && options.online !== false;
+      const local = usesLocalChat(settings.model, isOnline && cloudKey);
+      if (!isOnline && !local) return { accepted: false, reason: "offline" };
       const attachments = options.attachments ?? [];
-      if (settings.agentMode) {
+      if (settings.agentMode && !local) {
         if (!input.trim() && !attachments.length) return { accepted: false, reason: "empty" };
         if (state.requestStatus === "streaming" || submissionGuardRef.current) return { accepted: false, reason: "busy" };
         if (!hasBackendKey()) return { accepted: false, reason: "missing-key" };
@@ -591,19 +606,20 @@ export function useChatController(options: ChatControllerOptions = {}) {
       const quotedContent = quoteAwareContent(input.trim(), quoteDraft);
       if (!quotedContent && !attachments.length) return { accepted: false, reason: "empty" };
       if (state.requestStatus === "streaming" || submissionGuardRef.current) return { accepted: false, reason: "busy" };
-      if (!hasBackendKey()) return { accepted: false, reason: "missing-key" };
+      if (!canSendChat) return { accepted: false, reason: "missing-key" };
 
       // 接受即冻结项目上下文，异步流式阶段不再读取项目状态。
       submissionGuardRef.current = true;
       const existingMessages = selectCurrentMessages(state);
       const projectContext = projects.chatContext();
-      const newUserMessage = applyProjectContext(userMessage(quotedContent, attachments), projectContext);
+      const newUserMessage = applyProjectContext(userMessage(quotedContent, attachments),
+        local ? { projectId: projectContext.projectId } : projectContext);
       setQuoteDraft(null);
       maybeCreateReminder(input.trim());
       const assistantMessage = createAssistantMessage(createId("assistant"));
       const conversationId = state.currentConversationId ?? createId("conversation");
       const firstTurn = !existingMessages.some((message) => message.role === "user");
-      const payload = buildChatPayload(existingMessages, newUserMessage, requestSettings(), {
+      const payload = buildChatPayload(existingMessages, newUserMessage, requestSettings(isOnline), {
         memoryScope: projectContext.memoryScope,
       });
 
@@ -626,7 +642,7 @@ export function useChatController(options: ChatControllerOptions = {}) {
       })();
       return { accepted: true, conversationId };
     },
-    [agentRun, hasBackendKey, maybeCreateReminder, maybeGenerateTitle, projects, quoteDraft, requestSettings, settings, state, streamIntoMessage],
+    [agentRun, canSendChat, cloudKey, hasBackendKey, maybeCreateReminder, maybeGenerateTitle, online, projects, quoteDraft, requestSettings, settings, state, streamIntoMessage],
   );
 
   const sendMessage = useCallback(
@@ -653,7 +669,7 @@ export function useChatController(options: ChatControllerOptions = {}) {
         dispatch({ type: "noticeSet", notice: "请输入修改后的内容" });
         return;
       }
-      if (!hasBackendKey()) {
+      if (!canSendChat) {
         dispatch({ type: "noticeSet", notice: "请先在连接设置中输入 DeepSeek API Key" });
         return;
       }
@@ -677,7 +693,7 @@ export function useChatController(options: ChatControllerOptions = {}) {
       const finished = await streamIntoMessage(assistantMessage, payload);
       await maybeGenerateTitle(state.currentConversationId, firstTurn, content, finished?.content ?? "");
     },
-    [hasBackendKey, maybeGenerateTitle, requestSettings, settings, state, streamIntoMessage],
+    [canSendChat, maybeGenerateTitle, requestSettings, settings, state, streamIntoMessage],
   );
 
   const regenerate = useCallback(
@@ -692,7 +708,7 @@ export function useChatController(options: ChatControllerOptions = {}) {
         dispatch({ type: "noticeSet", notice: "没有可重新生成的用户问题" });
         return;
       }
-      if (!hasBackendKey()) {
+      if (!canSendChat) {
         dispatch({ type: "noticeSet", notice: "请先在连接设置中输入 DeepSeek API Key" });
         return;
       }
@@ -701,7 +717,7 @@ export function useChatController(options: ChatControllerOptions = {}) {
       dispatch({ type: "assistantRegenerated", messageId });
       await streamIntoMessage(resetAssistantMessage(messages[targetIndex]), payload);
     },
-    [hasBackendKey, requestSettings, state, streamIntoMessage],
+    [canSendChat, requestSettings, state, streamIntoMessage],
   );
 
   const continueGeneration = useCallback(
@@ -713,7 +729,7 @@ export function useChatController(options: ChatControllerOptions = {}) {
       if (targetIndex < 0) return;
       const target = messages[targetIndex];
       if (!target.interrupted) return;
-      if (!hasBackendKey()) {
+      if (!canSendChat) {
         dispatch({ type: "noticeSet", notice: "请先在连接设置中输入 DeepSeek API Key" });
         return;
       }
@@ -722,7 +738,7 @@ export function useChatController(options: ChatControllerOptions = {}) {
       dispatch({ type: "continuationStarted", messageId });
       await streamIntoMessage(target, payload);
     },
-    [hasBackendKey, requestSettings, state, streamIntoMessage],
+    [canSendChat, requestSettings, state, streamIntoMessage],
   );
 
   const stopGeneration = useCallback(() => abortControllerRef.current?.abort(), []);

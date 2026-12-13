@@ -3,6 +3,7 @@ import {
   hasInlineAttachmentText,
   toApiAttachments,
 } from "../../features/attachments/attachmentMapper";
+import { isLocalChatModel } from "./models";
 import type { Attachment, ChatMessage, ChatRequestPayload, JsonRecord } from "./types";
 
 const DEFAULT_SYSTEM_PROMPT =
@@ -14,8 +15,11 @@ export interface ChatRequestSettings {
   apiKey: string;
   tavilyApiKey: string;
   model: string;
+  edgeMode?: "auto";
+  privacy?: "local_only";
   thinkingEnabled: boolean;
   searchEnabled: boolean;
+  localRagEnabled?: boolean;
   memoryEnabled: boolean;
 }
 
@@ -42,27 +46,41 @@ function requestMessage(message: ChatMessage, includeImages: boolean): JsonRecor
   return record;
 }
 
-export function messagesToApiMessages(messages: readonly ChatMessage[]): JsonRecord[] {
+function isLocalRequest(settings: ChatRequestSettings): boolean {
+  return isLocalChatModel(settings.model) || settings.privacy === "local_only";
+}
+
+function messagesToApiMessages(messages: readonly ChatMessage[], settings: ChatRequestSettings): JsonRecord[] {
+  if (isLocalRequest(settings)) {
+    return messages
+      .filter((message) => !message.error && message.content.trim())
+      .map(({ role, content, projectId }) => ({ role, content, ...(projectId ? { projectId } : {}) }));
+  }
   const usable = messages.filter((message) => !message.error && (message.content.trim() || message.attachments.length));
   const lastUserIndex = usable.reduce((latest, message, index) => (message.role === "user" ? index : latest), -1);
   return usable.map((message, index) => requestMessage(message, index === lastUserIndex));
 }
 
 export function basePayloadFields(settings: ChatRequestSettings): Omit<ChatRequestPayload, "messages"> {
+  const local = isLocalRequest(settings);
   const apiKey = settings.apiKey.trim();
   const tavilyApiKey = settings.tavilyApiKey.trim();
+  const searchEnabled = !local && settings.searchEnabled;
   return {
-    ...(apiKey ? { apiKey } : {}),
-    ...(settings.searchEnabled && tavilyApiKey ? { tavilyApiKey } : {}),
+    ...(!local && apiKey ? { apiKey } : {}),
+    ...(searchEnabled && tavilyApiKey ? { tavilyApiKey } : {}),
     model: settings.model,
+    ...(settings.edgeMode ? { edgeMode: settings.edgeMode } : {}),
+    ...(settings.privacy ? { privacy: settings.privacy } : {}),
     stream: true,
     agentMode: false,
     autoRoute: false,
     cascade: false,
-    thinkingEnabled: settings.thinkingEnabled,
-    searchEnabled: settings.searchEnabled,
-    searchMode: settings.searchEnabled ? "auto" : "off",
-    memoryEnabled: settings.memoryEnabled,
+    thinkingEnabled: !local && settings.thinkingEnabled,
+    searchEnabled,
+    searchMode: searchEnabled ? "auto" : "off",
+    ...(local && settings.localRagEnabled ? { localRagEnabled: true } : {}),
+    memoryEnabled: !local && settings.memoryEnabled,
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
   };
 }
@@ -84,8 +102,10 @@ export function buildChatPayload(
 ): ChatRequestPayload {
   return {
     ...basePayloadFields(settings),
-    ...(context.memoryScope && settings.memoryEnabled ? { memoryScope: context.memoryScope } : {}),
-    messages: messagesToApiMessages([...existingMessages, userMessage]),
+    ...(context.memoryScope && settings.memoryEnabled && !isLocalRequest(settings)
+      ? { memoryScope: context.memoryScope }
+      : {}),
+    messages: messagesToApiMessages([...existingMessages, userMessage], settings),
   };
 }
 
@@ -95,7 +115,7 @@ export function buildRegenerationPayload(
 ): ChatRequestPayload {
   return {
     ...basePayloadFields(settings),
-    messages: messagesToApiMessages(messagesBeforeAssistant),
+    messages: messagesToApiMessages(messagesBeforeAssistant, settings),
   };
 }
 
@@ -128,10 +148,15 @@ export function buildContinuationPayload(
   assistantMessage: ChatMessage,
   settings: ChatRequestSettings,
 ): ChatRequestPayload {
-  const messages = messagesToApiMessages(messagesBeforeAssistant).filter((message) => String(message.content ?? "").trim());
+  const messages = messagesToApiMessages(messagesBeforeAssistant, settings).filter((message) => String(message.content ?? "").trim());
+  const lastUser = messages.filter((message) => message.role === "user").at(-1);
   const partialContent = assistantMessage.content.trim();
   if (partialContent) messages.push({ role: "assistant", content: partialContent });
-  messages.push({ role: "user", content: continuationPromptFor(assistantMessage) });
+  messages.push({
+    role: "user",
+    content: continuationPromptFor(assistantMessage),
+    ...(isLocalRequest(settings) && lastUser?.projectId ? { projectId: lastUser.projectId } : {}),
+  });
   return {
     ...basePayloadFields(settings),
     continuationContext: continuationContextFor(assistantMessage),

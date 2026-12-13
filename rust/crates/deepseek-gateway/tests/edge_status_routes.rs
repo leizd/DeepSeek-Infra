@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const TEST_TOKEN: &str = "edge-status-route-token";
+const NATIVE_PROVIDER_HINT: &str =
+    "Configure the native llama_server provider for local inference.";
 
 const EDGE_KEYS: &[&str] = &[
     "EDGE_INFERENCE_ENABLED",
@@ -237,7 +239,19 @@ async fn assert_oracle(fixture: &Fixture, label: &str) -> Value {
     let (status, body, _, _) = fixture.request("GET", "/api/edge/status", true).await;
     let oracle_root = fixture.oracle_root.path();
     let before = tree(oracle_root);
-    let expected = oracle(oracle_root);
+    let mut expected = oracle(oracle_root);
+    // The archived runtime suggested installing Python libraries for these providers.
+    for line in expected["body"]["edgeInference"]["suggestions"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if line
+            .as_str()
+            .is_some_and(|line| line.contains("llama-cpp-python") || line.contains("mlc-llm"))
+        {
+            *line = json!(NATIVE_PROVIDER_HINT);
+        }
+    }
     assert_eq!(
         tree(oracle_root),
         before,
@@ -343,7 +357,7 @@ async fn edge_status_matches_the_oracle_without_creating_a_store() {
     assert_eq!(
         suggestions(&enabled),
         vec![
-            "Install llama-cpp-python or choose another edge provider.".to_string(),
+            "Configure the native llama_server provider for local inference.".to_string(),
             "Set EDGE_MODEL_PATH to a local model file.".to_string(),
         ]
     );
@@ -387,7 +401,7 @@ async fn edge_status_matches_the_oracle_without_creating_a_store() {
     assert!(
         suggestions(&present)
             .iter()
-            .any(|line| line.contains("llama-cpp-python")),
+            .any(|line| line == NATIVE_PROVIDER_HINT),
         "{present}"
     );
 
@@ -477,7 +491,7 @@ async fn edge_status_matches_the_oracle_without_creating_a_store() {
     assert!(
         suggestions(&mlc)
             .iter()
-            .any(|line| line.contains("mlc-llm")),
+            .any(|line| line == NATIVE_PROVIDER_HINT),
         "{mlc}"
     );
 
@@ -530,12 +544,6 @@ async fn edge_status_matches_the_oracle_without_creating_a_store() {
     assert_eq!(planted["edgeInference"]["dependencyAvailable"], json!(true));
     assert_eq!(planted["edgeInference"]["modelPathExists"], json!(true));
     assert_eq!(planted["edgeInference"]["available"], json!(true));
-    assert!(
-        !suggestions(&planted)
-            .iter()
-            .any(|line| line.contains("llama-cpp-python")),
-        "{planted}"
-    );
     assert!(suggestions(&planted).is_empty(), "{planted}");
 
     apply_edge(&[
@@ -553,7 +561,7 @@ async fn edge_status_matches_the_oracle_without_creating_a_store() {
     assert!(
         suggestions(&cleared)
             .iter()
-            .any(|line| line.contains("llama-cpp-python")),
+            .any(|line| line == NATIVE_PROVIDER_HINT),
         "{cleared}"
     );
 

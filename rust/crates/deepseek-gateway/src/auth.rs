@@ -172,7 +172,7 @@ fn browser_response(path: &str, mut response: Response) -> Response {
     response
 }
 
-fn token_from_headers(headers: &HeaderMap) -> String {
+pub(crate) fn token_from_headers(headers: &HeaderMap) -> String {
     if let Some(value) = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -231,6 +231,14 @@ pub async fn require_production_auth(
     request: Request,
     next: Next,
 ) -> Response {
+    if request.uri().path() == "/mcp" {
+        if let Some(result) = crate::mcp_oauth::authenticate(request.headers()).await {
+            return match result {
+                Ok(()) => next.run(request).await,
+                Err(response) => response,
+            };
+        }
+    }
     if !auth.enabled {
         return next.run(request).await;
     }

@@ -5,13 +5,12 @@ use deepseek_core::TraceId;
 use deepseek_policy::PolicyDecision;
 use deepseek_policy::audit::{redact_path_target, redact_url_target};
 use deepseek_policy::budget_ledger::{LedgerDeps, budget_status};
-use deepseek_policy::budget_manager::{BudgetSettings, today};
+use deepseek_policy::budget_manager::today;
 use deepseek_policy::budget_store::BudgetStore;
 use deepseek_policy::capability::{Capability, RiskLevel, is_capability_allowed};
 use deepseek_policy::context_manager::ContextManagerSettings;
 use deepseek_policy::context_taint::{self, ContextTaintSettings};
 use deepseek_policy::core_utils::utc_now_iso;
-use deepseek_policy::memory_index::local_rag_status;
 use deepseek_policy::path_guard::{PathPolicy, validate_workspace_path};
 use deepseek_policy::tool_policy::{
     ToolAuditPaths, ToolPolicySettings, read_recent_audit, tool_policy_status,
@@ -82,7 +81,13 @@ pub async fn api_budget(Query(query): Query<BudgetQuery>) -> Json<Value> {
         read_spend_row: &read_spend_row,
         write_spend_row: &write_spend_row,
     };
-    let budget = budget_status(scope, &json!({}), &BudgetSettings::default(), &deps, "");
+    let budget = budget_status(
+        scope,
+        &json!({}),
+        &crate::provider_gateway::budget_settings(),
+        &deps,
+        "",
+    );
     Json(json!({"ok": true, "budget": budget}))
 }
 
@@ -92,7 +97,7 @@ pub async fn api_rag_status() -> Json<Value> {
         Some(root) => PathBuf::from(root),
         None => PathBuf::from("."),
     };
-    Json(json!({"ok": true, "localRag": local_rag_status(&root)}))
+    Json(json!({"ok": true, "localRag": crate::native_rag::status(&root)}))
 }
 
 /// Python `GET /api/taint`: the context-taint status block.

@@ -2,6 +2,7 @@
 
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AUTO_EDGE_MODEL } from "../../domain/chat/models";
 
 const { chatStub, settingsStub, overlayStub, attachmentsStub, projectsStub, onlineStub } = vi.hoisted(() => ({
   chatStub: {
@@ -10,7 +11,7 @@ const { chatStub, settingsStub, overlayStub, attachmentsStub, projectsStub, onli
     notify: vi.fn(),
     tryStartMessage: vi.fn(),
   },
-  settingsStub: { apiKey: "", runtime: null as null | { hasServerKey: boolean } },
+  settingsStub: { apiKey: "", model: "deepseek-v4-pro", runtime: null as null | { hasServerKey: boolean } },
   overlayStub: { openOverlay: vi.fn() },
   attachmentsStub: {
     state: { items: [] as unknown[], uploading: false },
@@ -56,6 +57,7 @@ beforeEach(() => {
   attachmentsStub.hasErrors = false;
   projectsStub.activeProject = null;
   settingsStub.apiKey = "sk-test";
+  settingsStub.model = "deepseek-v4-pro";
   settingsStub.runtime = null;
   onlineStub.online = true;
 });
@@ -128,6 +130,19 @@ describe("useComposer atomic submission", () => {
     expect(chatStub.notify).toHaveBeenCalledWith("当前处于离线模式，不能发送消息");
     expect(chatStub.tryStartMessage).not.toHaveBeenCalled();
     expect(result.current.value).toBe("离线消息");
+  });
+
+  it("submits an automatic text turn without a cloud connection", () => {
+    onlineStub.online = false;
+    settingsStub.model = AUTO_EDGE_MODEL;
+    settingsStub.apiKey = "";
+    chatStub.tryStartMessage.mockReturnValue({ accepted: true, conversationId: "c1" });
+    const { result } = renderHook(() => useComposer());
+    act(() => result.current.setValue("离线消息"));
+    act(() => result.current.submit());
+    expect(overlayStub.openOverlay).not.toHaveBeenCalled();
+    expect(chatStub.tryStartMessage).toHaveBeenCalledWith("离线消息", { attachments: [], online: false });
+    expect(result.current.value).toBe("");
   });
 });
 

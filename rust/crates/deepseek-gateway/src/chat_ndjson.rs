@@ -19,6 +19,7 @@
 //!
 //! Forced search uses the retained native prefetch algorithm, emits live progress,
 //! hardens external context and seeds the same request's tool-search state.
+//! An explicit local request goes directly to the host-local llama-server producer.
 //!
 //! # What it does serve
 //!
@@ -105,6 +106,12 @@ pub async fn api_chat(
             });
         }
     };
+    if crate::edge_action_routes::forces_local(&raw)
+        || (crate::edge_action_routes::prefers_local_in_auto_mode(&raw)
+            && crate::native_llama::can_route_workbench(&raw).await)
+    {
+        return crate::native_llama::workbench_chat(&raw, &state.root).await;
+    }
     let started = Instant::now();
     let PreparedChat {
         turn:
@@ -776,15 +783,8 @@ async fn complete_nonstream_with_cache(
         return Err(deepseek_policy::file_store::vector_index_not_ready());
     }
     let prepared = prepared?;
-    let lookup_root = root.clone();
-    let lookup_payload = turn.payload.clone();
-    let lookup_body = prepared.body.clone();
-    let lookup_outcome = tokio::task::spawn_blocking(move || {
-        crate::semantic_cache::lookup(&lookup_root, &lookup_payload, &lookup_body)
-    })
-    .await
-    .ok()
-    .flatten();
+    let lookup_outcome =
+        crate::semantic_cache::lookup_turn(&root, &turn.payload, &prepared.body).await;
 
     if let Some(outcome) = lookup_outcome {
         if let Some(hit) = outcome.hit {

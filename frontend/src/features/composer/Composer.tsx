@@ -20,6 +20,9 @@ export function Composer({ initialPrompt, onInitialPromptUsed }: { initialPrompt
   const composer = useComposer();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const busy = chat.state.requestStatus === "streaming";
+  const local = composer.local;
+  const retrievalEnabled = local ? settings.localRagEnabled : settings.searchEnabled;
+  const setRetrievalEnabled = local ? settings.setLocalRagEnabled : settings.setSearchEnabled;
 
   useEffect(() => {
     if (!initialPrompt) return;
@@ -113,25 +116,27 @@ export function Composer({ initialPrompt, onInitialPromptUsed }: { initialPrompt
           </button>
           <ModelSelector />
           <button
-            className={settings.thinkingEnabled ? "option-button active" : "option-button"}
+            className={!local && settings.thinkingEnabled ? "option-button active" : "option-button"}
             type="button"
-            aria-pressed={settings.thinkingEnabled}
+            aria-pressed={!local && settings.thinkingEnabled}
+            disabled={local}
             onClick={() => settings.setThinkingEnabled(!settings.thinkingEnabled)}
           >
             思考
           </button>
           <button
-            className={settings.searchEnabled ? "option-button active" : "option-button"}
+            className={retrievalEnabled ? "option-button active" : "option-button"}
             type="button"
-            aria-pressed={settings.searchEnabled}
-            onClick={() => settings.setSearchEnabled(!settings.searchEnabled)}
+            aria-pressed={retrievalEnabled}
+            onClick={() => setRetrievalEnabled(!retrievalEnabled)}
           >
-            联网
+            {local ? "本地检索" : "联网"}
           </button>
           <button
-            className={settings.agentMode ? "option-button active" : "option-button"}
+            className={!local && settings.agentMode ? "option-button active" : "option-button"}
             type="button"
-            aria-pressed={settings.agentMode}
+            aria-pressed={!local && settings.agentMode}
+            disabled={local}
             onClick={() => settings.setAgentMode(!settings.agentMode)}
           >
             多 Agent

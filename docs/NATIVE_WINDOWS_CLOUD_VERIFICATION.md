@@ -32,6 +32,14 @@ original uploaded bytes must still be readable, followed by another successful
 window close. SQLite inspection is readonly and never advances a fence or
 repairs a store. Python remains an offline verifier outside the production tree.
 
+The manual `local_ai_models` input adds the pinned GGUF pack to the actual
+Windows app launch. Enable `verify_macos_product` on the same dispatch for the
+Intel and Apple silicon Mac apps. After the retained file has survived the app restart, the local
+gateway must pass the multilingual retrieval, grounded chat, paraphrase cache,
+context-window, and summary checks. Each job records `local-ai-models.json` for
+the checked-out revision. The report records whether the runner had only
+loopback network interfaces. The Linux `ci.yml` model gate requires that isolation.
+
 This gate can fail at Windows compilation, WebView2 availability, native startup,
 window behavior or recovery. An uploaded report or compiled executable alone is
 insufficient. The controlled gate does not qualify every desktop feature, the

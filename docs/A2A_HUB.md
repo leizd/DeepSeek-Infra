@@ -7,7 +7,18 @@
 > In 5.0 the Rust gateway exposes A2A and the Go control plane owns durable task state. The status and individual probes below record the earlier porting checkpoint. [Current API](API.md) · [Release evidence](EVIDENCE_INDEX.md)
 
 Status: **wired for discovery, Go-owned durable task lifecycle, native chat execution, and SSE.**
-Exact-head CI has not run.
+
+## A2A 1.0 clients
+
+Send `A2A-Version: 1.0` to `/.well-known/agent-card.json` and use the JSON-RPC endpoint it lists in `supportedInterfaces`. Set `DEEPSEEK_A2A_PUBLIC_ORIGIN` to the public HTTP or HTTPS origin when clients connect through a reverse proxy or from another host. The default discovery address uses the launcher's loopback port. Configure the gateway bearer token on remote clients. [A2A specification](https://a2a-protocol.org/v1.0.0/specification/)
+
+Set `DEEPSEEK_A2A_LOCAL_MODEL` to the verified `llama/…` alias to execute text tasks submitted to `/a2a/agents/reasoner` entirely on the local model. Go retains task ownership and persists the answer for `GetTask` and resubscription. A model error ends the local task with a failure.
+
+The opt-in `local_ai_models` CI run sends a streaming task from LangGraph and a blocking task from CrewAI using the A2A SDK. Each client reads back its stored answer from the native task plane. The run also checks an authenticated MCP connection with Claude Code. The clients run alongside the installed model pack in a loopback-only network namespace. [A2A Python SDK](https://a2a-protocol.org/latest/sdk/python/api/a2a.client.html) · [LangGraph Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api) · [CrewAI Flows](https://docs.crewai.com/en/concepts/flows) · [Claude Code MCP](https://code.claude.com/docs/en/mcp)
+
+The interface supports `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, and `SubscribeToTask`. Send text parts with `ROLE_USER` and a unique `messageId`. A retry with the same message identity and payload reads the original durable task. `SendMessage` waits for settlement by default. Set `configuration.returnImmediately` to receive the durable task reference as soon as it is available.
+
+## A2A 0.3 clients
 
 `deepseek-gateway::a2a_hub` and `a2a_stream` implement these A2A methods:
 

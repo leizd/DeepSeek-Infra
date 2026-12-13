@@ -12,6 +12,7 @@ import { useProjects } from "../../contexts/ProjectsContext";
 import { useOnlineStatus } from "../../shared/useOnlineStatus";
 import { useOverlay } from "../../contexts/OverlayContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { usesLocalChat } from "../../domain/chat/models";
 import {
   clearComposerDraft,
   loadComposerDraft,
@@ -30,6 +31,8 @@ export function useComposer() {
   const attachments = useAttachments();
   const projects = useProjects();
   const online = useOnlineStatus();
+  const cloudKey = Boolean(settings.apiKey.trim() || settings.runtime?.hasServerKey);
+  const local = usesLocalChat(settings.model, online && cloudKey);
   const conversationId = chat.state.currentConversationId ?? NEW_CONVERSATION_DRAFT_ID;
   const projectId = projects.activeProject?.id ?? null;
   const [initialDraft] = useState((): { text: string; persisted: string | null } => {
@@ -176,7 +179,7 @@ export function useComposer() {
 
   function submit() {
     const content = value.trim();
-    if (!online) {
+    if (!online && !local) {
       chat.notify("当前处于离线模式，不能发送消息");
       return;
     }
@@ -189,12 +192,16 @@ export function useComposer() {
       return;
     }
     // 缺 Key 只打开设置页，不触碰消息与附件，文本和附件原样保留。
-    if (!settings.apiKey.trim() && !settings.runtime?.hasServerKey) {
+    if (!local && !cloudKey) {
       overlay.openOverlay("settings");
       return;
     }
     // 先只读快照，确认消息被接受后才提交消费附件、清空草稿。
     const ready = attachments.peekReadyAttachments();
+    if (local && ready.length) {
+      chat.notify("本地模型只接受文本，请先移除附件");
+      return;
+    }
     const result = chat.tryStartMessage(content, {
       attachments: ready.map((entry) => entry.attachment),
       online,
@@ -221,5 +228,5 @@ export function useComposer() {
 
   const canSend = Boolean(value.trim()) || attachments.readyCount > 0 || Boolean(chat.quoteDraft);
 
-  return { value, setValue, flushDraft, onSubmit, onKeyDown, submit, canSend };
+  return { value, setValue, flushDraft, onSubmit, onKeyDown, submit, canSend, local };
 }

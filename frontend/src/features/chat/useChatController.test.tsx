@@ -4,6 +4,8 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChatStreamEvent } from "../../domain/chat/types";
+import { AUTO_EDGE_MODEL } from "../../domain/chat/models";
+import { generateConversationTitle } from "../../api/titleApi";
 
 const { streamChatMock, memorySaveMock, settingsStub } = vi.hoisted(() => ({
   streamChatMock: vi.fn(),
@@ -17,7 +19,7 @@ const { streamChatMock, memorySaveMock, settingsStub } = vi.hoisted(() => ({
     agentMode: false,
     agentPreset: "full",
     memoryEnabled: true,
-    runtime: null as null | { hasServerKey: boolean },
+    runtime: null as null | { hasServerKey: boolean; defaultModel: string },
   },
 }));
 
@@ -72,6 +74,7 @@ beforeEach(() => {
   streamChatMock.mockReset();
   memorySaveMock.mockReset();
   settingsStub.apiKey = "sk-test";
+  settingsStub.model = "deepseek-chat";
   settingsStub.runtime = null;
   settingsStub.agentMode = false;
 });
@@ -80,6 +83,52 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   resetPersistenceHealthForTests();
+});
+
+it("sends a local turn offline without a cloud key or a cloud title request", async () => {
+  settingsStub.apiKey = "";
+  settingsStub.model = "llama/local";
+  settingsStub.agentMode = true;
+  streamChatMock.mockImplementationOnce(async function* () {
+    yield { type: "done", content: "local answer" };
+  });
+  const { result } = renderHook(() => useChatController());
+
+  await act(async () => {
+    expect(result.current.tryStartMessage("offline prompt", { online: false }).accepted).toBe(true);
+  });
+  await waitFor(() => expect(result.current.state.requestStatus).not.toBe("streaming"));
+  expect(streamChatMock).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "llama/local", agentMode: false }),
+    expect.anything(),
+  );
+  expect(generateConversationTitle).not.toHaveBeenCalled();
+});
+
+it.each([
+  { online: true, apiKey: "sk-test", local: false },
+  { online: false, apiKey: "sk-test", local: true },
+  { online: true, apiKey: "", local: true },
+])("routes automatic chat with online=$online and local=$local", async ({ online, apiKey, local }) => {
+  settingsStub.apiKey = apiKey;
+  settingsStub.model = AUTO_EDGE_MODEL;
+  settingsStub.runtime = { hasServerKey: false, defaultModel: "deepseek-v4-flash" };
+  streamChatMock.mockImplementationOnce(async function* () {
+    yield { type: "done", content: "answer" };
+  });
+  const { result } = renderHook(() => useChatController());
+
+  await act(async () => {
+    expect(result.current.tryStartMessage("Translate hello to Japanese", { online }).accepted).toBe(true);
+  });
+  await waitFor(() => expect(result.current.state.requestStatus).not.toBe("streaming"));
+  const [payload] = streamChatMock.mock.calls[0];
+  expect(payload.model).toBe("deepseek-v4-flash");
+  expect(payload.edgeMode).toBe(local ? undefined : "auto");
+  expect(payload.privacy).toBe(local ? "local_only" : undefined);
+  expect(payload.apiKey).toBe(local ? undefined : apiKey);
+  expect(payload.memoryEnabled).toBe(!local);
+  expect(generateConversationTitle).not.toHaveBeenCalled();
 });
 
 async function receiveSuggestion(

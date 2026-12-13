@@ -31,7 +31,7 @@ def build_report_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tup
     monkeypatch.setattr(android_cloud, "source_identity", lambda root: identity)
     monkeypatch.setattr(android_cloud, "inspect_package", lambda path: package)
     monkeypatch.setattr(android_cloud, "cloud_context", lambda commit: dict(event="workflow_dispatch", sourceCommit=commit))
-    monkeypatch.setattr(android_cloud, "instrumentation_cases", lambda root: CASES)
+    monkeypatch.setattr(android_cloud, "instrumentation_cases", lambda root, local_ai_models=False: CASES)
     return apk, test_apk, package
 
 
@@ -44,6 +44,16 @@ def test_cloud_build_report_retains_the_exact_effective_go_variant(tmp_path: Pat
     assert not result["deviceExecutionVerified"] and not result["releaseQualified"] and not result["fullMigrationQualified"]
     assert result["instrumentationCustodyProbeSha256"] == android_cloud.custody_probe_hashes(apk, test_apk)
     assert result["custodyFixtureInProduct"] is False
+
+
+def test_requested_offline_models_cannot_be_omitted_from_the_apk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    apk, test_apk, package = build_report_fixture(tmp_path, monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_ANDROID_MODEL_PACK", "1")
+    with pytest.raises(ValueError, match="differ from the workflow input"):
+        android_cloud.build_report(tmp_path, apk, test_apk, "a" * 40)
+    package["localAiModels"] = True
+    result = android_cloud.build_report(tmp_path, apk, test_apk, "a" * 40)
+    assert result["packageInspection"]["localAiModels"] is True
 
 
 @pytest.mark.parametrize("fault", ["production-fixture", "missing-abi", "wrong-machine", "non-pie"])
@@ -115,6 +125,29 @@ def test_missing_log_exit_status_cannot_be_mistaken_for_collected_child_output(m
     rows = {row["service"]: row for row in android_cloud.collect_runtime_logs(tmp_path)}
     assert rows["control"]["status"] == rows["gateway"]["status"] == "COLLECTED"
     assert rows["worker"]["status"] == "UNAVAILABLE"
+
+
+@pytest.mark.parametrize("radio_failure", [False, True])
+def test_offline_model_setup_restores_the_regular_shell(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, radio_failure: bool) -> None:
+    commands: list[list[str]] = []
+
+    def run(arguments: list[str], output: Path, timeout: int = 120) -> str:
+        commands.append(arguments)
+        if arguments == ["shell", "id", "-u"]:
+            return "2000" if ["unroot"] in commands else "0"
+        if radio_failure and arguments == ["shell", "svc", "wifi", "disable"]:
+            raise ValueError("fixture radio error")
+        return ""
+
+    monkeypatch.setattr(android_cloud, "adb", run)
+    if radio_failure:
+        with pytest.raises(ValueError, match="fixture radio error"):
+            android_cloud.disconnect_test_emulator(tmp_path)
+        assert commands[-2:] == [["unroot"], ["wait-for-device"]]
+    else:
+        android_cloud.disconnect_test_emulator(tmp_path)
+        assert commands[-3:] == [["unroot"], ["wait-for-device"], ["shell", "id", "-u"]]
+    assert commands[0] == ["emu", "avd", "name"]
 
 
 def test_kernel_probe_retains_only_fixed_platform_facts_and_marks_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

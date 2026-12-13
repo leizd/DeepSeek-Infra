@@ -21,9 +21,17 @@ on:
         type: boolean
         required: false
         default: false
+      local_ai_models:
+        description: 'Verify the GGUF pack in the Windows app and in the selected macOS product jobs'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
+
+env:
+  DEEPSEEK_VERIFY_DESKTOP_LOCAL_AI: ${{ inputs.local_ai_models && '1' || '0' }}
 
 concurrency:
   group: native-windows-cloud-${{ github.ref }}
@@ -633,7 +641,7 @@ jobs:
           - architecture: arm64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.local_ai_models && 75 || 60 }}
     defaults:
       run:
         shell: bash
@@ -673,6 +681,10 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/rust_build.py --toolchain 1.85.0 --target-dir "$CARGO_TARGET_DIR" -- build --locked -p deepseek-worker -p deepseek-gateway -p deepseek-federation --bins 2>&1 | tee artifacts/macos-product/rust-build.log
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: inputs.local_ai_models
+        with:
+          node-version: '24'
       - name: Run the actual five-binary app, file workload and graceful complete restart
         run: |
           set -euo pipefail

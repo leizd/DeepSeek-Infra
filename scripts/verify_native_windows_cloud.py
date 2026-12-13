@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import re
+from shutil import copytree
 import socket
 import sqlite3
 import subprocess
@@ -211,8 +212,9 @@ def profile_proof(profile: Path) -> dict[str, Any]:
                 publicFiles=public, writerOwner=owner, writerFence=fence, authoritativeDomains=12)
 
 
-def wait_ready(process: subprocess.Popen[bytes], origin: str, profile: Path) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
-    deadline = time.monotonic() + 75
+def wait_ready(process: subprocess.Popen[bytes], origin: str, profile: Path,
+               timeout: int) -> tuple[str, list[dict[str, Any]], dict[str, int]]:
+    deadline = time.monotonic() + timeout
     while process.poll() is None and time.monotonic() < deadline:
         try:
             token = (profile / ".auth-token").read_text().strip().splitlines()[0]
@@ -250,6 +252,31 @@ def close_window(process: subprocess.Popen[bytes], view: dict[str, int], pids: s
     raise RuntimeError("WINDOWS_NATIVE_DESCENDANTS_RETAINED_AFTER_CLOSE")
 
 
+def prepare_desktop_local_ai(profile: Path, out: Path, environment: dict[str, str]) -> Path | None:
+    if os.environ.get("DEEPSEEK_VERIFY_DESKTOP_LOCAL_AI") != "1":
+        return None
+    bundle = profile.with_name(profile.name + "-local-ai")
+    bundle.mkdir()
+    copytree(ROOT / "skills", bundle / "skills")
+    copytree(ROOT / "evals" / "golden" / "skills", bundle / "evals" / "golden" / "skills")
+    prepared = subprocess.run(["node", "scripts/provision_local_ai_models.mjs", str(bundle)], cwd=ROOT,
+                              capture_output=True, timeout=480)
+    (out / "local-ai-provision.log").write_bytes(prepared.stdout + prepared.stderr)
+    if prepared.returncode:
+        raise RuntimeError("DESKTOP_LOCAL_AI_MODEL_PROVISION_FAILED")
+    environment.update(DEEPSEEK_INFRA_BUNDLE_ROOT=str(bundle), SEMANTIC_CACHE_THRESHOLD="0.90")
+    return bundle
+
+
+def verify_desktop_local_ai(bundle: Path, profile: Path, out: Path, origin: str, revision: str, token: str) -> None:
+    tested = subprocess.run(["node", "scripts/verify_native_model_pack.mjs", "--desktop", str(bundle),
+                             str(out / "local-ai-models.json"), revision, origin, str(profile)],
+                            cwd=ROOT, capture_output=True, timeout=480)
+    (out / "local-ai-models.log").write_bytes((tested.stdout + tested.stderr).replace(token.encode(), b"[isolated-auth-redacted]"))
+    if tested.returncode:
+        raise RuntimeError("DESKTOP_LOCAL_AI_MODEL_VERIFICATION_FAILED")
+
+
 def main() -> int:
     require_cloud_windows(dict(os.environ), sys.platform)
     parser = argparse.ArgumentParser()
@@ -285,6 +312,8 @@ def main() -> int:
     process = None
     tokens: list[str] = []
     try:
+        model_bundle = prepare_desktop_local_ai(profile, out, environment)
+        ready_seconds = 150 if model_bundle else 75
         with (out / "launcher.log").open("wb") as log:
             def launch() -> subprocess.Popen[bytes]:
                 return subprocess.Popen([str(binaries / "deepseek-launch.exe"), "--app", "--host", "127.0.0.1", "--port", str(port), "--no-open", "--no-prompt"],
@@ -292,7 +321,7 @@ def main() -> int:
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
             process = launch()
-            token, first, view = wait_ready(process, origin, profile)
+            token, first, view = wait_ready(process, origin, profile, ready_seconds)
             tokens.append(token)
             initial = profile_proof(profile)
             report.update(initialProcesses=first, initialWindow=view, initialNativeOrigin=initial)
@@ -311,7 +340,7 @@ def main() -> int:
             close_window(process, view, {row["pid"] for row in first})
             report["firstWindowCloseStoppedNativeTree"] = True
             process = launch()
-            token, second, view = wait_ready(process, origin, profile)
+            token, second, view = wait_ready(process, origin, profile, ready_seconds)
             tokens.append(token)
             restarted = profile_proof(profile)
             if {row["pid"] for row in first}.intersection(row["pid"] for row in second):
@@ -322,6 +351,8 @@ def main() -> int:
                 raise RuntimeError("WINDOWS_RESTART_DID_NOT_ADVANCE_ORIGINAL_WRITER")
             if request(origin, "/api/file-source?" + urlencode(dict(fileId=file_id)), token) != ORIGINAL:
                 raise RuntimeError("WINDOWS_RESTART_LOST_ORIGINAL_FILE")
+            if model_bundle:
+                verify_desktop_local_ai(model_bundle, profile, out, origin, sha, token)
             close_window(process, view, {row["pid"] for row in second})
             report.update(status="PASS", restartedProcesses=second, restartedWindow=view, restartedNativeOrigin=restarted,
                           originalNativeOriginRetained=True, originalFileRetainedAfterAppRestart=True, writerFenceAdvanced=True,

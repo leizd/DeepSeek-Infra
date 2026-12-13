@@ -105,11 +105,20 @@ func ProductionPlanForLayout(layout Layout, address string) (Plan, error) {
 	for index := range processes {
 		processes[index].Env = productionChildEnvironment(processes[index].Name, env)
 	}
-	return Plan{
+	plan := Plan{
 		Processes:  processes,
 		Env:        env,
 		GatewayURL: gatewayURL,
-	}, nil
+	}
+	models, gatewayModelEnv, err := localInferenceProcesses(resolved, gatewayBind, env)
+	if err != nil {
+		return Plan{}, err
+	}
+	if len(models) > 0 {
+		plan = withProductionEnvironment(plan, gatewayModelEnv)
+		plan.Processes = append(plan.Processes, models...)
+	}
+	return plan, nil
 }
 
 func gatewayAddress(raw string) (string, string, error) {
@@ -237,6 +246,60 @@ var operatorConfigKeys = []string{
 	"DEEPSEEK_TIMEOUT_SECONDS",
 	"TAVILY_API_URL",
 	"TAVILY_TIMEOUT_SECONDS",
+	localInferenceProfileKey,
+	"EDGE_INFERENCE_ENABLED",
+	"EDGE_INFERENCE_PROVIDER",
+	"EDGE_MODE",
+	"EDGE_MODEL_NAME",
+	"EDGE_MODEL_SHA256",
+	"EDGE_CONTEXT_TOKENS",
+	"EDGE_MAX_TOKENS",
+	"EDGE_SIMPLE_MAX_CHARS",
+	"EDGE_LLAMA_BASE_URL",
+	"EDGE_LLAMA_TOKEN",
+	"EDGE_LLAMA_TIMEOUT_SECONDS",
+	"LOCAL_RAG_ENABLED",
+	"LOCAL_RAG_EMBEDDING_PROVIDER",
+	"LOCAL_RAG_EMBEDDING_DIMENSIONS",
+	"LOCAL_RAG_EMBEDDING_MODEL",
+	"LOCAL_RAG_EMBEDDING_MODEL_SHA256",
+	"LOCAL_RAG_LLAMA_BASE_URL",
+	"LOCAL_RAG_LLAMA_TOKEN",
+	"LOCAL_RAG_LLAMA_TIMEOUT_SECONDS",
+	"LOCAL_RAG_RERANKER_BASE_URL",
+	"LOCAL_RAG_RERANKER_MODEL",
+	"LOCAL_RAG_RERANKER_TOKEN",
+	"LOCAL_RAG_RERANKER_TIMEOUT_SECONDS",
+	"SEMANTIC_CACHE_ENABLED",
+	"SEMANTIC_CACHE_THRESHOLD",
+	"SEMANTIC_CACHE_TTL_SECONDS",
+	"SEMANTIC_CACHE_VERSION",
+	"DEEPSEEK_PROVIDER_MODELS",
+	"DEEPSEEK_PROVIDER_PRICES",
+	"DEEPSEEK_PROVIDER_AUTO_ENABLED",
+	"DEEPSEEK_PROVIDER_CIRCUIT_FAILURES",
+	"DEEPSEEK_PROVIDER_CIRCUIT_RESET_SECONDS",
+	"DEEPSEEK_PROVIDER_MAX_TOKENS",
+	"DEEPSEEK_PROVIDER_TIMEOUT_SECONDS",
+	"DEEPSEEK_OPENAI_ORIGIN",
+	"DEEPSEEK_ANTHROPIC_ORIGIN",
+	"DEEPSEEK_GEMINI_ORIGIN",
+	"DEEPSEEK_VLLM_ORIGIN",
+	"DEEPSEEK_OLLAMA_ORIGIN",
+	"OPENAI_API_KEY",
+	"ANTHROPIC_API_KEY",
+	"GEMINI_API_KEY",
+	"VLLM_API_KEY",
+	"OLLAMA_API_KEY",
+	"MCP_OAUTH_RESOURCE",
+	"MCP_OAUTH_ISSUER",
+	"MCP_OAUTH_INTROSPECTION_URL",
+	"MCP_OAUTH_CLIENT_ID",
+	"MCP_OAUTH_CLIENT_SECRET",
+	"MCP_OAUTH_SCOPE",
+	"MCP_STATELESS_SERVICE_URL",
+	"MCP_STATELESS_SERVICE_TOKEN",
+	"MCP_STATELESS_SUMMARY_KEY",
 	"WEB_SEARCH_TURN_LIMIT",
 	"A2A_ENABLED",
 	"DEEPSEEKD_A2A_LISTEN",
@@ -245,6 +308,8 @@ var operatorConfigKeys = []string{
 	"DEEPSEEKD_A2A_TLS_CERT",
 	"DEEPSEEKD_A2A_TLS_KEY",
 	"DEEPSEEK_A2A_CONTROL_URL",
+	"DEEPSEEK_A2A_PUBLIC_ORIGIN",
+	"DEEPSEEK_A2A_LOCAL_MODEL",
 	"DEEPSEEK_A2A_TLS_CA",
 	"DEEPSEEK_A2A_TLS_SERVER_NAME",
 	"DEEPSEEK_A2A_TLS_CERT",
@@ -415,26 +480,36 @@ func runWithFenceAfterStart(ctx context.Context, processes []Process, env []stri
 			errorsCh <- processExit{name: processes[index].Name, err: cmd.Wait()}
 		}(index, cmd)
 	}
-	select {
-	case <-ctx.Done():
-		cancel()
-		waitCount(errorsCh, len(commands))
-		return nil
-	case result := <-errorsCh:
-		parentDone := ctx.Err() != nil
-		cancel()
-		waitCount(errorsCh, len(commands)-1)
-		if parentDone {
+	for remaining := len(commands); remaining > 0; {
+		select {
+		case <-ctx.Done():
+			cancel()
+			waitCount(errorsCh, remaining)
 			return nil
+		case result := <-errorsCh:
+			remaining--
+			if isLocalModelProcess(result.name) {
+				if ctx.Err() == nil {
+					fmt.Fprintf(output, "Local model process %s exited (%v)\n", result.name, result.err)
+				}
+				continue
+			}
+			parentDone := ctx.Err() != nil
+			cancel()
+			waitCount(errorsCh, remaining)
+			if parentDone {
+				return nil
+			}
+			if result.err == nil && result.name == "deepseek-desktop" {
+				return nil
+			}
+			if result.err == nil {
+				return errors.New("production process exited")
+			}
+			return result.err
 		}
-		if result.err == nil && result.name == "deepseek-desktop" {
-			return nil
-		}
-		if result.err == nil {
-			return errors.New("production process exited")
-		}
-		return result.err
 	}
+	return nil
 }
 
 // fencedProcess contains only OS launch parameters, never control messages or
