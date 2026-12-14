@@ -37,12 +37,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 import contextlib
 from contextlib import closing
+import http.client
 import http.server
 import json
 import os
 import pathlib
 import signal
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -64,6 +64,7 @@ from deepseek_infra.infra.diagnostics.authority import (  # noqa: E402
     assert_production_python_allowed,
     assert_python_writer_allowed,
 )
+from scripts.native_probe_ports import LAUNCHER_PORTS, native_http_port  # noqa: E402
 
 # The seven names the release validator requires, in its order.
 INVARIANTS = (
@@ -81,12 +82,6 @@ SCHEMA = "native-zero-invariant-measurement-v1"
 
 class MeasurementError(RuntimeError):
     """The workload could not be driven, so no measurement may be claimed."""
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-        probe.bind(("127.0.0.1", 0))
-        return int(probe.getsockname()[1])
 
 
 def _load_source_context() -> dict[str, Any]:
@@ -305,7 +300,7 @@ def measure(*, operations: int, build_dir: pathlib.Path | None = None) -> dict[s
     binary = _native_binary(scratch)
     root = scratch / "root"
     root.mkdir(parents=True, exist_ok=True)
-    port = _free_port()
+    port = native_http_port()
     origin = f"http://127.0.0.1:{port}"
 
     env = {key: value for key, value in os.environ.items() if not key.startswith("DEEPSEEKD_")}
@@ -660,7 +655,13 @@ def _mock_upstream_llm_server() -> Iterator[tuple[str, dict[str, int]]]:
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             _ = format, args
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockUpstreamHandler)
+    for _ in range(8):
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _MockUpstreamHandler)
+        if server.server_port not in LAUNCHER_PORTS:
+            break
+        server.server_close()
+    else:
+        raise MeasurementError("mock upstream could not avoid native service ports")
     server.daemon_threads = True
     thread = threading.Thread(
         target=server.serve_forever,
@@ -822,8 +823,6 @@ def measure_full_stack(
     if not (resolved_static / "ui" / "index.html").is_file():
         raise MeasurementError(f"missing built frontend static/ui/index.html under {resolved_static}")
 
-    port = _free_port()
-    base_url = f"http://127.0.0.1:{port}"
     python_seen: list[str] = []
     succeeded = {
         "static_ui": 0,
@@ -870,6 +869,9 @@ def measure_full_stack(
         clean_cwd.mkdir(parents=True, exist_ok=True)
         token_path = runtime_root / ".auth-token"
         control_db = runtime_root / "go-control" / "control.sqlite3"
+        # Select after the mock has bound its socket so the two cannot share a port.
+        port = native_http_port()
+        base_url = f"http://127.0.0.1:{port}"
         log_path = tmp_dir / "full-stack.log"
         creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) if windows and os.name == "nt" else 0
 
@@ -905,6 +907,8 @@ def measure_full_stack(
                                 break
                         except OSError:
                             pass
+                        except http.client.BadStatusLine:
+                            raise MeasurementError(f"non-HTTP readiness response on {base_url}") from None
                     time.sleep(0.2)
                 else:
                     raise MeasurementError(f"full-stack native stack never became ready on {base_url}")

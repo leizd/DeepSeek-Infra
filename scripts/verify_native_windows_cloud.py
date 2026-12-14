@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import re
 from shutil import copytree
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -25,6 +24,10 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from scripts.native_probe_ports import native_http_port  # noqa: E402
+
 WINDOW_TEST = "TestNativeWindowLoadsAuthenticatedReactAndRunsFileWorkload"
 WINDOW_PACKAGE = "github.com/leizd/DeepSeek-Infra/go/internal/desktop"
 NATIVE_ROLES = {"deepseek-launch", "deepseekd", "deepseek-worker", "deepseek-gateway", "deepseek-desktop"}
@@ -292,12 +295,7 @@ def main() -> int:
     if sha != os.environ["GITHUB_SHA"] or subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT).strip():
         raise RuntimeError("WINDOWS_EXACT_CLEAN_SOURCE_REQUIRED")
     source = canonical_source(ROOT)
-    for port in (8090, 50052):
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", port))
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = native_http_port(desktop=True)
     origin = "http://127.0.0.1:" + str(port)
     environment = {key: value for key, value in os.environ.items() if key.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PATH", "PATHEXT", "USERPROFILE", "LOCALAPPDATA", "APPDATA"}}
     environment.update(DEEPSEEK_NATIVE_BIN=str(binaries), DEEPSEEK_INFRA_ROOT=str(profile), DEEPSEEK_INFRA_STATIC_DIR=str(ROOT / "static"))

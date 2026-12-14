@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import socket
 import struct
 import subprocess
 import sys
@@ -26,6 +25,7 @@ from urllib.request import Request, urlopen
 
 import prepare_native_macos_product as fixture
 from verify_native_windows_cloud import canonical_source, prepare_desktop_local_ai, profile_proof, verify_desktop_local_ai
+from scripts.native_probe_ports import native_http_port
 
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = {*fixture.GO_ROLES, "deepseek-worker", "deepseek-gateway"}
@@ -313,12 +313,7 @@ def main() -> int:
             raise RuntimeError("MACOS_PRODUCT_GO_BINARY_DIFFERS")
     (out / "product-fixture.json").write_bytes((static / "product-fixture.json").read_bytes())
     native = NativeProcesses()
-    for port in [8090, 50052]:
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", port))
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    port = native_http_port(desktop=True)
     origin = "http://127.0.0.1:" + str(port)
     environment = {key: value for key, value in os.environ.items() if key in {"PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"}}
     environment.update(DEEPSEEK_NATIVE_BIN=str(binaries), DEEPSEEK_INFRA_ROOT=str(profile), DEEPSEEK_INFRA_STATIC_DIR=str(static / "static"))
