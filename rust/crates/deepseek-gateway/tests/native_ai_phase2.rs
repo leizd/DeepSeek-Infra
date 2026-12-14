@@ -3,6 +3,7 @@
 //! `/v1/embeddings`, `/v1/rerank`, `/api/providers/status`, multi-provider
 //! Workbench `/api/chat`, and multi-model local GGUF (`EDGE_LOCAL_MODELS`).
 
+use std::fmt::Write as _;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -78,6 +79,14 @@ impl Drop for EnvGuard {
     }
 }
 
+fn sse_payload(events: &[Value]) -> String {
+    let mut out = String::new();
+    for event in events {
+        let _ = write!(out, "data: {event}\n\n");
+    }
+    out
+}
+
 async fn start_server(router: Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -143,11 +152,10 @@ async fn multi_provider_tools_multimodal_structured_output_failover_and_workbenc
                                 json!({"type": "response.function_call_arguments.delta", "item_id": "fc_1", "delta": "{\"city\":\"Paris\"}"}),
                                 json!({"type": "response.completed", "response": {"status": "completed", "usage": {"input_tokens": 12, "output_tokens": 6}}}),
                             ];
-                            let body_text: String = events
-                                .iter()
-                                .map(|ev| format!("data: {ev}\n\n"))
-                                .collect();
-                            return ([(header::CONTENT_TYPE, "text/event-stream")], body_text)
+                            return (
+                                [(header::CONTENT_TYPE, "text/event-stream")],
+                                sse_payload(&events),
+                            )
                                 .into_response();
                         }
                         if body["tools"].is_array() {
@@ -186,11 +194,10 @@ async fn multi_provider_tools_multimodal_structured_output_failover_and_workbenc
                                 json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 4}}),
                                 json!({"type": "message_stop"}),
                             ];
-                            let body_text: String = events
-                                .iter()
-                                .map(|ev| format!("data: {ev}\n\n"))
-                                .collect();
-                            return ([(header::CONTENT_TYPE, "text/event-stream")], body_text)
+                            return (
+                                [(header::CONTENT_TYPE, "text/event-stream")],
+                                sse_payload(&events),
+                            )
                                 .into_response();
                         }
                         Json(json!({
@@ -469,7 +476,7 @@ async fn inbound_responses_embeddings_rerank_and_multi_local_models() {
                         json!({"id": "cmpl_local", "model": model, "choices": [{"delta": {}, "finish_reason": "stop"}]}),
                         json!({"id": "cmpl_local", "model": model, "choices": [], "usage": {"prompt_tokens": 6, "completion_tokens": 3, "total_tokens": 9}}),
                     ];
-                    let mut text: String = frames.iter().map(|f| format!("data: {f}\n\n")).collect();
+                    let mut text = sse_payload(&frames);
                     text.push_str("data: [DONE]\n\n");
                     return ([(header::CONTENT_TYPE, "text/event-stream")], text).into_response();
                 }
@@ -514,8 +521,11 @@ async fn inbound_responses_embeddings_rerank_and_multi_local_models() {
                         json!({"type": "response.output_text.delta", "delta": "path"}),
                         json!({"type": "response.completed", "response": {"status": "completed", "usage": {"input_tokens": 4, "output_tokens": 2}}}),
                     ];
-                    let text: String = events.iter().map(|e| format!("data: {e}\n\n")).collect();
-                    return ([(header::CONTENT_TYPE, "text/event-stream")], text).into_response();
+                    return (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        sse_payload(&events),
+                    )
+                        .into_response();
                 }
                 Json(json!({
                     "status": "completed",
