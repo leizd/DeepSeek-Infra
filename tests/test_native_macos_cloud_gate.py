@@ -29,8 +29,14 @@ def test_optional_macos_probe_preserves_the_complete_original_windows_job() -> N
         "Build and verify zero-Python Windows native release bundle": (
             "ab0ec9aec1b25f5aacf29148c238cfe5fa8b06a00b3e862ea5330dfaec2ffcef"  # pragma: allowlist secret
         ),
+        "Check original Windows source after the app and release workloads": (
+            "cffbed7ff8b7d16980346a0e9ac64a2eb4e1fa85cf8765a18cadb8c5133e7dac"  # pragma: allowlist secret
+        ),
+        "Isolate full-stack inputs from desktop and build outputs": (
+            "d13b3b79e1baf1847e11f4c45a1488b2978acc0addf07e6fa061c74faef29f37"  # pragma: allowlist secret
+        ),
         "Measure full-stack native zero invariants on Windows": (
-            "751641edde67cd724682b7b3bc135ab0312e53ca2a021c87f91d46bba4cd920c"  # pragma: allowlist secret
+            "d3e60062a5c528b8bad80aea8f82ce4cad371bcde85a1972c1f3387a6da0346b"  # pragma: allowlist secret
         ),
     }
     matched_extra = []

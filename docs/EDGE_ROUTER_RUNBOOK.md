@@ -88,6 +88,8 @@ llama-server --host 127.0.0.1 --port 8082 --model /path/to/embedding-model.gguf 
 
 如需对候选文件片段再排序，请运行支持 `--reranking` 的 GGUF 模型服务，并配置 `LOCAL_RAG_RERANKER_BASE_URL` 与 `LOCAL_RAG_RERANKER_MODEL`。每次查询最多将相关性最高的 32 个候选片段发往回环重排服务。
 
+单槽 CPU 推理可能串行处理一批输入。向量请求的默认时限为每条 5 秒，重排请求的默认时限为每个候选 5 秒且至少 10 秒，两者默认每批最多 30 秒。显式设置 `LOCAL_RAG_LLAMA_TIMEOUT_SECONDS` 或 `LOCAL_RAG_RERANKER_TIMEOUT_SECONDS` 后，配置值直接作为整批时限，范围为 1 至 120 秒。
+
 ```text
 llama-server --host 127.0.0.1 --port 8083 --model /path/to/reranker.gguf --alias llama/rerank --reranking
 ```
