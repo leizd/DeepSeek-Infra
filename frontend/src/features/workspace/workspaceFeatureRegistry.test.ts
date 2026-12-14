@@ -17,6 +17,8 @@ const FEATURES: WorkspaceFeature[] = [
   "file-preview",
   "image-lightbox",
   "activity",
+  "backup-restore",
+  "interop",
 ];
 
 function loadersWith(loader: () => Promise<WorkspaceFeatureModule>): WorkspaceFeatureLoaders {

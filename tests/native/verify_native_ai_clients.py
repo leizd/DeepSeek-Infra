@@ -65,7 +65,120 @@ async def run_task(client: Client, question: str) -> Result:
     return {"taskId": task_id, "answer": answer}
 
 
-async def run_frameworks(origin: str, credential: str) -> dict[str, Result]:
+async def verify_a2a_v1_extensions(http: httpx.AsyncClient, origin: str) -> dict[str, Any]:
+    alias_card = await http.get(f"{origin}/.well-known/agent.json")
+    alias_card.raise_for_status()
+    if alias_card.headers.get("a2a-version") != "1.0":
+        raise ValueError("Legacy /.well-known/agent.json alias did not echo A2A-Version: 1.0")
+
+    per_agent_card = await http.get(f"{origin}/a2a/agents/reasoner/.well-known/agent-card.json")
+    per_agent_card.raise_for_status()
+    if per_agent_card.headers.get("a2a-version") != "1.0":
+        raise ValueError("Per-agent card route did not echo A2A-Version: 1.0")
+    reasoner_card = per_agent_card.json()
+    if not any(item.get("url") == f"{origin}/a2a/agents/reasoner" for item in reasoner_card.get("supportedInterfaces", [])):
+        raise ValueError("Per-agent reasoner card did not advertise its JSONRPC interface")
+
+    ext_resp = await http.post(
+        f"{origin}/a2a/agents/reasoner",
+        json={"jsonrpc": "2.0", "id": "ext-card-1", "method": "GetExtendedAgentCard"},
+    )
+    ext_resp.raise_for_status()
+    ext_payload = ext_resp.json()
+    if "error" in ext_payload or not ext_payload.get("result", {}).get("supportedInterfaces"):
+        raise ValueError(f"GetExtendedAgentCard failed: {ext_payload}")
+
+    context_id = f"ctx-native-{uuid4().hex[:12]}"
+    turn1_resp = await http.post(
+        f"{origin}/a2a/agents/reasoner",
+        json={
+            "jsonrpc": "2.0",
+            "id": "turn-1",
+            "method": "SendMessage",
+            "params": {
+                "message": {
+                    "role": "ROLE_USER",
+                    "messageId": f"msg-{uuid4().hex[:12]}",
+                    "contextId": context_id,
+                    "parts": [
+                        {"text": "The project codename is CEDAR. Reply with the word CEDAR only."},
+                        {"data": {"codename": "CEDAR", "turn": 1}},
+                    ],
+                },
+                "configuration": {"returnImmediately": False},
+            },
+        },
+    )
+    turn1_resp.raise_for_status()
+    turn1_task = turn1_resp.json().get("result", {}).get("task", {})
+    turn1_id = turn1_task.get("id", "")
+    if not turn1_id or turn1_task.get("status", {}).get("state") != "TASK_STATE_COMPLETED":
+        raise ValueError(f"A2A v1 structured-data turn 1 did not complete: {turn1_resp.json()}")
+    turn1_answer = "".join(
+        part.get("text", "")
+        for artifact in turn1_task.get("artifacts", [])
+        for part in artifact.get("parts", [])
+    )
+    if not re.search(r"\bCEDAR\b", turn1_answer, re.IGNORECASE):
+        raise ValueError(f"A2A v1 turn 1 answer did not contain CEDAR: {turn1_answer!r}")
+
+    turn2_resp = await http.post(
+        f"{origin}/a2a/agents/reasoner",
+        json={
+            "jsonrpc": "2.0",
+            "id": "turn-2",
+            "method": "SendMessage",
+            "params": {
+                "message": {
+                    "role": "ROLE_USER",
+                    "messageId": f"msg-{uuid4().hex[:12]}",
+                    "contextId": context_id,
+                    "parts": [{"text": "Repeat the project codename from our conversation. Reply with the codename only."}],
+                },
+                "configuration": {"returnImmediately": False},
+            },
+        },
+    )
+    turn2_resp.raise_for_status()
+    turn2_task = turn2_resp.json().get("result", {}).get("task", {})
+    turn2_id = turn2_task.get("id", "")
+    if not turn2_id or turn2_task.get("status", {}).get("state") != "TASK_STATE_COMPLETED":
+        raise ValueError(f"A2A v1 multi-turn turn 2 did not complete: {turn2_resp.json()}")
+    turn2_answer = "".join(
+        part.get("text", "")
+        for artifact in turn2_task.get("artifacts", [])
+        for part in artifact.get("parts", [])
+    )
+    if not re.search(r"\bCEDAR\b", turn2_answer, re.IGNORECASE):
+        raise ValueError(f"A2A v1 multi-turn continuity lost codename CEDAR: {turn2_answer!r}")
+
+    list_resp = await http.post(
+        f"{origin}/a2a/agents/reasoner",
+        json={
+            "jsonrpc": "2.0",
+            "id": "list-1",
+            "method": "ListTasks",
+            "params": {"pageSize": 20, "contextId": context_id},
+        },
+    )
+    list_resp.raise_for_status()
+    listed_tasks = list_resp.json().get("result", {}).get("tasks", [])
+    listed_ids = {task.get("id") for task in listed_tasks}
+    if {turn1_id, turn2_id} - listed_ids:
+        raise ValueError(f"ListTasks(contextId={context_id}) missed expected tasks: {listed_ids}")
+
+    return {
+        "discoveryAliasesVerified": True,
+        "extendedAgentCardVerified": True,
+        "structuredDataPartVerified": True,
+        "multiTurnContextVerified": True,
+        "listTasksVerified": True,
+        "contextId": context_id,
+        "taskIds": [turn1_id, turn2_id],
+    }
+
+
+async def run_frameworks(origin: str, credential: str) -> dict[str, Any]:
     headers = {"Authorization": f"Bearer {credential}", "A2A-Version": "1.0"}
     async with httpx.AsyncClient(headers=headers, trust_env=False, timeout=90) as http:
         discovered = await http.get(f"{origin}/a2a/agents")
@@ -96,7 +209,8 @@ async def run_frameworks(origin: str, credential: str) -> dict[str, Result]:
         crew_result = await ReasonerFlow().kickoff_async(inputs={"question": QUESTION})
         if graph_result["evidence"]["taskId"] == crew_result["taskId"]:
             raise ValueError("Framework requests unexpectedly share an A2A task")
-        return {"langgraph": graph_result["evidence"], "crewai": crew_result}
+        a2a_extensions = await verify_a2a_v1_extensions(http, origin)
+        return {"langgraph": graph_result["evidence"], "crewai": crew_result, "a2aV1Extensions": a2a_extensions}
 
 
 @contextmanager
@@ -221,6 +335,7 @@ def main() -> None:
         "testedRevision": args.revision, "a2aVersion": "1.0", "a2aSdkVersion": version("a2a-sdk"),
         "langgraph": {"version": version("langgraph"), **cases["langgraph"]},
         "crewai": {"version": version("crewai"), **cases["crewai"]},
+        "a2aV1Extensions": cases["a2aV1Extensions"],
         "claudeCode": verify_claude(args.claude, origin, os.environ.get("DEEPSEEK_MCP_TEST_TOKEN", credential), args.file_id),
     }
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

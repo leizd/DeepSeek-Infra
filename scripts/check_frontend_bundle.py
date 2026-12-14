@@ -36,8 +36,9 @@ WORKSPACE_FEATURE_KEYS = {
     "image-lightbox": "src/features/file-reader/ImageLightboxFeature.tsx",
     "activity": "src/features/activity/ActivityFeature.tsx",
     "backup-restore": "src/features/backup-restore/BackupRestoreFeature.tsx",
+    "interop": "src/features/interop/InteropFeature.tsx",
 }
-UTILITY_FEATURES = ("reminders", "diagnostics", "file-preview", "image-lightbox", "activity", "backup-restore")
+UTILITY_FEATURES = ("reminders", "diagnostics", "file-preview", "image-lightbox", "activity", "backup-restore", "interop")
 BASELINE_428_INITIAL_BYTES = 425_914
 MAX_INITIAL_BYTES = 390_000
 MAX_INITIAL_CSS_BYTES = 28_000

@@ -10,7 +10,8 @@ export type WorkspaceFeature =
   | "file-preview"
   | "image-lightbox"
   | "activity"
-  | "backup-restore";
+  | "backup-restore"
+  | "interop";
 
 export interface WorkspaceFeatureModule {
   default: ComponentType;
@@ -34,6 +35,7 @@ export const workspaceFeatureModuleIds = {
   "image-lightbox": "src/features/file-reader/ImageLightboxFeature.tsx",
   activity: "src/features/activity/ActivityFeature.tsx",
   "backup-restore": "src/features/backup-restore/BackupRestoreFeature.tsx",
+  interop: "src/features/interop/InteropFeature.tsx",
 } satisfies Record<WorkspaceFeature, string>;
 
 export const workspaceFeatureLoaders = {
@@ -47,6 +49,7 @@ export const workspaceFeatureLoaders = {
   "image-lightbox": () => import("../file-reader/ImageLightboxFeature"),
   activity: () => import("../activity/ActivityFeature"),
   "backup-restore": () => import("../backup-restore/BackupRestoreFeature"),
+  interop: () => import("../interop/InteropFeature"),
 } satisfies WorkspaceFeatureLoaders;
 
 const workspaceFeatureRetryLoaders = {
@@ -60,6 +63,7 @@ const workspaceFeatureRetryLoaders = {
   "image-lightbox": () => import("../file-reader/ImageLightboxFeature?workspace-retry"),
   activity: () => import("../activity/ActivityFeature?workspace-retry"),
   "backup-restore": () => import("../backup-restore/BackupRestoreFeature?workspace-retry"),
+  interop: () => import("../interop/InteropFeature?workspace-retry"),
 } satisfies WorkspaceFeatureLoaders;
 
 export function createWorkspaceFeatureRegistry(

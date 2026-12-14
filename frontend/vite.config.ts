@@ -60,6 +60,7 @@ const WORKSPACE_PRIMARY_MODULES = [
   "src/features/file-reader/ImageLightboxFeature.tsx",
   "src/features/activity/ActivityFeature.tsx",
   "src/features/backup-restore/BackupRestoreFeature.tsx",
+  "src/features/interop/InteropFeature.tsx",
 ];
 
 function outputFiles(root: string, current = root): string[] {
@@ -237,6 +238,7 @@ export default defineConfig(({ mode }) => {
       port: devServerPort(env.VITE_DEV_SERVER_PORT),
       proxy: {
         "/api": backendTarget,
+        "/a2a": backendTarget,
         "/healthz": backendTarget,
         "/readyz": backendTarget,
       },
