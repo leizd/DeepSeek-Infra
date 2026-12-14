@@ -160,7 +160,7 @@ async function verifyExchange({ client, serviceToken, target, sample }) {
 
   const taskResource = await client.readResource({ uri: `stateless://tasks/${taskId}` });
   const taskSnapshot = JSON.parse(taskResource.contents[0].text);
-  assert.equal(taskSnapshot.taskId, taskId);
+  assert.equal(taskSnapshot.id, taskId);
   assert.equal(taskSnapshot.status, "succeeded");
 
   const logsResource = await client.readResource({ uri: `stateless://tasks/${taskId}/logs` });
@@ -240,6 +240,7 @@ async function verifyExchange({ client, serviceToken, target, sample }) {
     guidedTask = JSON.parse(snap.contents[0].text);
     return guidedTask.status !== "queued" && guidedTask.status !== "running";
   }, "the guided stateless test run");
+  assert.equal(guidedTask.id, guidedFacts.taskId);
   assert.equal(guidedTask.status, "succeeded");
   const guidedLogsRes = await client.readResource({ uri: guidedFacts.logsResourceUri });
   const guidedLogs = JSON.parse(guidedLogsRes.contents[0].text);
