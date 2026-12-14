@@ -150,6 +150,34 @@ def test_offline_model_setup_restores_the_regular_shell(monkeypatch: pytest.Monk
     assert commands[0] == ["emu", "avd", "name"]
 
 
+@pytest.mark.parametrize("failure", [None, "transfer", "install"])
+def test_model_apk_is_staged_before_a_single_install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str | None) -> None:
+    calls: list[tuple[list[str], str]] = []
+
+    def run(arguments: list[str], output: Path, timeout: int = 120) -> str:
+        calls.append((arguments, output.name))
+        if output.name == "stage-runtime.log" and failure == "transfer":
+            raise android_cloud.subprocess.TimeoutExpired(arguments, timeout)
+        return "Failure [fixture rejection]" if output.name == "install-runtime.log" and failure == "install" else "Success"
+
+    monkeypatch.setattr(android_cloud, "adb", run)
+    apk = tmp_path / "signed-models.apk"
+    if failure == "transfer":
+        with pytest.raises(android_cloud.subprocess.TimeoutExpired):
+            android_cloud.install_model_apk(apk, tmp_path)
+    elif failure == "install":
+        with pytest.raises(ValueError, match="did not install the staged APK"):
+            android_cloud.install_model_apk(apk, tmp_path)
+    else:
+        android_cloud.install_model_apk(apk, tmp_path)
+    remote = calls[0][0][-1]
+    assert remote.startswith("/data/local/tmp/deepseek-runtime-") and remote.endswith(".apk")
+    assert calls[0] == (["push", "-Z", str(apk), remote], "stage-runtime.log")
+    install = (["shell", "-T", "pm", "install", "-r", "-t", remote], "install-runtime.log")
+    assert calls[1:-1] == ([] if failure == "transfer" else [install])
+    assert calls[-1] == (["shell", "-T", "rm", "-f", remote], "remove-staged-runtime.log")
+
+
 def test_kernel_probe_retains_only_fixed_platform_facts_and_marks_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     collect = getattr(android_cloud, "collect_device_environment", None)
     assert callable(collect), "actual Android kernel evidence is missing"

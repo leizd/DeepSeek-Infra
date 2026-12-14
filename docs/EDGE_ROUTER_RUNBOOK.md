@@ -88,6 +88,8 @@ llama-server --host 127.0.0.1 --port 8082 --model /path/to/embedding-model.gguf 
 
 如需对候选文件片段再排序，请运行支持 `--reranking` 的 GGUF 模型服务，并配置 `LOCAL_RAG_RERANKER_BASE_URL` 与 `LOCAL_RAG_RERANKER_MODEL`。每次查询最多将相关性最高的 32 个候选片段发往回环重排服务。
 
+单槽 CPU 推理可能串行处理一批输入。向量请求的默认时限为每条 5 秒，重排请求的默认时限为每个候选 5 秒且至少 10 秒，两者默认每批最多 30 秒。显式设置 `LOCAL_RAG_LLAMA_TIMEOUT_SECONDS` 或 `LOCAL_RAG_RERANKER_TIMEOUT_SECONDS` 后，配置值直接作为整批时限，范围为 1 至 120 秒。
+
 ```text
 llama-server --host 127.0.0.1 --port 8083 --model /path/to/reranker.gguf --alias llama/rerank --reranking
 ```
@@ -106,6 +108,7 @@ llama-server --host 127.0.0.1 --port 8083 --model /path/to/reranker.gguf --alias
 
 | 模型 ID | 上游接口 | 网关环境变量 |
 | --- | --- | --- |
+| `deepseek/deepseek-v4-flash`、`deepseek/deepseek-v4-pro` | DeepSeek Chat Completions | `DEEPSEEK_API_KEY`、`DEEPSEEK_API_URL` |
 | `openai/<model-id>` | OpenAI Responses | `OPENAI_API_KEY` |
 | `anthropic/<model-id>` | Anthropic Messages | `ANTHROPIC_API_KEY` |
 | `gemini/<model-id>` | Gemini GenerateContent | `GEMINI_API_KEY` |
@@ -116,7 +119,21 @@ llama-server --host 127.0.0.1 --port 8083 --model /path/to/reranker.gguf --alias
 
 启用 `DEEPSEEK_PROVIDER_AUTO_ENABLED=1` 后可使用 `route/auto`。简单文本优先使用可用的端侧模型。复杂任务优先挑选符合预算的云端候选。通过 `DEEPSEEK_PROVIDER_PRICES` 配置每百万输入和输出 token 的美元估算价，未配置价格的云端模型仍可显式选择。`maxEstimatedCostUsd` 为单次路由估算上限，`routingPriority` 可设为 `cost` 或 `latency`。
 
-请求中设置 `privacy: "local_only"` 后，网关只会向回环推理服务发送文本。上游连续出现传输错误、限流或服务端错误时，网关会暂停向该模型发起请求，冷却后允许一次探测。预算账本使用上游返回的 token 用量，估算金额取决于已配置的价格表。
+在 `DEEPSEEK_PROVIDER_MODELS` 中加入 `deepseek/deepseek-v4-flash` 或 `deepseek/deepseek-v4-pro`，即可让 DeepSeek 参加自动选模。这两个别名默认使用网关内置的价格估值，可在价格表中覆盖。端点限官方 HTTPS 地址或回环地址，路径为 `/chat/completions` 或 `/v1/chat/completions`。不带前缀的 DeepSeek 模型继续使用原生工具和记忆流程。
+
+```dotenv
+DEEPSEEK_PROVIDER_AUTO_ENABLED=1
+DEEPSEEK_PROVIDER_MODELS=deepseek/deepseek-v4-flash,vllm/local-chat
+DEEPSEEK_VLLM_ORIGIN=http://127.0.0.1:8002
+```
+
+请求中设置 `privacy: "local_only"` 后，网关只会选择本地 GGUF、vLLM 或 Ollama。设置 `localRagEnabled: true` 需要可用的 GGUF 模型。复杂请求在没有符合预算和健康条件的候选时，也可以选用支持当前输入的 GGUF 模型。网关在发出请求前完成选择。上游连续出现传输错误、限流或服务端错误时，网关会暂停向该模型发起请求，冷却后允许一次探测。
+
+### 检查每次调用的用量
+
+- `maxEstimatedCostUsd` 用于发送前估算，设为 0 只允许零估价的调用。原生 DeepSeek 按组装后的首轮请求估算，后续工具轮次会增加实际开销。账本使用上游报告的用量，按 `memoryScope`、项目、全局的顺序归集。缓存命中不增加模型调用次数。
+- SDK 可以通过 `context_summary` 传入先前的摘要，工作台也支持 `contextSummary`。本地和已登记的文本模型在滑动窗口中保留系统指令和最新用户轮次。
+- 原生追踪开启时，从 JSON 或 SSE 的 `x-deepseek-trace-id` 响应头取出 ID，读完响应后查询 `GET /api/traces/{traceId}`。查看 `metadata.semanticCacheHit`、`summary.totalTokens` 和 `spans[].usage`。检查缓存时可读取 `x-deepseek-semantic-cache`。设置 `semanticCacheEnabled: false` 可跳过缓存。
 
 SDK 请求可传入 `context_summary`，使用 [上下文压缩 API](API.md) 返回的摘要，并附上最近消息。网关使用现有的上下文窗口和 token 裁剪策略。
 

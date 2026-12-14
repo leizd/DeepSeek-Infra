@@ -95,6 +95,9 @@ func productionEnvironmentPlan(t *testing.T, root string) Plan {
 }
 
 func TestProductionRPCOptionsReachEveryChildWithRoleIsolation(t *testing.T) {
+	const oauthCAKey = "MCP_OAUTH_CA_FILE"
+	caFile := filepath.Join(t.TempDir(), "issuer-ca.pem")
+	t.Setenv(oauthCAKey, caFile)
 	plan := productionEnvironmentPlan(t, t.TempDir())
 	for i := range plan.Processes {
 		plan.Processes[i].Env = append(plan.Processes[i].Env, "CHILD_ONLY="+plan.Processes[i].Name)
@@ -118,6 +121,13 @@ func TestProductionRPCOptionsReachEveryChildWithRoleIsolation(t *testing.T) {
 			}
 		} else if env["DEEPSEEK_API_KEY"] != "" || env["TAVILY_API_KEY"] != "" {
 			t.Fatal("provider configuration crossed a denied child role")
+		}
+		expectedCA := ""
+		if process.Name == "deepseek-gateway" {
+			expectedCA = caFile
+		}
+		if env[oauthCAKey] != expectedCA {
+			t.Fatal("MCP OAuth issuer CA must reach only the gateway", process.Name)
 		}
 		if process.Name != "deepseek-worker" && (env["DEEPSEEK_WORKER_CONTROL_SIGNER_BUNDLE_FILE"] != "" || env["DEEPSEEK_WORKER_CONTROL_SIGNER_PASSPHRASE_FILE"] != "") {
 			t.Fatal("Rust custody configuration crossed a denied child role")

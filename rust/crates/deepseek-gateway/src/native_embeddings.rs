@@ -30,7 +30,6 @@ pub(crate) struct NativeEmbeddings {
     model: String,
     revision: String,
     dimensions: usize,
-    timeout: Duration,
 }
 
 #[derive(Deserialize)]
@@ -49,7 +48,13 @@ pub(crate) struct NativeReranker {
     endpoint: Url,
     token: Option<String>,
     model: String,
-    timeout: Duration,
+}
+
+// A single-slot CPU server can evaluate each item sequentially. Budget for
+// the batch, keeping short interactive calls fast and explicit limits absolute.
+fn batch_timeout(variable: &str, count: usize, minimum: i64) -> Duration {
+    let default = (5 * count.min(6) as i64).max(minimum);
+    Duration::from_secs(env_int_clamped(variable, default, 1, 120) as u64)
 }
 
 #[derive(Deserialize)]
@@ -95,14 +100,12 @@ impl NativeEmbeddings {
         let token = std::env::var("LOCAL_RAG_LLAMA_TOKEN")
             .ok()
             .filter(|token| !token.is_empty());
-        let seconds = env_int_clamped("LOCAL_RAG_LLAMA_TIMEOUT_SECONDS", 5, 1, 120);
         Ok(Self {
             endpoint,
             token,
             model,
             revision,
             dimensions,
-            timeout: Duration::from_secs(seconds as u64),
         })
     }
 
@@ -129,7 +132,7 @@ impl NativeEmbeddings {
         let batch = local_model_json(
             &self.endpoint,
             self.token.as_deref(),
-            self.timeout,
+            batch_timeout("LOCAL_RAG_LLAMA_TIMEOUT_SECONDS", texts.len(), 5),
             json!({"model": self.model, "input": texts, "encoding_format": "float"}),
         )?;
         unpack_vectors(batch, &self.model, self.dimensions, texts.len())
@@ -153,12 +156,10 @@ impl NativeReranker {
         let token = std::env::var("LOCAL_RAG_RERANKER_TOKEN")
             .ok()
             .filter(|token| !token.is_empty());
-        let seconds = env_int_clamped("LOCAL_RAG_RERANKER_TIMEOUT_SECONDS", 10, 1, 120);
         Ok(Some(Self {
             endpoint,
             token,
             model: model.to_string(),
-            timeout: Duration::from_secs(seconds as u64),
         }))
     }
 
@@ -171,7 +172,7 @@ impl NativeReranker {
         let response: RerankResponse = local_model_json(
             &self.endpoint,
             self.token.as_deref(),
-            self.timeout,
+            batch_timeout("LOCAL_RAG_RERANKER_TIMEOUT_SECONDS", count, 10),
             json!({"model": self.model, "query": query, "documents": documents, "top_n": count}),
         )?;
         if response.model != self.model || response.results.len() != count {
@@ -236,9 +237,13 @@ fn local_model_json<T: DeserializeOwned>(
         Some(token) => request.bearer_auth(token),
         None => request,
     };
-    let response = request
-        .send()
-        .map_err(|_| "The local model server is unavailable")?;
+    let response = request.send().map_err(|error| {
+        if error.is_timeout() {
+            "The local model request timed out"
+        } else {
+            "The local model server is unavailable"
+        }
+    })?;
     if !response.status().is_success() {
         return Err("The local model server is unavailable");
     }
@@ -292,6 +297,18 @@ fn unpack_vectors(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn batch_deadlines_scale_on_serial_servers_but_remain_bounded() {
+        let seconds = |count, minimum| {
+            batch_timeout("DEEPSEEK_TEST_UNSET_BATCH_TIMEOUT", count, minimum).as_secs()
+        };
+        assert_eq!(seconds(1, 5), 5);
+        assert_eq!(seconds(1, 10), 10);
+        assert_eq!(seconds(5, 5), 25);
+        assert_eq!(seconds(MAX_BATCH, 5), 30);
+        assert_eq!(seconds(MAX_RERANK_CANDIDATES, 10), 30);
+    }
 
     #[test]
     fn restores_input_order_and_validates_embedding_identity() {

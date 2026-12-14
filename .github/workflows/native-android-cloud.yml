@@ -165,25 +165,28 @@ jobs:
           export ANDROID_SERIAL="emulator-5554"
           output=artifacts/android-device-24
           mkdir -p "$ANDROID_AVD_HOME" "$output"
-          image='system-images;android-24;google_apis;x86_64'
+          image='system-images;android-24;default;x86_64'
           "$tools/sdkmanager" --sdk_root="$sdk" --install platform-tools emulator "$image" < /dev/null 2>&1 \
             | tee "$output/sdkmanager.log"
           test -x "$sdk/emulator/emulator"
           printf 'no\n' | "$tools/avdmanager" create avd --name deepseek-ai-24 --package "$image" --force 2>&1 \
             | tee "$output/avdmanager.log"
-          "$sdk/emulator/emulator" -avd deepseek-ai-24 -port 5554 -accel on -memory 4096 -partition-size 9216 \
-            -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot > "$output/emulator.log" 2>&1 &
+          timeout 20s adb start-server > "$output/adb-boot.log" 2>&1
+          "$sdk/emulator/emulator" -avd deepseek-ai-24 -port 5554 -accel on -memory 3072 -partition-size 9216 \
+            -no-window -gpu swiftshader -noaudio -no-boot-anim -no-snapshot -show-kernel > "$output/emulator.log" 2>&1 &
           emulator_pid=$!
           trap 'timeout 10s adb -s "$ANDROID_SERIAL" emu kill >/dev/null 2>&1 || kill "$emulator_pid" 2>/dev/null || true' EXIT
           # Avoid the emulator action's unbounded input key event on this image.
           deadline=$((SECONDS + 420))
-          until [[ "$(timeout 5s adb shell getprop sys.boot_completed 2>/dev/null || true)" == 1 ]]; do
+          until boot=$(timeout 5s adb shell getprop sys.boot_completed 2>> "$output/adb-boot.log") && [[ "$boot" == 1 ]]; do
+            printf 'elapsed=%s status=%s boot=%s\n' "$SECONDS" "$?" "$boot" >> "$output/adb-boot.log"
             if ! kill -0 "$emulator_pid" || (( SECONDS >= deadline )); then
               echo 'Android 24 did not boot'
               exit 1
             fi
             sleep 2
           done
+          printf 'sys.boot_completed=1\n' >> "$output/adb-boot.log"
           python scripts/verify_native_android_cloud.py run --expected-commit "$GITHUB_SHA" --api-level 24 \
             --apk artifacts/android-build/native-runtime.apk --test-apk artifacts/android-build/native-tests.apk \
             --build-report artifacts/android-build/build-context.json --output "$output"

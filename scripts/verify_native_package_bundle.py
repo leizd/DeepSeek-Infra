@@ -8,7 +8,6 @@ import http.client
 import json
 import os
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -25,6 +24,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from deepseek_infra.infra.diagnostics.evidence_revision import capture_source_context  # noqa: E402
 from scripts import native_bundle, release  # noqa: E402
+from scripts.native_probe_ports import native_http_port  # noqa: E402
 
 OVERRIDDEN_ENV_KEYS = (
     "DEEPSEEK_NATIVE_BIN",
@@ -41,12 +41,6 @@ OVERRIDDEN_ENV_KEYS = (
     "CONDA_PREFIX",
     "PYTHONSTARTUP",
 )
-
-
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 def _load_source_context(version: str) -> dict[str, Any]:
@@ -168,7 +162,7 @@ def _boot_and_probe_unpacked_bundle(
     if not launch_bin.is_file():
         raise RuntimeError(f"Unpacked bundle missing launcher binary: {launch_bin}")
 
-    port = _free_port()
+    port = native_http_port()
     base_url = f"http://127.0.0.1:{port}"
     data_dir = unpacked_dir / "data"
     token_path = data_dir / ".auth-token"

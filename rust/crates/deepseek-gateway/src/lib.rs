@@ -75,6 +75,7 @@ pub mod chat_execution;
 mod chat_multi_agent;
 pub mod chat_ndjson;
 pub mod chat_stream;
+mod chat_telemetry;
 pub mod chat_tool_loop;
 mod compress_context_route;
 mod control_proxy;
@@ -1030,6 +1031,7 @@ async fn chat_completions(
     })?;
 
     let local_only = provider_gateway::requires_local(&raw)?;
+    let budget = provider_gateway::requested_budget(&raw)?;
     if native_llama::requests_local_model(raw.get("model")) {
         return native_llama::chat_completion(&raw).await;
     }
@@ -1083,7 +1085,17 @@ async fn chat_completions(
     }
 
     let root = assembly.root().to_path_buf();
-    let request_payload = prepared.payload.clone();
+    // Keep SDK-only metadata out of the frozen upstream request and memory command path.
+    let mut request_payload = prepared.payload.clone();
+    let scope = chat_telemetry::scope_payload(&raw);
+    for key in ["projectId", "activeProjectId", "memoryScope"] {
+        if scope[key].is_string() {
+            request_payload[key] = scope[key].clone();
+        }
+    }
+    if raw["semanticCacheEnabled"] == false {
+        request_payload["semanticCacheEnabled"] = json!(false);
+    }
     // The facade translation and the validation already ran, deliberately before the workspace
     // was bound, so this closure starts from that `prepared` rather than repeating the pair.
     let (outcome, consulted_file_index) =
@@ -1186,46 +1198,55 @@ async fn chat_completions(
         config.api_key = outcome.api_key.clone();
     }
     let model = outcome.model.clone();
-    let trace_started = std::time::Instant::now();
+    use chat_telemetry::{ChatTrace, completion_headers};
+    let trace = ChatTrace::new(&root, &model, outcome.streaming, "deepseek_api");
     let text_only = request_payload["toolsEnabled"] == false;
-    let cached = if text_only {
-        semantic_cache::lookup_turn(&root, &request_payload, &outcome.body)
-            .await
-            .and_then(|lookup| lookup.hit)
+    let lookup = if text_only {
+        semantic_cache::lookup_turn(&root, &request_payload, &outcome.body).await
     } else {
         None
     };
-    if let Some(hit) = cached {
-        record_openai_trace(
-            root,
-            &model,
-            outcome.streaming,
-            trace_started,
-            json!({"id": hit.id, "semanticCacheHit": true}),
-            String::new(),
-        )
-        .await;
-        if outcome.streaming {
-            return Ok(chat_stream::cached_stream_response(
+    let cache_miss = lookup
+        .as_ref()
+        .filter(|result| result.diagnostics["checked"] == true)
+        .map(|_| false);
+    if let Some(hit) = lookup.and_then(|result| result.hit) {
+        let trace_id = trace
+            .record(
+                json!({
+                    "id": hit.id, "semanticCacheHit": true,
+                    "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+                }),
+                true,
+                String::new(),
+            )
+            .await;
+        let response = if outcome.streaming {
+            chat_stream::cached_stream_response(
                 &hit,
                 now_unix_seconds(),
                 raw["stream_options"]["include_usage"] == true,
-            ));
-        }
-        let result = chat_execution::ChatCompletionResult {
-            id: json!(hit.id),
-            model: hit.model,
-            content: hit.content,
-            prompt_tokens: 0,
-            completion_tokens: 0,
-            total_tokens: 0,
+            )
+        } else {
+            let result = chat_execution::ChatCompletionResult {
+                id: json!(hit.id),
+                model: hit.model,
+                content: hit.content,
+                prompt_tokens: 0,
+                completion_tokens: 0,
+                total_tokens: 0,
+            };
+            Json(chat_execution::openai_completion_response(
+                &result,
+                &model,
+                now_unix_seconds(),
+            ))
+            .into_response()
         };
-        return Ok(Json(chat_execution::openai_completion_response(
-            &result,
-            &model,
-            now_unix_seconds(),
-        ))
-        .into_response());
+        return Ok(completion_headers(response, trace_id, Some(true), 0));
+    }
+    if let Some(limit) = budget {
+        provider_gateway::check_deepseek_budget(limit, &model, &outcome.body)?;
     }
     if outcome.streaming {
         // The upstream turn is opened *before* the response is built so a
@@ -1235,15 +1256,9 @@ async fn chat_completions(
         let upstream = match chat_execution::open_chat_stream(&config, &outcome.body).await {
             Ok(upstream) => upstream,
             Err(error) => {
-                record_openai_trace(
-                    root,
-                    &model,
-                    true,
-                    trace_started,
-                    Value::Null,
-                    chat_execution_error_message(&error),
-                )
-                .await;
+                trace
+                    .record(Value::Null, false, chat_execution_error_message(&error))
+                    .await;
                 return Err(chat_execution_error(error));
             }
         };
@@ -1252,7 +1267,8 @@ async fn chat_completions(
         // cache has to persist across this request's tool rounds, and the
         // workspace root and policy profile come from the server environment.
         let executor = chat_tool_loop::ToolRoundExecutor::from_env();
-        return Ok(chat_stream::streaming_response_with_telemetry(
+        let trace_id = trace.id();
+        let response = chat_stream::streaming_response_with_telemetry(
             config,
             outcome.body,
             executor,
@@ -1263,9 +1279,11 @@ async fn chat_completions(
                 root,
                 assembly,
                 payload: request_payload,
-                started: trace_started,
+                include_usage: raw["stream_options"]["include_usage"] == true,
+                trace,
             }),
-        ));
+        );
+        return Ok(completion_headers(response, trace_id, cache_miss, 0));
     }
     // The tool executor is per request: its file cache persists across this
     // request's calls, which is the WorkspaceContext contract. The workspace
@@ -1283,24 +1301,21 @@ async fn chat_completions(
     };
     match nonstream_result {
         Ok((result, completed)) => {
-            let duration_ms =
-                i64::try_from(trace_started.elapsed().as_millis()).unwrap_or(i64::MAX);
             let completion =
                 chat_execution::openai_completion_response(&result, &model, now_unix_seconds());
-            if may_write_native_store("budget_ledger_store")
+            let trace_id = if may_write_native_store("budget_ledger_store")
                 || may_write_native_store("observability_trace_store")
                 || may_write_native_store("semantic_cache_store")
             {
-                let trace_root = root.clone();
-                let trace_model = model.clone();
-                let trace_in = json!({"model": trace_model});
+                let trace_root = root;
+                let trace_model = model;
                 let trace_out = completion.clone();
                 let tool_calls_i64 = completed.tool_call_count as i64;
                 let text_cacheable = text_only && completed.tool_names.is_empty();
                 let spend_usage = completed.usage;
                 let turn = completed.turn;
                 let cache_body = outcome.body;
-                let _ = tokio::task::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     chat_ndjson::record_turn_spend(
                         &assembly,
                         &request_payload,
@@ -1321,86 +1336,28 @@ async fn chat_completions(
                             tool_calls_i64 != 0,
                         );
                     }
-                    trace_writer::record_complete_trace(
-                        &trace_root,
-                        trace_writer::TraceRecordInput {
-                            kind: "chat",
-                            title: &format!("chat:{trace_model}"),
-                            status: "completed",
-                            duration_ms,
-                            metadata: &json!({"model": trace_model, "stream": false}),
-                            span_name: "chat.completions",
-                            span_kind: "deepseek_api",
-                            input: &trace_in,
-                            output: &trace_out,
-                            error: "",
-                        },
-                    );
+                    trace.finish(&trace_out, false, "")
                 })
-                .await;
-            }
-            Ok(Json(completion).into_response())
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            Ok(completion_headers(
+                Json(completion).into_response(),
+                trace_id,
+                cache_miss,
+                0,
+            ))
         }
         Err(error) => {
-            record_openai_trace(
-                root,
-                &model,
-                false,
-                trace_started,
-                Value::Null,
-                chat_execution_error_message(&error),
-            )
-            .await;
+            trace
+                .record(Value::Null, false, chat_execution_error_message(&error))
+                .await;
             Err(chat_execution_error(error))
         }
     }
-}
-
-async fn record_openai_trace(
-    root: std::path::PathBuf,
-    model: &str,
-    streaming: bool,
-    started: std::time::Instant,
-    output: Value,
-    error: String,
-) {
-    if !may_write_native_store("observability_trace_store") {
-        return;
-    }
-    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-    let trace_model = model.to_string();
-    let cache_hit = output["semanticCacheHit"] == true;
-    let status = if error.is_empty() {
-        "completed"
-    } else {
-        "error"
-    };
-    let mut metadata = json!({"model": trace_model, "stream": streaming});
-    if cache_hit {
-        metadata["semanticCacheHit"] = json!(true);
-    }
-    let _ = tokio::task::spawn_blocking(move || {
-        trace_writer::record_complete_trace(
-            &root,
-            trace_writer::TraceRecordInput {
-                kind: "chat",
-                title: &format!("chat:{trace_model}"),
-                status,
-                duration_ms,
-                metadata: &metadata,
-                span_name: "chat.completions",
-                span_kind: if cache_hit {
-                    "semantic_cache"
-                } else {
-                    "deepseek_api"
-                },
-                input: &json!({"model": trace_model}),
-                output: &output,
-                error: &error,
-            },
-        );
-    })
-    .await;
 }
 
 /// Report an assembly failure in the oracle's envelope: `{"error": <message>, "code":

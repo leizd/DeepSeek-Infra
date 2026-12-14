@@ -255,7 +255,8 @@ def verify_apk_package_binding(
     runtime_sha = android_cloud.digest(apk)
     test_sha = android_cloud.digest(test_apk)
     probe_hashes = android_cloud.custody_probe_hashes(apk, test_apk)
-    expected_cases = sorted(android_cloud.instrumentation_cases(root))
+    local_ai_models = package.get("localAiModels") is True
+    expected_cases = sorted(android_cloud.instrumentation_cases(root, local_ai_models))
 
     if build_report_path is not None:
         supplied = json.loads(build_report_path.read_text(encoding="utf-8"))
@@ -278,6 +279,7 @@ def verify_apk_package_binding(
         "sourceIdentity": source_id,
         "packagedABIs": sorted(package["binaries"]),
         "apkPythonEntries": package["pythonEntries"],
+        "localAiModels": local_ai_models,
         "instrumentationCases": expected_cases,
         "instrumentationCustodyProbeSha256": probe_hashes,
         "custodyFixtureInProduct": False,
@@ -308,6 +310,7 @@ def run_arm64_device(
         "physicalDeviceVerified": False,
         "deviceExecutionVerified": False,
         "arm64DeviceExecutionVerified": False,
+        "localAiModelsVerified": False,
         "zeroPythonVerified": False,
         "apkPythonEntries": [],
         "custodyFixtureInProduct": True,
@@ -339,7 +342,10 @@ def run_arm64_device(
             **device_info,
         )
 
-        adb_device(["install", "-r", "-t", str(apk)], output / "install-runtime.log", serial=resolved_serial)
+        local_ai_models = binding["localAiModels"]
+        install_mode = ["--no-streaming"] if local_ai_models else []
+        adb_device(["install", *install_mode, "-r", "-t", str(apk)], output / "install-runtime.log",
+                   serial=resolved_serial, timeout=720 if local_ai_models else 120)
         adb_device(["install", "-r", "-t", str(test_apk)], output / "install-tests.log", serial=resolved_serial)
         if adb_device(["shell", "pm", "clear", android_cloud.APPLICATION], output / "clear-app.log", serial=resolved_serial) != "Success":
             raise ValueError("Disposable Android app sandbox was not reset")
@@ -362,6 +368,7 @@ def run_arm64_device(
             status="PASS",
             deviceExecutionVerified=True,
             arm64DeviceExecutionVerified=True,
+            localAiModelsVerified=local_ai_models,
             zeroPythonVerified=True,
             executedTests=passed,
             executedTestCount=len(passed),

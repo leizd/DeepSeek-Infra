@@ -127,6 +127,7 @@ def _patch_common(
     *,
     commit: str,
     cases: list[str],
+    local_ai_models: bool = False,
 ) -> None:
     monkeypatch.setattr(
         arm64_verifier,
@@ -134,21 +135,30 @@ def _patch_common(
         lambda _apk: {
             "sourceIdentity": {"commit": commit, "dirty": False},
             "pythonEntries": [],
+            "localAiModels": local_ai_models,
             "goCompatibility": arm64_verifier.expected_android_go_compatibility(),
             "binaries": {"arm64-v8a": ["libdeepseekd.so"], "x86_64": ["libdeepseekd.so"]},
         },
     )
-    monkeypatch.setattr(android_cloud, "instrumentation_cases", lambda _root: set(cases))
+    def expected_cases(_root: Path, local: bool = False) -> set[str]:
+        assert local == local_ai_models
+        return set(cases)
+
+    monkeypatch.setattr(android_cloud, "instrumentation_cases", expected_cases)
 
 
+@pytest.mark.parametrize("local_ai_models", [False, True])
 def test_physical_arm64_device_passes_and_satisfies_5_0_evidence_assembler(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    local_ai_models: bool,
 ) -> None:
     commit = "a" * 40
     apk, test_apk, probe_hashes = _make_apks(tmp_path)
     cases = ["com.deepseek.mobile.NativeBootTest#testBoot", "com.deepseek.mobile.NativeBootTest#testCustody"]
-    _patch_common(monkeypatch, commit=commit, cases=cases)
+    if local_ai_models:
+        cases.append("com.deepseek.mobile.NativeLocalAiIntegrationTest#bundledModelsChatAndRetrieveWithConnectivityDisabled")
+    _patch_common(monkeypatch, commit=commit, cases=cases, local_ai_models=local_ai_models)
 
     build_report = tmp_path / "build-context.json"
     build_report.write_text(
@@ -185,7 +195,11 @@ def test_physical_arm64_device_passes_and_satisfies_5_0_evidence_assembler(
             return "aarch64"
         if arguments == ["shell", "-T", "uname", "-r"]:
             return "6.1.75-android14-11"
-        if arguments[:2] == ["install", "-r"]:
+        if arguments[0] == "install":
+            if local_ai_models and arguments[-1] == str(apk):
+                assert arguments[1:4] == ["--no-streaming", "-r", "-t"] and timeout == 720
+            else:
+                assert arguments[1:3] == ["-r", "-t"]
             return "Success"
         if arguments[:3] == ["shell", "pm", "clear"]:
             return "Success"
@@ -233,7 +247,8 @@ def test_physical_arm64_device_passes_and_satisfies_5_0_evidence_assembler(
     assert result["zeroPythonVerified"] is True
     assert result["apkPythonEntries"] == []
     assert result["custodyFixtureInProduct"] is False
-    assert result["executedTestCount"] == 2
+    assert result["executedTestCount"] == len(cases)
+    assert result["localAiModelsVerified"] is local_ai_models
     assert len(result["actualAppUidCustodyCases"]) == len(android_cloud.MCP_CUSTODY_KINDS)
     # Direct compatibility contract with the 5.0 evidence assembler.
     assert assembler._validate_platform_report("android_arm64_device", result) is None

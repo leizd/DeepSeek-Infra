@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::{
     Json,
@@ -22,7 +22,8 @@ use serde_json::{Value, json};
 
 use crate::chat_execution::{UpstreamTurn, turn_from_payload};
 use crate::chat_stream::{UpstreamDelta, decode_event, sse_headers};
-use crate::native_rag::{AttachedRag, attach_chat_context, chat_project};
+use crate::chat_telemetry::{ChatTrace, completion_headers, scope_payload};
+use crate::native_rag::{AttachedRag, attach_chat_context};
 use crate::semantic_cache::{self, CacheHit, CacheLookupOutcome};
 
 const MODEL_PREFIX: &str = "llama/";
@@ -541,7 +542,8 @@ pub(crate) async fn complete_text(
 struct LocalRun {
     root: PathBuf,
     model: String,
-    started: Instant,
+    trace: ChatTrace,
+    scope: Value,
     prompt: Value,
     cache: Option<Value>,
 }
@@ -554,6 +556,7 @@ impl LocalRun {
         prompt: Value,
         rag: Option<&AttachedRag>,
     ) -> Self {
+        let scope = scope_payload(raw);
         let cache = server
             .model_sha256
             .as_ref()
@@ -564,7 +567,7 @@ impl LocalRun {
                     "model": server.model,
                     "sha256": sha256,
                     "context_tokens": server.context_tokens,
-                    "project": chat_project(raw),
+                    "scope": scope,
                     "passages": rag.map(|selection| &selection.fingerprint),
                     "max_tokens": prompt["max_tokens"],
                     "temperature": prompt["temperature"],
@@ -580,7 +583,13 @@ impl LocalRun {
         Self {
             root: root.to_path_buf(),
             model: server.model.clone(),
-            started: Instant::now(),
+            trace: ChatTrace::new(
+                root,
+                &server.model,
+                prompt["stream"] == true,
+                "local_model_provider",
+            ),
+            scope,
             prompt,
             cache,
         }
@@ -598,14 +607,13 @@ impl LocalRun {
         cacheable: bool,
         hit: bool,
     ) -> (Option<String>, Option<Value>) {
-        let elapsed = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
         tokio::task::spawn_blocking(move || {
             let mut stored = None;
             if !hit {
                 if let Ok(assembly) = crate::assembly_env::NativeAssembly::from_env() {
                     crate::chat_ndjson::record_turn_spend(
                         &assembly,
-                        &json!({}),
+                        &self.scope,
                         &self.model,
                         &usage,
                         0,
@@ -625,55 +633,12 @@ impl LocalRun {
                     );
                 }
             }
-            let trace = crate::trace_writer::record_complete_trace(
-                &self.root,
-                crate::trace_writer::TraceRecordInput {
-                    kind: "chat",
-                    title: &format!("chat:{}", self.model),
-                    status: "completed",
-                    duration_ms: elapsed,
-                    metadata: &json!({
-                        "model": self.model,
-                        "stream": self.prompt["stream"],
-                        "semanticCacheHit": hit,
-                    }),
-                    span_name: "chat.completions",
-                    span_kind: "local_model_provider",
-                    input: &json!({"model": self.model}),
-                    output: &json!({"usage": usage}),
-                    error: "",
-                },
-            );
+            let trace = self.trace.finish(&json!({"usage": usage}), hit, "");
             (trace, stored)
         })
         .await
         .unwrap_or_default()
     }
-}
-
-fn completion_headers(
-    mut response: Response,
-    trace: Option<String>,
-    cache: Option<bool>,
-    dropped: usize,
-) -> Response {
-    if let Some(trace) = trace.and_then(|id| header::HeaderValue::from_str(&id).ok()) {
-        response.headers_mut().insert("x-deepseek-trace-id", trace);
-    }
-    if let Some(hit) = cache {
-        response.headers_mut().insert(
-            "x-deepseek-semantic-cache",
-            header::HeaderValue::from_static(if hit { "hit" } else { "miss" }),
-        );
-    }
-    if dropped > 0 {
-        let value =
-            header::HeaderValue::from_str(&dropped.to_string()).expect("message count header");
-        response
-            .headers_mut()
-            .insert("x-deepseek-context-dropped-messages", value);
-    }
-    response
 }
 
 fn update_diagnostics(diagnostics: &mut Value, trace: Option<String>, stored: Option<Value>) {
@@ -739,9 +704,10 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCod
         }
         let response = server.open_chat(&payload).await?;
         if streaming {
+            let trace = run.trace.id();
             return Ok(completion_headers(
                 local_stream(response, run, None),
-                None,
+                trace,
                 cache_miss,
                 dropped,
             ));
@@ -914,6 +880,7 @@ fn local_stream(
         let mut accumulator = ChatStreamAccumulator::new();
         accumulator.observe_model(Some(&json!(model)));
         let mut saw_model = false;
+        let mut final_usage = None;
         let mut stopped = false;
         let mut complete_json = true;
         'stream: while let Some(chunk) = received.next().await {
@@ -935,7 +902,9 @@ fn local_stream(
                     if workbench {
                         break 'stream;
                     }
-                    run = None;
+                    if let Some(failed) = run.take() {
+                        failed.trace.record(Value::Null, false, "Invalid local stream encoding".into()).await;
+                    }
                     pending.clear();
                     break;
                 };
@@ -957,12 +926,13 @@ fn local_stream(
                         }
                         UpstreamDelta::ResponseId(id) => accumulator.observe_id(Some(&json!(id))),
                         UpstreamDelta::Model(name) if name == model => saw_model = true,
-                        UpstreamDelta::Usage(usage) => accumulator.observe_usage(Some(&usage)),
+                        UpstreamDelta::Usage(usage) => final_usage = Some(usage),
                         UpstreamDelta::FinishReason(reason) => {
                             stopped = reason == "stop";
                             accumulator.observe_finish_reason(Some(&json!(reason)));
                         }
                         UpstreamDelta::Done if !accumulator.content().is_empty() => {
+                            accumulator.observe_usage(final_usage.as_ref());
                             let finished = run.take().expect("active local stream");
                             let (trace, stored) = finished.finish(
                                 accumulator.content().to_owned(), accumulator.reasoning().to_owned(),
@@ -981,7 +951,9 @@ fn local_stream(
                             if workbench {
                                 break 'stream;
                             }
-                            run = None;
+                            if let Some(failed) = run.take() {
+                                failed.trace.record(Value::Null, false, "Invalid local completion".into()).await;
+                            }
                             pending.clear();
                             break 'parse;
                         }
@@ -991,6 +963,9 @@ fn local_stream(
             if !workbench {
                 yield Ok(chunk);
             }
+        }
+        if let Some(failed) = run {
+            failed.trace.record(Value::Null, false, "Incomplete local stream".into()).await;
         }
         if workbench {
             let error = malformed_response();

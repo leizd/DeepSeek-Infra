@@ -151,7 +151,11 @@ impl TextRequest {
 }
 
 pub(crate) fn request_summary(body: &Value) -> Result<Option<&str>, &'static str> {
-    let Some(value) = body.get("context_summary").filter(|value| !value.is_null()) else {
+    let Some(value) = body
+        .get("context_summary")
+        .filter(|value| !value.is_null())
+        .or_else(|| body.get("contextSummary").filter(|value| !value.is_null()))
+    else {
         return Ok(None);
     };
     let summary = value.as_str().ok_or("context_summary must be text")?.trim();
@@ -173,13 +177,39 @@ pub(crate) fn apply_summary(
         deepseek_policy::dynamic_context::CONTEXT_SUMMARY_MAX_CHARS,
     );
     messages.insert(0, json!({"role": "system", "content": context}));
-    let (managed, _) = deepseek_policy::context_manager::manage_request_body(
+    let (_, diagnostics) = deepseek_policy::context_manager::manage_request_body(
         &json!({"messages": messages}),
         true,
         &deepseek_policy::context_manager::ContextManagerSettings::from_env(),
         &deepseek_policy::context_engine::ContextEngineSettings::default(),
     );
-    Ok(managed["messages"].as_array().cloned().unwrap_or(messages))
+    // The compatibility window keeps the first system message (now the summary).
+    // Apply its cut to complete turns, retaining original instructions and the last
+    // non-empty user request even when it exceeds the suggested window.
+    let dropped = diagnostics["droppedMessages"].as_u64().unwrap_or(0) as usize;
+    if dropped > 0 {
+        let user = |message: &Value| {
+            message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty())
+        };
+        let latest = messages
+            .iter()
+            .rposition(user)
+            .ok_or("A non-empty user message is required")?;
+        let start = (dropped + 1).min(latest);
+        let keep_from = (start..latest)
+            .find(|&index| user(&messages[index]))
+            .unwrap_or(latest);
+        messages = messages
+            .into_iter()
+            .enumerate()
+            .filter(|(index, message)| *index >= keep_from || message["role"] == "system")
+            .map(|(_, message)| message)
+            .collect();
+    }
+    Ok(messages)
 }
 
 #[derive(Clone, Copy, Default)]

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -13,6 +14,7 @@ import struct
 import zipfile
 import sys
 from typing import Any
+from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 for directory in (ROOT, ROOT / "scripts"):
@@ -223,6 +225,19 @@ def adb(arguments: list[str], output: Path, timeout: int = 120) -> str:
     return result.stdout.decode("utf-8", errors="replace").strip()
 
 
+def install_model_apk(apk: Path, output: Path) -> None:
+    # Finish staging the signed APK before opening a Package Manager install.
+    remote = f"/data/local/tmp/deepseek-runtime-{uuid4().hex}.apk"
+    try:
+        adb(["push", "-Z", str(apk), remote], output / "stage-runtime.log", timeout=480)
+        result = adb(["shell", "-T", "pm", "install", "-r", "-t", remote], output / "install-runtime.log", timeout=240)
+        if result != "Success":
+            raise ValueError("Package Manager did not install the staged APK; inspect install-runtime.log")
+    finally:
+        with suppress(ValueError, OSError, subprocess.SubprocessError):
+            adb(["shell", "-T", "rm", "-f", remote], output / "remove-staged-runtime.log", timeout=15)
+
+
 def disconnect_test_emulator(output: Path) -> None:
     adb(["emu", "avd", "name"], output / "offline-emulator-name.log", timeout=15)
     adb(["root"], output / "offline-root.log", timeout=30)
@@ -293,7 +308,10 @@ def run_device(args: argparse.Namespace) -> int:
                       sourceIdentity=actual["sourceIdentity"], workflow=actual["workflow"], packagedABIs=sorted(actual["packageInspection"]["binaries"]),
                       apkPythonEntries=actual["packageInspection"]["pythonEntries"], emulatorABI=abi)
         local_ai_models = actual["packageInspection"]["localAiModels"]
-        adb(["install", "-r", "-t", str(args.apk)], output / "install-runtime.log", timeout=600 if local_ai_models else 120)
+        if local_ai_models:
+            install_model_apk(args.apk, output)
+        else:
+            adb(["install", "-r", "-t", str(args.apk)], output / "install-runtime.log")
         adb(["install", "-r", "-t", str(args.test_apk)], output / "install-tests.log")
         if adb(["shell", "pm", "clear", APPLICATION], output / "clear-disposable-app.log") != "Success":
             raise ValueError("Disposable cloud app sandbox was not reset")

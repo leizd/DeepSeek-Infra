@@ -107,6 +107,9 @@ fn invalid_request(id: &Value, message: &str) -> Response {
 }
 
 pub(crate) async fn post(headers: HeaderMap, body: Bytes) -> Response {
+    if !credible_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let modern = modern_headers(&headers);
     let message = match mcp_hub::parse_mcp_bytes(&body) {
         Ok(message) => message,
@@ -132,9 +135,6 @@ pub(crate) async fn post(headers: HeaderMap, body: Bytes) -> Response {
 }
 
 async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
-    if !credible_origin(headers) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
     if !single_header(headers, "content-type").is_some_and(|value| {
         value
             .split(';')
@@ -244,7 +244,22 @@ async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
             }
             if let Some(tools) = result["tools"].as_array_mut() {
                 tools.extend(managed_tools);
+                tools.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
             }
+        }
+        // The modern revision requires explicit cache hints on these results.
+        // https://modelcontextprotocol.io/specification/2026-07-28/server/tools
+        if matches!(
+            method,
+            "server/discover"
+                | "tools/list"
+                | "prompts/list"
+                | "resources/list"
+                | "resources/templates/list"
+                | "resources/read"
+        ) {
+            result["ttlMs"] = json!(0);
+            result["cacheScope"] = json!("private");
         }
         if result.get("resultType").is_none() {
             result["resultType"] = json!("complete");
@@ -310,6 +325,8 @@ mod tests {
         assert_eq!(result["_meta"][SERVER_META]["name"], "deepseek-infra");
         assert_eq!(result["resultType"], "complete");
         assert!(result["capabilities"]["tools"].is_object());
+        assert_eq!(result["cacheScope"], "private");
+        assert_eq!(result["ttlMs"], 0);
 
         let (mut headers, input) = request("tools/list", json!({}));
         headers.insert(header::ACCEPT, header::HeaderValue::from_static(SSE));
@@ -319,10 +336,14 @@ mod tests {
         let raw = String::from_utf8(bytes.to_vec()).unwrap();
         let data = raw.strip_prefix("event: message\ndata: ").unwrap();
         let message: Value = serde_json::from_str(data).unwrap();
+        assert_eq!(message["result"]["cacheScope"], "private");
+        assert_eq!(message["result"]["ttlMs"], 0);
+        let tools = message["result"]["tools"].as_array().unwrap();
+        assert!(!tools.is_empty());
         assert!(
-            message["result"]["tools"]
-                .as_array()
-                .is_some_and(|tools| !tools.is_empty())
+            tools
+                .windows(2)
+                .all(|pair| pair[0]["name"].as_str() <= pair[1]["name"].as_str())
         );
     }
 
@@ -361,16 +382,21 @@ mod tests {
 
     #[tokio::test]
     async fn legacy_initialize_keeps_the_frozen_response_shape() {
-        let response = send(
-            HeaderMap::new(),
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-        )
-        .await;
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}});
+        let response = send(HeaderMap::new(), request.clone()).await;
         let body = read_json(response).await;
         assert_eq!(
             body["result"]["protocolVersion"],
             mcp_hub::MCP_PROTOCOL_VERSION
         );
         assert!(body["result"].get("resultType").is_none());
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ORIGIN,
+            header::HeaderValue::from_static("https://example.com"),
+        );
+        headers.insert(header::HOST, header::HeaderValue::from_static("127.0.0.1"));
+        assert_eq!(send(headers, request).await.status(), StatusCode::FORBIDDEN);
     }
 }

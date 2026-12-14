@@ -6,6 +6,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import { startOAuthFixture } from "../tests/native/verify_native_mcp_oauth.mjs";
 import { startStatelessFixture } from "../tests/native/verify_native_stateless_mcp.mjs";
 
 const corpus = [
@@ -18,10 +19,13 @@ const corpus = [
 const args = process.argv.slice(2);
 const desktop = args[0] === "--desktop";
 const [bundlePath, reportPath, revision, ...options] = desktop ? args.slice(1) : args;
-const [clientPython, claudeCli, statelessServer] = desktop ? [] : options;
+const [clientPython, claudeCli, statelessServer, clientModules] = desktop ? [] : options;
 assert.ok(bundlePath && reportPath && /^[a-f0-9]{40}$/u.test(revision ?? ""),
   "Expected <bundle-root> <report.json> <source-sha> before the client or desktop arguments");
-assert.equal(Boolean(clientPython), Boolean(claudeCli), "Framework verification requires both client executables");
+if (!desktop && options.length) {
+  assert.ok(options.length === 4 && options.every(Boolean),
+    "Client verification requires <python> <claude> <stateless-mcp> <client-dependency-directory>");
+}
 const origin = desktop ? options[0] : "http://127.0.0.1:18000";
 const interfaces = Object.values(networkInterfaces()).flat();
 const loopbackOnly = interfaces.length > 0 && interfaces.every((entry) => entry.internal);
@@ -46,6 +50,9 @@ let waitForExit;
 let launchError;
 let tail = "";
 let stateless;
+let oauth;
+let mcpClient;
+let mcpToken = token;
 
 async function request(route, payload, timeout = 90_000, observeHeaders) {
   const multipart = payload instanceof FormData;
@@ -93,6 +100,7 @@ async function waitForModels() {
 
 try {
   if (statelessServer) stateless = await startStatelessFixture(statelessServer);
+  if (clientModules) oauth = await startOAuthFixture(clientModules, origin);
   if (root) {
     child = spawn(path.join(bundle, "bin", "deepseek-launch"),
       ["--server", "--host", "127.0.0.1", "--port", "18000", "--no-open", "--no-prompt"], {
@@ -108,6 +116,7 @@ try {
           DEEPSEEK_A2A_PUBLIC_ORIGIN: origin,
           DEEPSEEK_A2A_LOCAL_MODEL: manifest.chat.alias,
           ...stateless?.env,
+          ...oauth?.env,
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -158,16 +167,34 @@ try {
   assert.equal(completion.diagnostics.localRag.sources[0].fileId, cases[0].relevant[0]);
   assert.match(completion.content.trim(), /\bkanda\b|神田/iu, "The GGUF answer does not identify the station from the passage");
 
-  const capital = (content) => request("/v1/chat/completions", {
-    model: manifest.chat.alias,
-    stream: false,
-    temperature: 0,
-    max_tokens: 32,
-    messages: [
-      { role: "system", content: "Reply with the city name only." },
-      { role: "user", content },
-    ],
-  });
+  const traces = [];
+  const capital = async (content) => {
+    let traceId;
+    let cache;
+    const result = await request("/v1/chat/completions", {
+      model: manifest.chat.alias,
+      stream: false,
+      temperature: 0,
+      max_tokens: 32,
+      messages: [
+        { role: "system", content: "Reply with the city name only." },
+        { role: "user", content },
+      ],
+    }, 90_000, (headers) => {
+      traceId = headers.get("x-deepseek-trace-id");
+      cache = headers.get("x-deepseek-semantic-cache");
+    });
+    assert.match(traceId, /^trace_[A-Za-z0-9_-]+$/u);
+    const { trace } = await request(`/api/traces/${traceId}`);
+    assert.equal(trace.traceId, traceId);
+    assert.equal(trace.status, "completed");
+    assert.equal(cache, traces.length ? "hit" : "miss");
+    assert.equal(trace.metadata.semanticCacheHit, cache === "hit");
+    assert.equal(trace.summary.totalTokens, result.usage.total_tokens);
+    assert.equal(trace.spans[0].cacheHitRate, cache === "hit" ? 1 : 0);
+    traces.push({ traceId, cache, totalTokens: trace.summary.totalTokens });
+    return result;
+  };
   const first = await capital("What is the capital of France?");
   assert.match(first.choices[0].message.content.trim(), /\bparis\b/iu);
   assert.equal(first.choices[0].finish_reason, "stop");
@@ -176,6 +203,7 @@ try {
   assert.match(paraphrase.id, /^semantic-cache-/u);
   assert.equal(paraphrase.choices[0].message.content, first.choices[0].message.content);
   assert.equal(paraphrase.usage.total_tokens, 0);
+  assert.notEqual(traces[0].traceId, traces[1].traceId);
 
   const history = Array.from({ length: 6 }, (_, index) => [
     { role: "user", content: `Earlier exercise ${index}. ${"red green blue yellow ".repeat(170)}` },
@@ -221,12 +249,15 @@ try {
     llamaServerSha256: manifest.serverSha256,
     retrieval,
     completion: { model: completion.model, text: completion.content, usage: completion.usage },
-    semanticCache: { threshold: 0.90, paraphraseHit: true, generatedTokens: paraphrase.usage.total_tokens },
+    semanticCache: { threshold: 0.90, paraphraseHit: true, generatedTokens: paraphrase.usage.total_tokens, traces },
     contextWindow: { droppedMessages, limit: manifest.chat.contextTokens, usage: long.usage },
     localSummary: { model: manifest.chat.alias, text: summary.summary, messages: summary.compressedMessageCount },
   }, null, 2) + "\n");
-  if (stateless) {
-    const mcpEvidence = await stateless.verify(origin, token, async (sample) => {
+  if (stateless && oauth) {
+    const connection = await oauth.connect(token);
+    mcpClient = connection.client;
+    mcpToken = connection.token;
+    const mcpEvidence = await stateless.verify(mcpClient, async (sample) => {
       const reply = await request("/v1/chat/completions", {
         model: manifest.chat.alias,
         temperature: 0,
@@ -239,11 +270,14 @@ try {
       return {
         model: reply.model,
         role: "assistant",
+        stopReason: reply.choices[0].finish_reason === "length" ? "maxTokens" : "endTurn",
         content: { type: "text", text: reply.choices[0].message.content.trim() },
       };
     });
     const filename = path.join(path.dirname(reportPath), "native-stateless-mcp.json");
-    await writeFile(filename, JSON.stringify({ testedRevision: revision, ...mcpEvidence }, null, 2) + "\n");
+    await writeFile(filename, JSON.stringify({
+      testedRevision: revision, ...connection.evidence, ...mcpEvidence,
+    }, null, 2) + "\n");
   }
   if (clientPython && claudeCli) {
     const clientReport = path.join(path.dirname(reportPath), "native-ai-clients.json");
@@ -258,18 +292,21 @@ try {
           CREWAI_DISABLE_TELEMETRY: "true",
           PYTHONIOENCODING: "utf-8",
           DEEPSEEK_CLIENT_TEST_TOKEN: token,
+          DEEPSEEK_MCP_TEST_TOKEN: mcpToken,
         },
         timeout: 300_000,
       });
     } catch (error) {
-      const detail = String(error.stderr ?? error.message).replaceAll(token, "[token]").slice(-2000);
+      const detail = String(error.stderr ?? error.message).replaceAll(token, "[token]")
+        .replaceAll(mcpToken, "[token]").slice(-2000);
       throw new Error(`Native AI client verification failed: ${detail}`);
     }
   }
 } catch (error) {
-  console.error(tail.replaceAll(token, "[token]"));
+  console.error(tail.replaceAll(token, "[token]").replaceAll(mcpToken, "[token]"));
   throw error;
 } finally {
+  await mcpClient?.close();
   if (child && child.exitCode === null) {
     child.kill("SIGTERM");
     await Promise.race([waitForExit, delay(12_000, undefined, { ref: false })]);
@@ -277,5 +314,6 @@ try {
     await waitForExit;
   }
   await stateless?.close();
+  await oauth?.close();
   if (root) await rm(root, { recursive: true, force: true });
 }

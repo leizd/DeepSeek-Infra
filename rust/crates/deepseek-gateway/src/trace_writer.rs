@@ -196,7 +196,38 @@ pub(crate) fn record_complete_trace_if_allowed(
     if !owned || !enabled {
         return None;
     }
-    let trace_id = format!("trace_{}", SystemEntropy.new_id().ok()?);
+    write_trace(root, entry, new_trace_id()?)
+}
+
+fn new_trace_id() -> Option<String> {
+    Some(format!("trace_{}", SystemEntropy.new_id().ok()?))
+}
+
+/// A streaming response sends its headers before the terminal usage is known.
+/// Reserve the ID in memory only and commit the run and span together at the end.
+pub(crate) fn reserve_trace_id() -> Option<String> {
+    if !crate::may_write_native_store("observability_trace_store")
+        || !env_bool("TRACE_ENABLED", true)
+    {
+        return None;
+    }
+    new_trace_id()
+}
+
+pub(crate) fn record_reserved_trace(
+    root: &Path,
+    entry: TraceRecordInput<'_>,
+    trace_id: String,
+) -> Option<String> {
+    if !crate::may_write_native_store("observability_trace_store")
+        || !env_bool("TRACE_ENABLED", true)
+    {
+        return None;
+    }
+    write_trace(root, entry, trace_id)
+}
+
+fn write_trace(root: &Path, entry: TraceRecordInput<'_>, trace_id: String) -> Option<String> {
     let span_id = format!("span_{}", SystemEntropy.new_id().ok()?);
     let now_dur = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
     let end_secs = now_dur.as_secs();
@@ -245,13 +276,29 @@ pub(crate) fn record_complete_trace_if_allowed(
         ],
     )
     .ok()?;
+    let usage = entry.output.get("usage").filter(|v| v.is_object());
+    let total_tokens = usage.map_or(0, |value| {
+        use deepseek_policy::budget_manager::usage_int;
+        let total = usage_int(value, &["total_tokens", "totalTokens"]);
+        if total > 0 {
+            total
+        } else {
+            usage_int(value, &["prompt_tokens", "promptTokens", "input_tokens"]).saturating_add(
+                usage_int(
+                    value,
+                    &["completion_tokens", "completionTokens", "output_tokens"],
+                ),
+            )
+        }
+    });
+    let hit = entry.metadata.get("semanticCacheHit") == Some(&Value::Bool(true));
     tx.execute(
         "INSERT INTO trace_spans (
             span_id, trace_id, parent_span_id, name, kind, status,
             started_at, started_epoch, completed_at, completed_epoch,
             duration_ms, input_json, output_json, usage_json, diagnostics_json,
             cache_hit_rate, total_tokens, error
-         ) VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, '{}', '{}', 0, 0, ?13)",
+         ) VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, '{}', ?14, ?15, ?16)",
         params![
             span_id,
             trace_id,
@@ -265,6 +312,9 @@ pub(crate) fn record_complete_trace_if_allowed(
             duration,
             encode_json(entry.input, MAX_INPUT_CHARS),
             encode_json(entry.output, MAX_OUTPUT_CHARS),
+            usage.map_or_else(|| "{}".to_string(), |value| encode_json(value, MAX_INPUT_CHARS)),
+            if hit { 1.0 } else { 0.0 },
+            total_tokens,
             clipped_error,
         ],
     )

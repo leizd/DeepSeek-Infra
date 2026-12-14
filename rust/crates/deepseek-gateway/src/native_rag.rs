@@ -275,6 +275,12 @@ pub(crate) fn chat_project(raw: &Value) -> &str {
         .and_then(|turns| turns.iter().rev().find(|turn| turn["role"] == "user"));
     raw["projectId"]
         .as_str()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            raw["activeProjectId"]
+                .as_str()
+                .filter(|value| !value.trim().is_empty())
+        })
         .or_else(|| user.and_then(|turn| turn["projectId"].as_str()))
         .unwrap_or_default()
         .trim()
