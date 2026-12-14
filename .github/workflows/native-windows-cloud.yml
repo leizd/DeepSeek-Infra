@@ -370,10 +370,32 @@ jobs:
           $env:DEEPSEEK_EVIDENCE_SOURCE_CONTEXT = (Join-Path (Get-Location) 'artifacts/windows-native-cloud/source-context.json')
           python scripts/verify_native_package_bundle.py --binaries-dir $bin --windows --out artifacts/windows-native-cloud/native-package-bundle.json
           if ($LASTEXITCODE -ne 0) { throw 'Windows native package bundle gate failed' }
-      - name: Measure full-stack native zero invariants on Windows
+      - name: Check original Windows source after the app and release workloads
         run: |
-          python scripts/measure_native_zero_invariants.py --mode full-stack --operations 5 --binaries-dir (Join-Path $env:RUNNER_TEMP 'deepseek-windows-bin') --static-dir static --bundle-root . --windows --out artifacts/windows-native-cloud/full-stack-zero-invariants.json
+          $changes = @(git status --porcelain --untracked-files=normal)
+          if ($LASTEXITCODE) { throw 'Could not inspect Windows build source' }
+          Write-Output "Windows post-workload workspace entries: $($changes.Count)"
+          $changes | Select-Object -First 8
+          git diff --exit-code --name-only HEAD
+          if ($LASTEXITCODE) { throw 'Tracked Windows source changed during verification' }
+      - name: Isolate full-stack inputs from desktop and build outputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: artifacts/windows-zero-source
+          persist-credentials: false
+      - name: Measure full-stack native zero invariants on Windows
+        working-directory: artifacts/windows-zero-source
+        run: |
+          $report = Join-Path $env:GITHUB_WORKSPACE 'artifacts/windows-native-cloud/full-stack-zero-invariants.json'
+          $static = Join-Path $env:GITHUB_WORKSPACE 'static'
+          python scripts/measure_native_zero_invariants.py --mode full-stack --operations 5 --binaries-dir (Join-Path $env:RUNNER_TEMP 'deepseek-windows-bin') --static-dir $static --bundle-root . --windows --out $report
           if ($LASTEXITCODE -ne 0) { throw 'Windows full-stack zero-invariant measurement failed' }
+          $result = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
+          if ($result.testedRevision -cne $env:GITHUB_SHA -or $result.sourceTreeDirty -isnot [bool] -or $result.sourceTreeDirty) {
+            git status --porcelain | Select-Object -First 8
+            throw 'Windows full-stack evidence requires the exact clean workflow source'
+          }
       - name: Preserve bounded platform reports without binaries or caches
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

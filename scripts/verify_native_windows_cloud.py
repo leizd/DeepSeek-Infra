@@ -310,12 +310,14 @@ def main() -> int:
     process = None
     tokens: list[str] = []
     try:
+        launch_cwd = profile.with_name(profile.name + "-cwd")
+        launch_cwd.mkdir()
         model_bundle = prepare_desktop_local_ai(profile, out, environment)
         ready_seconds = 150 if model_bundle else 75
         with (out / "launcher.log").open("wb") as log:
             def launch() -> subprocess.Popen[bytes]:
                 return subprocess.Popen([str(binaries / "deepseek-launch.exe"), "--app", "--host", "127.0.0.1", "--port", str(port), "--no-open", "--no-prompt"],
-                                        cwd=ROOT, env=environment, stdout=log, stderr=subprocess.STDOUT,
+                                        cwd=launch_cwd, env=environment, stdout=log, stderr=subprocess.STDOUT,
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
             process = launch()
