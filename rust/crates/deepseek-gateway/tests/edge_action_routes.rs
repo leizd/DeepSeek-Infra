@@ -247,3 +247,103 @@ async fn edge_route_preview_covers_decision_tree_and_409_refusal() {
             .contains("Unsupported edge inference provider")
     );
 }
+
+#[tokio::test]
+async fn edge_route_preview_supports_privacy_budget_complexity_and_provider_routing() {
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let static_root = tempfile::tempdir().unwrap();
+    let _env = EnvGuard::set(&[
+        (
+            "DEEPSEEK_INFRA_ROOT",
+            root.path().to_string_lossy().into_owned(),
+        ),
+        ("AUTH_TOKEN", TEST_TOKEN.to_string()),
+        ("AUTH_DISABLED", String::new()),
+        ("AUTH_ALLOWED_HOSTS", String::new()),
+        ("HOST", String::new()),
+        ("DEEPSEEK_API_KEY", "sk-test-cloud-key".to_string()),
+        ("EDGE_INFERENCE_ENABLED", "1".to_string()),
+        ("EDGE_PROVIDER", "fake".to_string()),
+        ("EDGE_INFERENCE_PROVIDER", String::new()),
+        ("EDGE_MODE", "auto".to_string()),
+        ("DEEPSEEK_PROVIDER_AUTO_ENABLED", "1".to_string()),
+        (
+            "DEEPSEEK_PROVIDER_MODELS",
+            "openai/preview-test".to_string(),
+        ),
+        (
+            "DEEPSEEK_PROVIDER_PRICES",
+            r#"{"openai/preview-test":{"input":5,"output":15}}"#.to_string(),
+        ),
+        ("DEEPSEEK_OPENAI_ORIGIN", String::new()),
+        ("OPENAI_API_KEY", "sk-preview-openai".to_string()),
+    ]);
+    let app = build_app(static_root.path());
+
+    // Privacy local_only forces local routing and reports complexity metadata.
+    let (s1, b1) = call_route(
+        &app,
+        "POST",
+        "/api/edge/route-preview",
+        Some(json!({
+            "privacy": "local_only",
+            "routingPriority": "latency",
+            "messages": [{"role": "user", "content": "请帮我写一段 Rust 代码调试 traceback"}]
+        })),
+    )
+    .await;
+    assert_eq!(s1, StatusCode::OK, "{b1}");
+    assert_eq!(b1["useEdge"], true);
+    assert_eq!(b1["reason"], "privacy_local_only");
+    assert_eq!(b1["privacy"], "local_only");
+    assert_eq!(b1["routingPriority"], "latency");
+    assert_eq!(b1["complexity"]["tier"], "complex");
+    assert!(b1["complexity"]["score"].as_f64().unwrap() >= 0.65);
+
+    // Tight budget disqualifies expensive cloud providers and forces local fallback.
+    let (s2, b2) = call_route(
+        &app,
+        "POST",
+        "/api/edge/route-preview",
+        Some(json!({
+            "maxEstimatedCostUsd": 0.0,
+            "messages": [{"role": "user", "content": "please write python code for quicksort"}]
+        })),
+    )
+    .await;
+    assert_eq!(s2, StatusCode::OK, "{b2}");
+    assert_eq!(b2["useEdge"], true);
+    assert_eq!(b2["reason"], "budget_forced_local");
+    assert_eq!(b2["budgetApplied"], true);
+
+    // Generous budget selects configured cloud provider in providerRouting preview.
+    let (s3, b3) = call_route(
+        &app,
+        "POST",
+        "/api/edge/route-preview",
+        Some(json!({
+            "maxEstimatedCostUsd": 1.0,
+            "messages": [{"role": "user", "content": "please write python code for quicksort"}]
+        })),
+    )
+    .await;
+    assert_eq!(s3, StatusCode::OK, "{b3}");
+    assert_eq!(b3["useEdge"], false);
+    assert_eq!(b3["reason"], "complex_task_cloud");
+    assert_eq!(b3["selectedModel"], "openai/preview-test");
+    assert_eq!(b3["providerRouting"]["selected"], "openai/preview-test");
+
+    // Invalid routingPriority fails closed with 400.
+    let (s4, _) = call_route(
+        &app,
+        "POST",
+        "/api/edge/route-preview",
+        Some(json!({
+            "routingPriority": "fastest",
+            "messages": [{"role": "user", "content": "hi"}]
+        })),
+    )
+    .await;
+    assert_eq!(s4, StatusCode::BAD_REQUEST);
+}

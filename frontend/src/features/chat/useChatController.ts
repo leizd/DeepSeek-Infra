@@ -5,7 +5,15 @@ import { streamChat } from "../../api/chatStream";
 import { normalizeMemorySuggestion } from "../../api/memoryApi";
 import { createReminder } from "../../api/remindersApi";
 import { chatReducer, createInitialChatState } from "../../domain/chat/chatReducer";
-import { AUTO_EDGE_MODEL, isLocalChatModel, usesLocalChat } from "../../domain/chat/models";
+import {
+  AUTO_EDGE_MODEL,
+  AUTO_ROUTE_MODEL,
+  isLocalChatModel,
+  isLoopbackProviderModel,
+  isProviderGatewayModel,
+  isServerManagedModel,
+  usesLocalChat,
+} from "../../domain/chat/models";
 import {
   applyProjectContext,
   buildChatPayload,
@@ -109,6 +117,8 @@ export function useChatController(options: ChatControllerOptions = {}) {
   const online = useOnlineStatus();
   const cloudKey = Boolean(settings.apiKey.trim() || settings.runtime?.hasServerKey);
   const auto = settings.model === AUTO_EDGE_MODEL;
+  const externalProvider = isProviderGatewayModel(settings.model);
+  const privacyLocal = settings.privacyMode === "local_only";
   const projects = useProjects();
   const memory = useMemory();
   // 每标签页一个持久化适配器实例：本地 base 与脏检测是标签页级状态，
@@ -486,19 +496,21 @@ export function useChatController(options: ChatControllerOptions = {}) {
   }, [conflict, resolvingConflict, persistence, options.session, finishConflict, recordFailedResult]);
 
   const requestSettings = useCallback((isOnline = online): ChatRequestSettings => {
-    const local = usesLocalChat(settings.model, isOnline && cloudKey);
+    const local = usesLocalChat(settings.model, isOnline && cloudKey) || (privacyLocal && !externalProvider);
+    const hideDeepseekControls = local || externalProvider;
     return {
-      apiKey: local ? "" : settings.apiKey,
-      tavilyApiKey: local ? "" : settings.tavilyApiKey,
+      apiKey: hideDeepseekControls ? "" : settings.apiKey,
+      tavilyApiKey: hideDeepseekControls ? "" : settings.tavilyApiKey,
       model: auto ? settings.runtime?.defaultModel ?? DEFAULT_MODEL : settings.model,
       edgeMode: auto && !local ? "auto" : undefined,
-      privacy: auto && local ? "local_only" : undefined,
-      thinkingEnabled: !local && settings.thinkingEnabled,
-      searchEnabled: !local && settings.searchEnabled,
+      privacy: (auto && local) || privacyLocal ? "local_only" : undefined,
+      routingPriority: settings.model === AUTO_ROUTE_MODEL ? (settings.routingPriority ?? "cost") : undefined,
+      thinkingEnabled: !hideDeepseekControls && settings.thinkingEnabled,
+      searchEnabled: !hideDeepseekControls && settings.searchEnabled,
       localRagEnabled: settings.localRagEnabled,
-      memoryEnabled: !local && settings.memoryEnabled,
+      memoryEnabled: !hideDeepseekControls && settings.memoryEnabled,
     };
-  }, [auto, cloudKey, online, settings]);
+  }, [auto, cloudKey, externalProvider, online, privacyLocal, settings]);
 
   const streamIntoMessage = useCallback(
     async (assistantMessage: ChatMessage, payload: ChatRequestPayload): Promise<ChatMessage | null> => {
@@ -543,7 +555,16 @@ export function useChatController(options: ChatControllerOptions = {}) {
 
   const maybeGenerateTitle = useCallback(
     async (conversationId: string, firstTurn: boolean, userText: string, assistantContent: string) => {
-      if (auto || isLocalChatModel(settings.model) || !firstTurn || !assistantContent.trim()) return;
+      if (
+        auto ||
+        isLocalChatModel(settings.model) ||
+        (externalProvider && !cloudKey) ||
+        privacyLocal ||
+        !firstTurn ||
+        !assistantContent.trim()
+      ) {
+        return;
+      }
       try {
         const title = await generateConversationTitle({
           apiKey: settings.apiKey,
@@ -555,14 +576,14 @@ export function useChatController(options: ChatControllerOptions = {}) {
         // Local title remains available when best-effort title generation fails.
       }
     },
-    [auto, settings.apiKey, settings.model],
+    [auto, cloudKey, externalProvider, privacyLocal, settings.apiKey, settings.model],
   );
 
   const hasBackendKey = useCallback(
-    () => cloudKey && !usesLocalChat(settings.model, online),
-    [cloudKey, online, settings.model],
+    () => cloudKey && !usesLocalChat(settings.model, online) && !privacyLocal && !externalProvider,
+    [cloudKey, externalProvider, online, privacyLocal, settings.model],
   );
-  const canSendChat = auto || isLocalChatModel(settings.model) || hasBackendKey();
+  const canSendChat = auto || isServerManagedModel(settings.model) || privacyLocal || hasBackendKey();
 
   const maybeCreateReminder = useCallback((input: string) => {
     const draft = detectReminderFromText(input);
@@ -589,10 +610,12 @@ export function useChatController(options: ChatControllerOptions = {}) {
     (input: string, options: { attachments?: readonly Attachment[]; online?: boolean } = {}): MessageSubmissionResult => {
       if (restoreFencedRef.current) return { accepted: false, reason: "restore-fenced" };
       const isOnline = online && options.online !== false;
-      const local = usesLocalChat(settings.model, isOnline && cloudKey);
-      if (!isOnline && !local) return { accepted: false, reason: "offline" };
+      const local = usesLocalChat(settings.model, isOnline && cloudKey) || (privacyLocal && !externalProvider);
+      const offlineCapable =
+        local || isLoopbackProviderModel(settings.model) || (settings.model === AUTO_ROUTE_MODEL && privacyLocal);
+      if (!isOnline && !offlineCapable) return { accepted: false, reason: "offline" };
       const attachments = options.attachments ?? [];
-      if (settings.agentMode && !local) {
+      if (settings.agentMode && !local && !externalProvider) {
         if (!input.trim() && !attachments.length) return { accepted: false, reason: "empty" };
         if (state.requestStatus === "streaming" || submissionGuardRef.current) return { accepted: false, reason: "busy" };
         if (!hasBackendKey()) return { accepted: false, reason: "missing-key" };

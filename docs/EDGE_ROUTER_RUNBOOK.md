@@ -62,13 +62,16 @@ gradle -p android -PdeepseekLocalAiPack=/path/to/android-local-ai :app:assembleD
 {
   "schemaVersion": 1,
   "serverSha256": "<llama-server SHA-256>",
-  "chat": {"file": "chat.gguf", "sha256": "<SHA-256>", "alias": "llama/local"},
+  "chat": {"file": "chat.gguf", "sha256": "<SHA-256>", "alias": "llama/local", "gpuLayers": 0, "sleepIdleSeconds": 300},
+  "additionalChat": [
+    {"file": "coder.gguf", "sha256": "<SHA-256>", "alias": "llama/coder", "contextTokens": 8192}
+  ],
   "embeddings": {"file": "embed.gguf", "sha256": "<SHA-256>", "alias": "llama/embed", "dimensions": 1024},
   "reranker": {"file": "reranker.gguf", "sha256": "<SHA-256>", "alias": "llama/rerank"}
 }
 ```
 
-启动器先校验二进制和模型文件的 SHA-256，再托管配置中的模型进程。默认端口依次为 8081、8082 和 8083，均监听回环地址。每项模型可以配置 `port`、`contextTokens` 和 `threads`。启动器为每个进程生成独立令牌，并将连接配置交给 Rust 网关。
+启动器先校验二进制和模型文件的 SHA-256，再托管配置中的模型进程。默认端口依次为 8081、8082、8083，附加对话模型（`additionalChat`）从 8084 起顺延，均监听回环地址。每项模型可以配置 `port`、`contextTokens`、`threads`、`gpuLayers`（`LLAMA_ARG_N_GPU_LAYERS`）与 `sleepIdleSeconds`（`LLAMA_ARG_SLEEP_IDLE_SECONDS`）。启动器为每个进程生成独立令牌，并将主模型配置与附加模型列表（`EDGE_LOCAL_MODELS`）仅隔离交付给 Rust 网关。
 
 ## 配置本地语义检索和缓存
 
@@ -84,7 +87,15 @@ llama-server --host 127.0.0.1 --port 8082 --model /path/to/embedding-model.gguf 
 
 `/v1/chat/completions` 的纯文本请求可以设置 `tool_choice: "none"` 启用语义缓存。JSON 和 SSE 响应共用缓存，命中时直接返回已完成的文本，trace 记录 `semanticCacheHit`。
 
-使用 `POST /api/rag/reindex` 更新工作区文件的向量索引，请求正文为 `{"action":"rebuild"}`。完成后，`GET /api/rag/status` 的 `nativeIndexReady` 为 `true`。在工作台选择本地模型并打开「本地检索」，或向 `/v1/chat/completions` 的本地模型请求添加 `localRagEnabled: true`。项目会话只查该项目的文件，未关联项目的会话查工作区根范围的文件。`search_files` 和 `/api/rag/eval` 也使用原生向量索引。文件内容或向量模型变更后需要重建索引。
+使用 `POST /api/rag/reindex` 更新工作区文件的向量索引：
+- `{"action":"reindex"}` 默认执行**增量向量同步**，按分块内容摘要复用未变更向量、仅重新向量化新增/改动分块并清理已删除分块（响应中 `nativeSync` 返回 `reusedVectors` / `embeddedVectors` / `prunedVectors`）。
+- `{"action":"rebuild"}` 强制清空并全量重建向量索引。
+
+原生检索采用 **BM25 + 稠密向量 RRF 融合排序**（含精确子串加权，`GET /api/rag/status` 中 `hybridSearch` 为 `local_bm25+dense` 或 `local_bm25+dense+rerank`），兼顾跨语言语义理解与错误码/标识符精确命中。完成后，`GET /api/rag/status` 的 `nativeIndexReady` 为 `true`。在工作台选择本地模型并打开「本地检索」，或向 `/v1/chat/completions` / `/v1/responses` 添加 `localRagEnabled: true`。项目会话只查该项目的文件，未关联项目的会话查工作区根范围的文件。`search_files` 和 `/api/rag/eval` 也使用原生混合索引。
+
+此外，配置本地向量与重排服务后，网关直接对外暴露标准接口：
+- `POST /v1/embeddings`（OpenAI 兼容，支持 `float` / `base64` 编码与自动分批）
+- `POST /v1/rerank`（支持 `top_n` 与 `return_documents`）
 
 如需对候选文件片段再排序，请运行支持 `--reranking` 的 GGUF 模型服务，并配置 `LOCAL_RAG_RERANKER_BASE_URL` 与 `LOCAL_RAG_RERANKER_MODEL`。每次查询最多将相关性最高的 32 个候选片段发往回环重排服务。
 
@@ -104,7 +115,11 @@ llama-server --host 127.0.0.1 --port 8083 --model /path/to/reranker.gguf --alias
 
 ## SDK 多模型网关
 
-通过 `DEEPSEEK_PROVIDER_MODELS` 登记允许调用的完整模型 ID。网关会在 `/v1/models` 列出已配置的模型。使用 `/v1/chat/completions` 发起纯文本请求，网关将 JSON 或 SSE 转换为 SDK 使用的 Chat Completions 格式。
+通过 `DEEPSEEK_PROVIDER_MODELS` 登记允许调用的完整模型 ID。网关会在 `/v1/models` 和 `/api/config` 列出已配置的模型，并通过 `GET /api/providers/status` 暴露实时熔断状态、EMA 延迟与定价摘要。支持以下入口与能力：
+- **入口协议**：`POST /v1/chat/completions`、`POST /v1/responses`（OpenAI Responses API JSON + SSE，自动适配所有多模型后端、`route/auto`、本地 `llama/*` 与原生 `deepseek-*`）以及工作台 `POST /api/chat`（支持在模型下拉框直接选择多 Provider / `route/auto`，并在「连接设置」切换路由优先级与隐私边界）。
+- **跨 Provider 统一能力**：全链路支持多模态图片（`image_url` HTTPS / `data:image/*;base64`）、函数工具调用（`tools` / `tool_choice` / `tool_calls` / `role: "tool"`）、结构化输出（`response_format`: `json_object` / `json_schema`）、`stop` 停止词以及推理摘要透传。
+- **自定义 HTTPS 代理与有序 Failover**：默认仅允许官方 HTTPS 端点或回环地址；可通过 `DEEPSEEK_PROVIDER_ALLOWED_HOSTS`（逗号分隔域名白名单）或 `DEEPSEEK_PROVIDER_ALLOW_CUSTOM_ORIGINS=1` 启用受控 HTTPS 代理（始终拦截内网/私网 IP）。`route/auto` 以及显式 `fallbackModels` / `DEEPSEEK_PROVIDER_FALLBACK_MODELS` 在首个字节发出前发生可重试故障（5xx/429/熔断/本地不可用）时自动顺延至下一个健康候选，并通过响应头 `x-deepseek-provider-used` 与 `x-deepseek-failover-count` 透出路由结果。
+- **多信号端云路由预览**：`POST /api/edge/route-preview` 支持 `privacy`、`maxEstimatedCostUsd` 与 `routingPriority`，并输出多信号复杂度评分（`complexity.score` / `tier` / `signals`）与候选模型排序（`providerRouting`）。
 
 | 模型 ID | 上游接口 | 网关环境变量 |
 | --- | --- | --- |

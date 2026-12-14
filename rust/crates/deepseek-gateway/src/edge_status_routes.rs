@@ -239,6 +239,9 @@ fn configured_model_name() -> String {
 }
 
 fn dependency_available(provider: &str) -> bool {
+    if crate::python_is_de_authorised() && matches!(provider, "llama_cpp" | "mlc") {
+        return false;
+    }
     match provider {
         "llama_cpp" => python_module_available("llama_cpp"),
         "mlc" => python_module_available("mlc_llm"),

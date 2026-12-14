@@ -18,8 +18,8 @@ use axum::{Json, Router};
 use deepseek_policy::app_error::{AppError, codes};
 use deepseek_policy::core_utils::{latest_user_query, python_truthy};
 use deepseek_policy::edge_inference::{
-    artifact_query_regex, chat_messages_from_payload, complex_query_regex, has_image_attachment,
-    simple_task_regex,
+    artifact_query_regex, assess_edge_complexity, chat_messages_from_payload, complex_query_regex,
+    has_image_attachment, simple_task_regex,
 };
 use deepseek_policy::python_json::value_str;
 use regex::Regex;
@@ -256,6 +256,35 @@ fn edge_unavailable_message(status: &Value) -> String {
 }
 
 fn route_preview(payload: &Value, model_health: Option<(String, bool)>) -> Result<Value, AppError> {
+    let local_only =
+        crate::provider_gateway::requires_local(payload).map_err(|(status, body)| AppError {
+            message: body.0["error"]["message"]
+                .as_str()
+                .unwrap_or("Invalid privacy option")
+                .to_string(),
+            code: codes::INVALID_PAYLOAD,
+            status: status.as_u16(),
+        })?;
+    let budget =
+        crate::provider_gateway::requested_budget(payload).map_err(|(status, body)| AppError {
+            message: body.0["error"]["message"]
+                .as_str()
+                .unwrap_or("Invalid maxEstimatedCostUsd")
+                .to_string(),
+            code: codes::INVALID_PAYLOAD,
+            status: status.as_u16(),
+        })?;
+    let routing_priority = match payload.get("routingPriority").filter(|v| !v.is_null()) {
+        None => "cost",
+        Some(v) if v == "cost" => "cost",
+        Some(v) if v == "latency" => "latency",
+        Some(_) => {
+            return Err(AppError::invalid_payload(
+                "routingPriority must be cost or latency",
+            ));
+        }
+    };
+    let prefer_latency = routing_priority == "latency";
     let (status, simple_max_chars) = status_for_payload(payload, model_health);
     let mode = edge_mode(payload);
     let provider = status
@@ -268,9 +297,28 @@ fn route_preview(payload: &Value, model_health: Option<(String, bool)>) -> Resul
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let cloud_available = cloud_api_key_available(payload);
+    let complexity = assess_edge_complexity(payload, simple_max_chars);
+    let simple = edge_simple_enough(payload, simple_max_chars);
+    let provider_preview = crate::provider_gateway::preview_candidates(
+        payload,
+        local_only,
+        simple,
+        prefer_latency,
+        budget.unwrap_or(f64::INFINITY),
+    );
+    let provider_has_candidate = provider_preview["selected"].is_string();
 
     let (use_edge, reason) = if EDGE_CLOUD_MODES.contains(&mode.as_str()) {
         (false, "cloud_forced")
+    } else if local_only && payload["privacy"] == "local_only" {
+        if !status_available && !provider_has_candidate {
+            return Err(AppError {
+                message: edge_unavailable_message(&status),
+                code: codes::INVALID_PAYLOAD,
+                status: 409,
+            });
+        }
+        (status_available, "privacy_local_only")
     } else if EDGE_LOCAL_MODES.contains(&mode.as_str()) {
         if !status_available {
             return Err(AppError {
@@ -284,12 +332,33 @@ fn route_preview(payload: &Value, model_health: Option<(String, bool)>) -> Resul
         (false, "edge_unavailable")
     } else if !edge_payload_supported(payload) {
         (false, "unsupported_payload")
-    } else if !cloud_available && edge_simple_enough(payload, simple_max_chars) {
+    } else if !cloud_available && simple {
         (true, "cloud_unavailable_simple_local")
-    } else if edge_simple_enough(payload, simple_max_chars) {
+    } else if simple {
         (true, "simple_task_local")
+    } else if budget.is_some() && !provider_has_candidate && status_available {
+        (true, "budget_forced_local")
     } else {
         (false, "complex_task_cloud")
+    };
+
+    let selected_model = if use_edge {
+        status
+            .get("modelName")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    } else {
+        provider_preview["selected"]
+            .as_str()
+            .map(str::to_owned)
+            .or_else(|| {
+                payload
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
     };
 
     Ok(json!({
@@ -298,5 +367,17 @@ fn route_preview(payload: &Value, model_health: Option<(String, bool)>) -> Resul
         "mode": mode,
         "provider": provider,
         "status": status,
+        "privacy": if local_only { "local_only" } else { "cloud_allowed" },
+        "routingPriority": routing_priority,
+        "budgetApplied": budget.is_some(),
+        "selectedModel": selected_model,
+        "complexity": {
+            "score": complexity.score,
+            "tier": complexity.tier.as_str(),
+            "signals": complexity.signals,
+            "queryChars": complexity.query_chars,
+            "messageCount": complexity.message_count,
+        },
+        "providerRouting": provider_preview,
     }))
 }

@@ -25,24 +25,38 @@ const (
 )
 
 type localInferenceProfile struct {
-	SchemaVersion int         `json:"schemaVersion"`
-	ServerSHA256  string      `json:"serverSha256"`
-	Chat          *localModel `json:"chat"`
-	Embeddings    *localModel `json:"embeddings"`
-	Reranker      *localModel `json:"reranker"`
+	SchemaVersion  int          `json:"schemaVersion"`
+	ServerSHA256   string       `json:"serverSha256"`
+	Chat           *localModel  `json:"chat"`
+	AdditionalChat []localModel `json:"additionalChat,omitempty"`
+	Embeddings     *localModel  `json:"embeddings"`
+	Reranker       *localModel  `json:"reranker"`
 }
 
 type localModel struct {
-	File          string `json:"file"`
-	SHA256        string `json:"sha256"`
+	File             string `json:"file"`
+	SHA256           string `json:"sha256"`
+	Alias            string `json:"alias"`
+	Port             int    `json:"port"`
+	ContextTokens    int    `json:"contextTokens"`
+	Threads          int    `json:"threads"`
+	Dimensions       int    `json:"dimensions"`
+	GPULayers        int    `json:"gpuLayers,omitempty"`
+	SleepIdleSeconds int    `json:"sleepIdleSeconds,omitempty"`
+}
+
+type gatewayLocalModelEntry struct {
 	Alias         string `json:"alias"`
-	Port          int    `json:"port"`
+	BaseURL       string `json:"baseUrl"`
+	Token         string `json:"token"`
+	SHA256        string `json:"sha256"`
 	ContextTokens int    `json:"contextTokens"`
-	Threads       int    `json:"threads"`
-	Dimensions    int    `json:"dimensions"`
 }
 
 func isLocalModelProcess(name string) bool {
+	if strings.HasPrefix(name, localChatProcess+"-") {
+		return true
+	}
 	switch name {
 	case localChatProcess, localEmbeddingProcess, localRerankingProcess:
 		return true
@@ -102,15 +116,29 @@ func localInferenceProcesses(layout Layout, gatewayBind string, env []string) ([
 	}
 	var processes []Process
 	var gatewayEnv []string
-	for _, role := range []struct {
-		name  string
-		port  int
-		model *localModel
-	}{
-		{localChatProcess, 8081, profile.Chat},
-		{localEmbeddingProcess, 8082, profile.Embeddings},
-		{localRerankingProcess, 8083, profile.Reranker},
-	} {
+	var extraChatEntries []gatewayLocalModelEntry
+	usedAliases := map[string]bool{}
+	type roleEntry struct {
+		name       string
+		port       int
+		model      *localModel
+		additional bool
+	}
+	roles := []roleEntry{
+		{localChatProcess, 8081, profile.Chat, false},
+		{localEmbeddingProcess, 8082, profile.Embeddings, false},
+		{localRerankingProcess, 8083, profile.Reranker, false},
+	}
+	for index := range profile.AdditionalChat {
+		extra := profile.AdditionalChat[index]
+		roles = append(roles, roleEntry{
+			name:       localChatProcess + "-" + strconv.Itoa(index+2),
+			port:       8084 + index,
+			model:      &extra,
+			additional: true,
+		})
+	}
+	for _, role := range roles {
 		if role.model == nil {
 			continue
 		}
@@ -131,9 +159,16 @@ func localInferenceProcesses(layout Layout, gatewayBind string, env []string) ([
 		if model.ContextTokens < 512 || model.ContextTokens > 65536 || model.Threads < 1 || model.Threads > 128 {
 			return nil, nil, fmt.Errorf("%s has an invalid context window or thread count", role.name)
 		}
+		if model.GPULayers < 0 || model.GPULayers > 512 || model.SleepIdleSeconds < 0 || model.SleepIdleSeconds > 86400 {
+			return nil, nil, fmt.Errorf("%s has an invalid GPU layer or idle sleep setting", role.name)
+		}
 		if !validLocalModelAlias(model.Alias) {
 			return nil, nil, fmt.Errorf("%s requires a valid llama/ model alias", role.name)
 		}
+		if usedAliases[model.Alias] {
+			return nil, nil, fmt.Errorf("%s duplicates model alias %s", role.name, model.Alias)
+		}
+		usedAliases[model.Alias] = true
 		if role.name == localEmbeddingProcess && (model.Dimensions < 16 || model.Dimensions > 4096) {
 			return nil, nil, errors.New("the local embedding model requires a supported dimension")
 		}
@@ -150,23 +185,41 @@ func localInferenceProcesses(layout Layout, gatewayBind string, env []string) ([
 		}
 		origin := "http://127.0.0.1:" + strconv.Itoa(model.Port)
 		modelEnv := localModelEnvironment(env, model, modelPath, token)
-		switch role.name {
-		case localChatProcess:
+		switch {
+		case role.additional:
+			extraChatEntries = append(extraChatEntries, gatewayLocalModelEntry{
+				Alias:         model.Alias,
+				BaseURL:       origin,
+				Token:         token,
+				SHA256:        strings.ToLower(model.SHA256),
+				ContextTokens: model.ContextTokens,
+			})
+		case role.name == localChatProcess:
 			gatewayEnv = append(gatewayEnv, "EDGE_INFERENCE_ENABLED=1", "EDGE_INFERENCE_PROVIDER=llama_server",
 				"EDGE_LLAMA_BASE_URL="+origin, "EDGE_MODEL_NAME="+model.Alias, "EDGE_LLAMA_TOKEN="+token,
 				"EDGE_MODEL_SHA256="+strings.ToLower(model.SHA256), "EDGE_CONTEXT_TOKENS="+strconv.Itoa(model.ContextTokens))
-		case localEmbeddingProcess:
+		case role.name == localEmbeddingProcess:
 			modelEnv = append(modelEnv, "LLAMA_ARG_EMBEDDINGS=1")
 			gatewayEnv = append(gatewayEnv, "LOCAL_RAG_EMBEDDING_PROVIDER=llama_server",
 				"LOCAL_RAG_LLAMA_BASE_URL="+origin, "LOCAL_RAG_EMBEDDING_MODEL="+model.Alias,
 				"LOCAL_RAG_EMBEDDING_DIMENSIONS="+strconv.Itoa(model.Dimensions),
 				"LOCAL_RAG_EMBEDDING_MODEL_SHA256="+strings.ToLower(model.SHA256), "LOCAL_RAG_LLAMA_TOKEN="+token)
-		case localRerankingProcess:
+		case role.name == localRerankingProcess:
 			modelEnv = append(modelEnv, "LLAMA_ARG_RERANKING=1")
 			gatewayEnv = append(gatewayEnv, "LOCAL_RAG_RERANKER_BASE_URL="+origin,
 				"LOCAL_RAG_RERANKER_MODEL="+model.Alias, "LOCAL_RAG_RERANKER_TOKEN="+token)
 		}
 		processes = append(processes, Process{Name: role.name, Path: server, Env: modelEnv})
+	}
+	if len(extraChatEntries) > 0 {
+		encoded, err := json.Marshal(extraChatEntries)
+		if err != nil {
+			return nil, nil, fmt.Errorf("encode additional local chat models: %w", err)
+		}
+		if profile.Chat == nil {
+			gatewayEnv = append(gatewayEnv, "EDGE_INFERENCE_ENABLED=1", "EDGE_INFERENCE_PROVIDER=llama_server")
+		}
+		gatewayEnv = append(gatewayEnv, "EDGE_LOCAL_MODELS="+string(encoded))
 	}
 	return processes, gatewayEnv, nil
 }
@@ -197,7 +250,7 @@ func readLocalInferenceProfile(path string) (localInferenceProfile, error) {
 	if decoder.Decode(new(any)) != io.EOF {
 		return profile, errors.New("manifest contains extra JSON")
 	}
-	if profile.SchemaVersion != 1 || (profile.Chat == nil && profile.Embeddings == nil && profile.Reranker == nil) {
+	if profile.SchemaVersion != 1 || (profile.Chat == nil && len(profile.AdditionalChat) == 0 && profile.Embeddings == nil && profile.Reranker == nil) {
 		return profile, errors.New("manifest requires schema version 1 and at least one model")
 	}
 	return profile, nil
@@ -277,8 +330,15 @@ func localModelEnvironment(env []string, model localModel, path, token string) [
 			isolated = append(isolated, key+"="+value)
 		}
 	}
-	return append(isolated, "LLAMA_ARG_HOST=127.0.0.1", "LLAMA_ARG_PORT="+strconv.Itoa(model.Port),
+	isolated = append(isolated, "LLAMA_ARG_HOST=127.0.0.1", "LLAMA_ARG_PORT="+strconv.Itoa(model.Port),
 		"LLAMA_ARG_MODEL="+path, "LLAMA_ARG_ALIAS="+model.Alias, "LLAMA_API_KEY="+token,
 		"LLAMA_ARG_THREADS="+strconv.Itoa(model.Threads), "LLAMA_ARG_CTX_SIZE="+strconv.Itoa(model.ContextTokens),
 		"LLAMA_ARG_N_PARALLEL=1")
+	if model.GPULayers > 0 {
+		isolated = append(isolated, "LLAMA_ARG_N_GPU_LAYERS="+strconv.Itoa(model.GPULayers))
+	}
+	if model.SleepIdleSeconds > 0 {
+		isolated = append(isolated, "LLAMA_ARG_SLEEP_IDLE_SECONDS="+strconv.Itoa(model.SleepIdleSeconds))
+	}
+	return isolated
 }

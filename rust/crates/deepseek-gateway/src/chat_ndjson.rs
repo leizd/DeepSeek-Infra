@@ -106,8 +106,18 @@ pub async fn api_chat(
             });
         }
     };
-    if let Err((status, error)) = crate::provider_gateway::requires_local(&raw) {
-        return (status, error).into_response();
+    if let Err((status, Json(err))) = crate::provider_gateway::requires_local(&raw) {
+        let message = err["error"]["message"]
+            .as_str()
+            .unwrap_or("Invalid privacy option");
+        let code = err["error"]["code"].as_str().unwrap_or("invalid_payload");
+        return (status, Json(json!({"error": message, "code": code}))).into_response();
+    }
+    if crate::native_llama::requests_local_model(raw.get("model")) {
+        return crate::native_llama::workbench_chat(&raw, &state.root).await;
+    }
+    if crate::provider_gateway::recognizes(raw.get("model")) {
+        return crate::provider_gateway::workbench_chat(&raw, &state.root).await;
     }
     if crate::edge_action_routes::forces_local(&raw)
         || (crate::edge_action_routes::prefers_local_in_auto_mode(&raw)

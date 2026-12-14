@@ -67,6 +67,26 @@ struct LlamaServer {
 }
 
 impl LlamaServer {
+    fn valid_alias(model: &str) -> bool {
+        let Some(alias) = model.strip_prefix(MODEL_PREFIX) else {
+            return false;
+        };
+        !alias.is_empty()
+            && alias.len() <= 120
+            && alias
+                .bytes()
+                .all(|character| character.is_ascii_alphanumeric() || b"._-".contains(&character))
+    }
+
+    fn build_client() -> Option<Client> {
+        Client::builder()
+            .connect_timeout(HEALTH_TIMEOUT)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()
+    }
+
     fn from_env() -> Option<Self> {
         if !crate::scheduler_routes::env_bool("EDGE_INFERENCE_ENABLED", false)
             || crate::edge_status_routes::configured_provider() != "llama_server"
@@ -76,13 +96,7 @@ impl LlamaServer {
 
         let origin = loopback_origin(&std::env::var("EDGE_LLAMA_BASE_URL").ok()?)?;
         let model = std::env::var("EDGE_MODEL_NAME").ok()?.trim().to_string();
-        let alias = model.strip_prefix(MODEL_PREFIX)?;
-        if alias.is_empty()
-            || alias.len() > 120
-            || !alias
-                .bytes()
-                .all(|character| character.is_ascii_alphanumeric() || b"._-".contains(&character))
-        {
+        if !Self::valid_alias(&model) {
             return None;
         }
         let token = std::env::var("EDGE_LLAMA_TOKEN")
@@ -93,12 +107,7 @@ impl LlamaServer {
             .and_then(|value| value.parse::<u64>().ok())
             .filter(|value| (1..=600).contains(value))
             .unwrap_or(120);
-        let client = Client::builder()
-            .connect_timeout(HEALTH_TIMEOUT)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .ok()?;
+        let client = Self::build_client()?;
         Some(Self {
             origin,
             model,
@@ -113,6 +122,85 @@ impl LlamaServer {
             client,
             timeout: Duration::from_secs(seconds),
         })
+    }
+
+    fn all_from_env() -> Vec<Self> {
+        if !crate::scheduler_routes::env_bool("EDGE_INFERENCE_ENABLED", false)
+            || crate::edge_status_routes::configured_provider() != "llama_server"
+        {
+            return Vec::new();
+        }
+        let mut servers = Vec::new();
+        if let Some(primary) = Self::from_env() {
+            servers.push(primary);
+        }
+        let raw = std::env::var("EDGE_LOCAL_MODELS").unwrap_or_default();
+        if let Ok(Value::Array(entries)) = serde_json::from_str::<Value>(&raw) {
+            for entry in entries.into_iter().take(8) {
+                let Some(model) = entry["alias"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|alias| Self::valid_alias(alias))
+                else {
+                    continue;
+                };
+                if servers.iter().any(|existing| existing.model == model) {
+                    continue;
+                }
+                let Some(origin) = entry["baseUrl"].as_str().and_then(loopback_origin) else {
+                    continue;
+                };
+                let Some(client) = Self::build_client() else {
+                    continue;
+                };
+                let context_tokens = entry["contextTokens"]
+                    .as_i64()
+                    .filter(|tokens| (512..=65_536).contains(tokens));
+                let model_sha256 = entry["sha256"]
+                    .as_str()
+                    .filter(|value| {
+                        value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+                    .map(|value| value.to_ascii_lowercase());
+                let token = entry["token"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned);
+                let seconds = entry["timeoutSeconds"]
+                    .as_u64()
+                    .filter(|value| (1..=600).contains(value))
+                    .unwrap_or(120);
+                servers.push(Self {
+                    origin,
+                    model: model.to_string(),
+                    context_tokens,
+                    model_sha256,
+                    token,
+                    client,
+                    timeout: Duration::from_secs(seconds),
+                });
+            }
+        }
+        servers
+    }
+
+    fn for_model(requested: Option<&str>) -> Result<Self, LocalError> {
+        let servers = Self::all_from_env();
+        if servers.is_empty() {
+            return Err(local_unavailable());
+        }
+        if let Some(model) = requested.filter(|m| m.starts_with(MODEL_PREFIX)) {
+            return servers
+                .into_iter()
+                .find(|server| server.model == model)
+                .ok_or(LocalError {
+                    status: StatusCode::NOT_FOUND,
+                    kind: "invalid_request_error",
+                    code: "model_not_found",
+                    message: "The requested local model is not configured",
+                });
+        }
+        Ok(servers.into_iter().next().expect("non-empty servers"))
     }
 
     fn endpoint(&self, path: &str) -> Url {
@@ -205,7 +293,7 @@ impl LlamaServer {
             .await
             .ok_or_else(malformed_response)?;
         let turn = turn_from_payload(&body).map_err(|_| malformed_response())?;
-        if turn.model != self.model || turn.content().is_empty() {
+        if turn.model != self.model || (turn.content().is_empty() && turn.tool_calls().is_empty()) {
             return Err(malformed_response());
         }
         Ok((body, turn))
@@ -264,29 +352,74 @@ fn prepare_payload(
         .as_array()
         .filter(|messages| !messages.is_empty())
         .ok_or_else(|| invalid_request("messages must be a non-empty array"))?;
-    if ["functions", "function_call", "response_format"]
+    if ["functions", "function_call"]
         .iter()
         .any(|key| body.get(*key).is_some_and(|value| !value.is_null()))
-        || (!body["tool_choice"].is_null() && body["tool_choice"] != "none")
-        || body["tools"]
-            .as_array()
-            .map_or(!body["tools"].is_null(), |tools| !tools.is_empty())
     {
-        return Err(invalid_request("This local model accepts text completions"));
+        return Err(invalid_request("This local model accepts chat completions"));
     }
+    let tools =
+        crate::provider_protocol::parse_tools(body.get("tools")).map_err(invalid_request)?;
+    let tool_choice = crate::provider_protocol::parse_tool_choice(body.get("tool_choice"))
+        .map_err(invalid_request)?;
+    let response_format =
+        crate::provider_protocol::parse_response_format(body.get("response_format"))
+            .map_err(invalid_request)?;
     let messages = messages
         .iter()
-        .map(|message| {
-            let role = message["role"].as_str();
-            let content = message["content"].as_str();
-            match (role, content) {
-                (Some(role @ ("system" | "user" | "assistant")), Some(content)) => {
-                    Ok(json!({ "role": role, "content": content }))
+        .map(|message| match message["role"].as_str() {
+            Some(role @ ("system" | "user" | "assistant")) => {
+                let has_tool_calls = role == "assistant"
+                    && message["tool_calls"]
+                        .as_array()
+                        .is_some_and(|calls| !calls.is_empty());
+                let content = if let Some(text) = message["content"].as_str() {
+                    text.to_string()
+                } else if message["content"].is_null() && has_tool_calls {
+                    String::new()
+                } else if let Some(parts) = message["content"].as_array() {
+                    let mut text = String::new();
+                    for part in parts {
+                        if part["type"] != "text" {
+                            return Err(invalid_request(
+                                "Local messages must have a supported role and text content",
+                            ));
+                        }
+                        text.push_str(part["text"].as_str().ok_or_else(|| {
+                            invalid_request(
+                                "Local messages must have a supported role and text content",
+                            )
+                        })?);
+                    }
+                    text
+                } else {
+                    return Err(invalid_request(
+                        "Local messages must have a supported role and text content",
+                    ));
+                };
+                let mut normalized = json!({ "role": role, "content": content });
+                if has_tool_calls {
+                    normalized["tool_calls"] = message["tool_calls"].clone();
                 }
-                _ => Err(invalid_request(
-                    "Local messages must have a supported role and text content",
-                )),
+                Ok(normalized)
             }
+            Some("tool") => {
+                let call_id = message["tool_call_id"]
+                    .as_str()
+                    .filter(|id| !id.trim().is_empty())
+                    .ok_or_else(|| invalid_request("A tool message requires tool_call_id"))?;
+                let content = message["content"]
+                    .as_str()
+                    .ok_or_else(|| invalid_request("A tool message must contain text content"))?;
+                Ok(json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": content,
+                }))
+            }
+            _ => Err(invalid_request(
+                "Local messages must have a supported role and text content",
+            )),
         })
         .collect::<Result<Vec<_>, _>>()?;
     if !messages.iter().any(|message| {
@@ -324,6 +457,20 @@ fn prepare_payload(
         "stream": stream,
         "max_tokens": max_tokens
     });
+    if !tools.is_empty() {
+        payload["tools"] = Value::Array(
+            tools
+                .iter()
+                .map(crate::provider_protocol::FunctionTool::chat_wire)
+                .collect(),
+        );
+    }
+    if let Some(choice) = &tool_choice {
+        payload["tool_choice"] = choice.chat_wire();
+    }
+    if let Some(format) = &response_format {
+        payload["response_format"] = format.chat_wire();
+    }
     for (key, max) in [("temperature", 2.0), ("top_p", 1.0)] {
         if let Some(value) = body.get(key).filter(|value| !value.is_null()) {
             let number = value
@@ -468,29 +615,47 @@ pub(crate) fn requests_local_model(model: Option<&Value>) -> bool {
 }
 
 pub(crate) async fn model_health() -> Option<(String, bool)> {
-    let server = LlamaServer::from_env()?;
+    let server = LlamaServer::all_from_env().into_iter().next()?;
     let ready = server.ready().await;
     Some((server.model, ready))
 }
 
-pub(crate) async fn available_model() -> Option<String> {
-    let (model, ready) = model_health().await?;
-    ready.then_some(model)
+pub(crate) async fn available_models() -> Vec<String> {
+    let mut ready = Vec::new();
+    for server in LlamaServer::all_from_env() {
+        if server.ready().await {
+            ready.push(server.model);
+        }
+    }
+    ready
 }
 
 pub(crate) fn configured_model() -> Option<String> {
-    LlamaServer::from_env().map(|server| server.model)
+    LlamaServer::all_from_env()
+        .into_iter()
+        .next()
+        .map(|server| server.model)
+}
+
+pub(crate) fn configured_models() -> Vec<String> {
+    LlamaServer::all_from_env()
+        .into_iter()
+        .map(|server| server.model)
+        .collect()
 }
 
 pub(crate) fn supports_request(body: &Value, model: &str) -> bool {
-    let window = configured_context_tokens();
+    let window = LlamaServer::for_model(Some(model))
+        .ok()
+        .and_then(|server| server.context_tokens)
+        .or_else(configured_context_tokens);
     prepare_payload(body, model, window)
         .and_then(|mut payload| fit_context_window(&mut payload, window))
         .is_ok()
 }
 
 pub(crate) async fn can_route_workbench(body: &Value) -> bool {
-    let Some(server) = LlamaServer::from_env() else {
+    let Ok(server) = LlamaServer::for_model(body["model"].as_str()) else {
         return false;
     };
     prepare_workbench_payload(body, &server.model, server.context_tokens)
@@ -513,7 +678,7 @@ pub(crate) async fn complete_text(
     body: &Value,
 ) -> Result<UpstreamTurn, deepseek_policy::app_error::AppError> {
     async fn complete(body: &Value) -> Result<UpstreamTurn, LocalError> {
-        let server = LlamaServer::from_env().ok_or_else(local_unavailable)?;
+        let server = LlamaServer::for_model(body["model"].as_str())?;
         server.check_model(body)?;
         let mut payload = prepare_payload(body, &server.model, server.context_tokens)?;
         if payload["stream"] == true {
@@ -557,10 +722,16 @@ impl LocalRun {
         rag: Option<&AttachedRag>,
     ) -> Self {
         let scope = scope_payload(raw);
+        let cache_eligible = prompt["tools"].is_null()
+            && prompt["response_format"].is_null()
+            && prompt["messages"].as_array().is_none_or(|msgs| {
+                msgs.iter()
+                    .all(|m| m["role"] != "tool" && m["tool_calls"].is_null())
+            });
         let cache = server
             .model_sha256
             .as_ref()
-            .filter(|_| crate::native_embeddings::selected())
+            .filter(|_| cache_eligible && crate::native_embeddings::selected())
             .map(|sha256| {
                 let scope = json!({
                     "origin": server.origin.as_str(),
@@ -678,7 +849,7 @@ fn cached_sdk_response(hit: &CacheHit, streaming: bool, include_usage: bool) -> 
 
 pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCode, Json<Value>)> {
     async fn complete(body: &Value) -> Result<Response, LocalError> {
-        let server = LlamaServer::from_env().ok_or_else(local_unavailable)?;
+        let server = LlamaServer::for_model(body["model"].as_str())?;
         server.check_model(body)?;
         let root = crate::data_routes::workspace_root();
         let mut payload = prepare_payload(body, &server.model, server.context_tokens)?;
@@ -737,7 +908,7 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, (StatusCod
 
 pub(crate) async fn workbench_chat(body: &Value, root: &Path) -> Response {
     async fn complete(body: &Value, root: &Path) -> Result<Response, LocalError> {
-        let server = LlamaServer::from_env().ok_or_else(local_unavailable)?;
+        let server = LlamaServer::for_model(body["model"].as_str())?;
         if requests_local_model(body.get("model")) {
             server.check_model(body)?;
         }
@@ -880,6 +1051,7 @@ fn local_stream(
         let mut accumulator = ChatStreamAccumulator::new();
         accumulator.observe_model(Some(&json!(model)));
         let mut saw_model = false;
+        let mut saw_tool_calls = false;
         let mut final_usage = None;
         let mut stopped = false;
         let mut complete_json = true;
@@ -931,12 +1103,20 @@ fn local_stream(
                             stopped = reason == "stop";
                             accumulator.observe_finish_reason(Some(&json!(reason)));
                         }
-                        UpstreamDelta::Done if !accumulator.content().is_empty() => {
+                        UpstreamDelta::ToolCalls(_) if !workbench => {
+                            saw_tool_calls = true;
+                        }
+                        UpstreamDelta::Done
+                            if !accumulator.content().is_empty()
+                                || (!workbench && saw_tool_calls) =>
+                        {
                             accumulator.observe_usage(final_usage.as_ref());
                             let finished = run.take().expect("active local stream");
                             let (trace, stored) = finished.finish(
                                 accumulator.content().to_owned(), accumulator.reasoning().to_owned(),
-                                accumulator.usage(), complete_json && saw_model && stopped, false,
+                                accumulator.usage(),
+                                complete_json && saw_model && stopped && !saw_tool_calls,
+                                false,
                             ).await;
                             if let Some(mut diagnostics) = diagnostics {
                                 update_diagnostics(&mut diagnostics, trace, stored);

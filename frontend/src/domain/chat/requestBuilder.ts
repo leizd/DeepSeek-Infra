@@ -3,8 +3,15 @@ import {
   hasInlineAttachmentText,
   toApiAttachments,
 } from "../../features/attachments/attachmentMapper";
-import { isLocalChatModel } from "./models";
-import type { Attachment, ChatMessage, ChatRequestPayload, JsonRecord } from "./types";
+import { AUTO_ROUTE_MODEL, isLocalChatModel, isProviderGatewayModel } from "./models";
+import type {
+  Attachment,
+  ChatMessage,
+  ChatRequestPayload,
+  JsonRecord,
+  PrivacyMode,
+  RoutingPriority,
+} from "./types";
 
 const DEFAULT_SYSTEM_PROMPT =
   "你是一个有帮助、回答准确、表达清晰的中文助手。涉及公式时使用标准 LaTeX，并明确说明重要假设与边界。";
@@ -16,7 +23,8 @@ export interface ChatRequestSettings {
   tavilyApiKey: string;
   model: string;
   edgeMode?: "auto";
-  privacy?: "local_only";
+  privacy?: PrivacyMode;
+  routingPriority?: RoutingPriority;
   thinkingEnabled: boolean;
   searchEnabled: boolean;
   localRagEnabled?: boolean;
@@ -47,7 +55,11 @@ function requestMessage(message: ChatMessage, includeImages: boolean): JsonRecor
 }
 
 function isLocalRequest(settings: ChatRequestSettings): boolean {
-  return isLocalChatModel(settings.model) || settings.privacy === "local_only";
+  return isLocalChatModel(settings.model) || (settings.privacy === "local_only" && !isProviderGatewayModel(settings.model));
+}
+
+function isExternalProviderRequest(settings: ChatRequestSettings): boolean {
+  return isProviderGatewayModel(settings.model);
 }
 
 function messagesToApiMessages(messages: readonly ChatMessage[], settings: ChatRequestSettings): JsonRecord[] {
@@ -63,24 +75,30 @@ function messagesToApiMessages(messages: readonly ChatMessage[], settings: ChatR
 
 export function basePayloadFields(settings: ChatRequestSettings): Omit<ChatRequestPayload, "messages"> {
   const local = isLocalRequest(settings);
+  const external = isExternalProviderRequest(settings);
+  const hideDeepseekControls = local || external;
   const apiKey = settings.apiKey.trim();
   const tavilyApiKey = settings.tavilyApiKey.trim();
-  const searchEnabled = !local && settings.searchEnabled;
+  const searchEnabled = !hideDeepseekControls && settings.searchEnabled;
+  const allowLocalRag = local || settings.model === AUTO_ROUTE_MODEL;
   return {
-    ...(!local && apiKey ? { apiKey } : {}),
+    ...(!hideDeepseekControls && apiKey ? { apiKey } : {}),
     ...(searchEnabled && tavilyApiKey ? { tavilyApiKey } : {}),
     model: settings.model,
     ...(settings.edgeMode ? { edgeMode: settings.edgeMode } : {}),
-    ...(settings.privacy ? { privacy: settings.privacy } : {}),
+    ...(settings.privacy === "local_only" ? { privacy: settings.privacy } : {}),
+    ...(settings.routingPriority && settings.model === AUTO_ROUTE_MODEL
+      ? { routingPriority: settings.routingPriority }
+      : {}),
     stream: true,
     agentMode: false,
     autoRoute: false,
     cascade: false,
-    thinkingEnabled: !local && settings.thinkingEnabled,
+    thinkingEnabled: !hideDeepseekControls && settings.thinkingEnabled,
     searchEnabled,
     searchMode: searchEnabled ? "auto" : "off",
-    ...(local && settings.localRagEnabled ? { localRagEnabled: true } : {}),
-    memoryEnabled: !local && settings.memoryEnabled,
+    ...(allowLocalRag && settings.localRagEnabled ? { localRagEnabled: true } : {}),
+    memoryEnabled: !hideDeepseekControls && settings.memoryEnabled,
     systemPrompt: DEFAULT_SYSTEM_PROMPT,
   };
 }

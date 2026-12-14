@@ -953,8 +953,8 @@ fn reindex_payload(payload: &Value) -> Result<Value, AppError> {
         }
     }
 
-    let (chunks_count, memories_count, media_chunks) = if !enabled {
-        (0usize, 0usize, 0usize)
+    let (chunks_count, memories_count, media_chunks, native_sync) = if !enabled {
+        (0usize, 0usize, 0usize, None)
     } else {
         let dir = local_rag_dir(&root);
         fs::create_dir_all(&dir).map_err(|_| route_support::unhandled_error())?;
@@ -1038,18 +1038,20 @@ fn reindex_payload(payload: &Value) -> Result<Value, AppError> {
                 code: codes::INTERNAL,
                 status: 500,
             })?;
-        if let Some(native_rag) = crate::native_rag::NativeRag::from_env()? {
-            native_rag.rebuild(&tx)?;
-        }
+        let native_sync = if let Some(native_rag) = crate::native_rag::NativeRag::from_env()? {
+            Some(native_rag.sync(&tx, action == "rebuild")?)
+        } else {
+            None
+        };
         tx.commit().map_err(|e| AppError {
             message: e.to_string(),
             code: codes::INTERNAL,
             status: 500,
         })?;
-        (c, m, mc)
+        (c, m, mc, native_sync)
     };
 
-    Ok(json!({
+    let mut body = json!({
         "ok": true,
         "files": files_count,
         "chunks": chunks_count,
@@ -1057,5 +1059,9 @@ fn reindex_payload(payload: &Value) -> Result<Value, AppError> {
         "mediaChunks": media_chunks,
         "memories": memories_count,
         "localRag": crate::native_rag::status(&root),
-    }))
+    });
+    if let Some(stats) = native_sync {
+        body["nativeSync"] = stats.json();
+    }
+    Ok(body)
 }

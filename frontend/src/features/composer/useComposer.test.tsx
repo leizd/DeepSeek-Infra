@@ -144,6 +144,25 @@ describe("useComposer atomic submission", () => {
     expect(chatStub.tryStartMessage).toHaveBeenCalledWith("离线消息", { attachments: [], online: false });
     expect(result.current.value).toBe("");
   });
+
+  it("submits server-managed multi-provider and loopback models without a DeepSeek key", () => {
+    settingsStub.apiKey = "";
+    settingsStub.model = "openai/gpt-5";
+    chatStub.tryStartMessage.mockReturnValue({ accepted: true, conversationId: "c1" });
+    const { result, rerender } = renderHook(() => useComposer());
+    act(() => result.current.setValue("问一下 OpenAI"));
+    act(() => result.current.submit());
+    expect(overlayStub.openOverlay).not.toHaveBeenCalled();
+    expect(chatStub.tryStartMessage).toHaveBeenCalledWith("问一下 OpenAI", { attachments: [], online: true });
+
+    onlineStub.online = false;
+    settingsStub.model = "ollama/qwen2.5";
+    rerender();
+    act(() => result.current.setValue("本地 Ollama 离线提问"));
+    act(() => result.current.submit());
+    expect(chatStub.notify).not.toHaveBeenCalled();
+    expect(chatStub.tryStartMessage).toHaveBeenCalledWith("本地 Ollama 离线提问", { attachments: [], online: false });
+  });
 });
 
 describe("useComposer lossless drafts", () => {

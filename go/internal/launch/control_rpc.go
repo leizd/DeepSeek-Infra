@@ -84,7 +84,7 @@ func productionChildEnvironment(name string, environment []string) []string {
 		}
 		if name != "deepseek-gateway" {
 			switch key {
-			case "EDGE_LLAMA_TOKEN", "LOCAL_RAG_LLAMA_TOKEN", "LOCAL_RAG_RERANKER_TOKEN",
+			case "EDGE_LLAMA_TOKEN", "EDGE_LOCAL_MODELS", "LOCAL_RAG_LLAMA_TOKEN", "LOCAL_RAG_RERANKER_TOKEN",
 				"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "VLLM_API_KEY", "OLLAMA_API_KEY":
 				continue
 			}

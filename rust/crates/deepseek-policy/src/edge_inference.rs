@@ -27,6 +27,129 @@ pub const ARTIFACT_QUERY_PATTERN: &str =
 /// Mirrors `SIMPLE_TASK_RE`'s pattern.
 pub const SIMPLE_TASK_PATTERN: &str = r"\b(hi|hello|chat|summarize|summary|rewrite|polish|translate|explain|outline)\b|你好|闲聊|总结|概括|提炼|改写|润色|翻译|解释";
 
+/// Reasoning, system design, and multi-step analytical intent cues used by the
+/// native multi-signal complexity classifier (not part of the legacy 3-regex parity surface).
+pub const REASONING_CUE_PATTERN: &str = r"\b(architect|architecture|tradeoff|trade-off|refactor|analyze|analysis|compare|comparison|design|benchmark|optimize|step by step|root cause|security audit)\b|架构|重构|分析|对比|权衡|设计方案|根因|性能调优|安全审计|逐步推理";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EdgeComplexityTier {
+    Simple,
+    Moderate,
+    Complex,
+}
+
+impl EdgeComplexityTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Moderate => "moderate",
+            Self::Complex => "complex",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EdgeComplexityAssessment {
+    pub score: f64,
+    pub tier: EdgeComplexityTier,
+    pub signals: Vec<&'static str>,
+    pub query_chars: usize,
+    pub message_count: usize,
+}
+
+pub fn reasoning_cue_regex() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| compiled(REASONING_CUE_PATTERN))
+}
+
+/// Multi-signal complexity assessment combining lexical cues, conversation depth,
+/// query length, and structured/tool/multimodal requirements.
+pub fn assess_edge_complexity(
+    payload: &Value,
+    simple_max_chars: usize,
+) -> EdgeComplexityAssessment {
+    let query = crate::core_utils::latest_user_query(payload);
+    let query_chars = query.chars().count();
+    let messages = chat_messages_from_payload(payload);
+    let message_count = messages.len();
+    let mut score = 0.25_f64;
+    let mut signals = Vec::new();
+
+    if query.is_empty() {
+        return EdgeComplexityAssessment {
+            score: 1.0,
+            tier: EdgeComplexityTier::Complex,
+            signals: vec!["empty_query"],
+            query_chars,
+            message_count,
+        };
+    }
+    if query_chars > simple_max_chars {
+        score += 0.65;
+        signals.push("exceeds_simple_max_chars");
+    } else if query_chars > 800 {
+        score += 0.25;
+        signals.push("long_query");
+    }
+    if complex_query_regex().is_match(&query) {
+        score += 0.55;
+        signals.push("code_or_math");
+    }
+    if artifact_query_regex().is_match(&query) {
+        score += 0.60;
+        signals.push("artifact_generation");
+    }
+    if reasoning_cue_regex().is_match(&query) {
+        score += 0.35;
+        signals.push("multi_step_reasoning");
+    }
+    if simple_task_regex().is_match(&query) {
+        score -= 0.20;
+        signals.push("simple_task_cue");
+    }
+    if message_count > 16 {
+        score += 0.40;
+        signals.push("deep_conversation");
+    } else if message_count > 8 {
+        score += 0.25;
+        signals.push("multi_turn_history");
+    }
+    if has_image_attachment(payload) {
+        score += 0.50;
+        signals.push("image_attachment");
+    }
+    if payload
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| !tools.is_empty())
+    {
+        score += 0.20;
+        signals.push("tools_requested");
+    }
+    if payload
+        .get("response_format")
+        .is_some_and(|value| !value.is_null())
+    {
+        score += 0.15;
+        signals.push("structured_output");
+    }
+    let clamped = (score.clamp(0.0, 1.0) * 100.0).round() / 100.0;
+    let tier = if clamped < 0.40 {
+        EdgeComplexityTier::Simple
+    } else if clamped < 0.65 {
+        EdgeComplexityTier::Moderate
+    } else {
+        EdgeComplexityTier::Complex
+    };
+    EdgeComplexityAssessment {
+        score: clamped,
+        tier,
+        signals,
+        query_chars,
+        message_count,
+    }
+}
+
 /// Mirrors `chat_messages_from_payload`: the payload's messages, dicts only.
 pub fn chat_messages_from_payload(payload: &Value) -> Vec<Value> {
     match payload.get("messages") {
@@ -132,5 +255,29 @@ mod tests {
         assert!(complex_query_regex().is_match("帮我写代码"));
         assert!(artifact_query_regex().is_match("做一份 PPT"));
         assert!(!simple_task_regex().is_match("随便聊聊"));
+    }
+
+    #[test]
+    fn multi_signal_complexity_scorer_separates_simple_moderate_and_complex() {
+        let simple = assess_edge_complexity(
+            &json!({"messages": [{"role": "user", "content": "你好，帮我翻译一下这句话"}]}),
+            6000,
+        );
+        assert_eq!(simple.tier, EdgeComplexityTier::Simple);
+        assert!(simple.score < 0.40);
+
+        let moderate = assess_edge_complexity(
+            &json!({"messages": [{"role": "user", "content": "请对比这两个设计方案的权衡"}]}),
+            6000,
+        );
+        assert_eq!(moderate.tier, EdgeComplexityTier::Moderate);
+        assert!(moderate.signals.contains(&"multi_step_reasoning"));
+
+        let complex = assess_edge_complexity(
+            &json!({"messages": [{"role": "user", "content": "请帮我写一段 Rust 代码调试这个 traceback 报错"}]}),
+            6000,
+        );
+        assert_eq!(complex.tier, EdgeComplexityTier::Complex);
+        assert!(complex.score >= 0.65);
     }
 }
