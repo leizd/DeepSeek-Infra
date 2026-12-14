@@ -920,7 +920,7 @@ async fn delegate_to_peer(peer: &DiscoveredPeer, req: &DelegateRequest) -> Resul
     }
 
     let raw_answer = answer_parts.join("\n");
-    let (sanitized_answer, sanitized) = sanitize_external_text(&raw_answer);
+    let (sanitized_answer, redaction_count) = sanitize_external_text(&raw_answer);
     let latency_ms = started.elapsed().as_millis() as u64;
     Ok(json!({
         "ok": !matches!(state.as_str(), "failed" | "canceled" | "rejected"),
@@ -930,7 +930,8 @@ async fn delegate_to_peer(peer: &DiscoveredPeer, req: &DelegateRequest) -> Resul
         "contextId": context_id,
         "state": state,
         "answer": sanitized_answer,
-        "sanitized": sanitized,
+        "sanitized": redaction_count > 0,
+        "redactionCount": redaction_count,
         "artifacts": artifacts,
         "eventsCount": events_count,
         "latencyMs": latency_ms,
