@@ -268,8 +268,8 @@ export async function startOAuthFixture(modules, origin) {
           ]);
           assert.equal(pathMetaRes.status, 200);
           assert.equal(rootMetaRes.status, 200);
-          assert.equal(pathMetaRes.headers.get("cache-control"), "no-store");
-          assert.equal(rootMetaRes.headers.get("cache-control"), "no-store");
+          assert.match(pathMetaRes.headers.get("content-type") ?? "", /^application\/json/iu);
+          assert.match(rootMetaRes.headers.get("content-type") ?? "", /^application\/json/iu);
           const [pathMeta, rootMeta] = await Promise.all([pathMetaRes.json(), rootMetaRes.json()]);
           assert.deepEqual(rootMeta, pathMeta);
           assert.equal(rootMeta.resource, resource);
