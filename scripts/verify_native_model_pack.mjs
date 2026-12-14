@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -51,8 +53,106 @@ let launchError;
 let tail = "";
 let stateless;
 let oauth;
+let a2aPeer;
 let mcpClient;
 let mcpToken = token;
+
+async function startLoopbackA2aPeer() {
+  const tasks = new Map();
+  let originUrl = "";
+  const server = createHttpServer((req, res) => {
+    const pathname = (req.url ?? "/").split("?", 1)[0];
+    if (req.method === "GET" && (pathname === "/.well-known/agent-card.json" || pathname === "/.well-known/agent.json")) {
+      res.writeHead(200, { "content-type": "application/json", "a2a-version": "1.0" });
+      res.end(JSON.stringify({
+        name: "Loopback A2A Federation Peer",
+        description: "Disposable loopback A2A v1.0 peer for real-model acceptance verification",
+        version: "1.0.0",
+        supportedInterfaces: [{ url: `${originUrl}/a2a`, protocolBinding: "JSONRPC", protocolVersion: "1.0" }],
+        capabilities: { streaming: true, pushNotifications: false },
+        skills: [{ id: "loopback.echo", name: "Loopback Echo", tags: ["federation", "acceptance"] }],
+      }));
+      return;
+    }
+    if (req.method === "POST" && pathname === "/a2a") {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const id = body.id ?? 1;
+        const method = body.method;
+        const params = body.params ?? {};
+        if (method === "SendMessage" || method === "SendStreamingMessage") {
+          const message = params.message ?? {};
+          const parts = Array.isArray(message.parts) ? message.parts : [];
+          const texts = parts.filter((p) => typeof p.text === "string").map((p) => p.text);
+          const dataParts = parts.filter((p) => p.data !== undefined).map((p) => JSON.stringify(p.data));
+          const contextId = message.contextId || `ctx-${randomUUID().slice(0, 8)}`;
+          const taskId = `peer-task-${randomUUID().slice(0, 8)}`;
+          const answer = `peer-echo: ${texts.join(" ")} | data=${dataParts.join(",")}`;
+          const artifact = { artifactId: `art-${taskId}`, name: "answer", parts: [{ text: answer }] };
+          const task = {
+            id: taskId,
+            contextId,
+            status: { state: "TASK_STATE_COMPLETED" },
+            artifacts: [artifact],
+          };
+          tasks.set(taskId, task);
+          if (method === "SendStreamingMessage") {
+            res.writeHead(200, { "content-type": "text/event-stream", "a2a-version": "1.0" });
+            const emit = (result) => res.write(`data: ${JSON.stringify({ jsonrpc: "2.0", id, result })}\n\n`);
+            emit({ task: { id: taskId, contextId, status: { state: "TASK_STATE_WORKING" } } });
+            emit({ artifactUpdate: { taskId, contextId, lastChunk: true, artifact } });
+            emit({ statusUpdate: { taskId, contextId, status: { state: "TASK_STATE_COMPLETED" } } });
+            res.end();
+          } else {
+            res.writeHead(200, { "content-type": "application/json", "a2a-version": "1.0" });
+            res.end(JSON.stringify({ jsonrpc: "2.0", id, result: { task } }));
+          }
+          return;
+        }
+        if (method === "GetTask") {
+          const task = tasks.get(params.id);
+          res.writeHead(200, { "content-type": "application/json", "a2a-version": "1.0" });
+          res.end(JSON.stringify(task
+            ? { jsonrpc: "2.0", id, result: task }
+            : { jsonrpc: "2.0", id, error: { code: -32001, message: "Task not found" } }));
+          return;
+        }
+        if (method === "CancelTask") {
+          const task = tasks.get(params.id);
+          if (task) task.status = { state: "TASK_STATE_CANCELED" };
+          res.writeHead(200, { "content-type": "application/json", "a2a-version": "1.0" });
+          res.end(JSON.stringify(task
+            ? { jsonrpc: "2.0", id, result: task }
+            : { jsonrpc: "2.0", id, error: { code: -32001, message: "Task not found" } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json", "a2a-version": "1.0" });
+        res.end(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } }));
+      });
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  const listening = once(server, "listening");
+  server.listen(0, "127.0.0.1");
+  await listening;
+  originUrl = `http://127.0.0.1:${server.address().port}`;
+  return {
+    origin: originUrl,
+    env: {
+      A2A_CLIENT_ENABLED: "true",
+      A2A_EXTERNAL_PEERS: JSON.stringify([
+        { name: "loopback_peer", url: originUrl, protocolVersion: "1.0" },
+      ]),
+    },
+    async close() {
+      server.close();
+      server.closeAllConnections();
+    },
+  };
+}
 
 async function request(route, payload, timeout = 90_000, observeHeaders) {
   const multipart = payload instanceof FormData;
@@ -102,6 +202,7 @@ try {
   if (statelessServer) stateless = await startStatelessFixture(statelessServer);
   if (clientModules) oauth = await startOAuthFixture(clientModules, origin);
   if (root) {
+    a2aPeer = await startLoopbackA2aPeer();
     child = spawn(path.join(bundle, "bin", "deepseek-launch"),
       ["--server", "--host", "127.0.0.1", "--port", "18000", "--no-open", "--no-prompt"], {
         env: {
@@ -117,6 +218,7 @@ try {
           DEEPSEEK_A2A_LOCAL_MODEL: manifest.chat.alias,
           ...stateless?.env,
           ...oauth?.env,
+          ...a2aPeer.env,
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
@@ -237,6 +339,62 @@ try {
   assert.equal(summary.compressedMessageCount, 2);
   assert.match(summary.summary, /\borchid\b/iu);
 
+  const interop = await request("/api/mcp/interop");
+  assert.equal(interop.ok, true);
+  assert.equal(interop.mcp.endpoint, "/mcp");
+  assert.deepEqual(interop.mcp.methods, ["POST", "DELETE"]);
+  assert.equal(interop.mcp.oauth.configured, Boolean(oauth));
+  assert.equal(interop.mcp.stateless.configured, Boolean(stateless));
+  assert.equal(interop.a2a.enabled, true);
+  assert.ok(interop.a2a.v1Methods.includes("ListTasks"));
+  assert.ok(interop.a2a.v1Methods.includes("GetExtendedAgentCard"));
+
+  let a2aFederation = null;
+  if (a2aPeer) {
+    assert.equal(interop.a2a.externalPeers.enabled, true);
+    assert.ok(interop.a2a.externalPeers.peers.includes("loopback_peer"));
+    const peerListing = await request("/api/a2a/peers");
+    assert.equal(peerListing.ok, true);
+    const peerEntry = peerListing.peers.find((entry) => entry.name === "loopback_peer");
+    assert.ok(peerEntry, "Gateway did not discover the configured loopback A2A peer");
+    assert.equal(peerEntry.available, true);
+    assert.equal(peerEntry.status, "ok");
+    assert.equal(peerEntry.protocolVersion, "1.0");
+    assert.equal(peerEntry.streaming, true);
+    assert.equal(peerEntry.bridgedTool, "a2a__loopback_peer");
+
+    const delegated = await request("/api/a2a/peers/loopback_peer/delegate", {
+      text: "Verify federation",
+      contextId: "ctx-interop-1",
+      data: { check: "federation", count: 2 },
+      stream: true,
+    });
+    assert.equal(delegated.ok, true);
+    assert.equal(delegated.state, "completed");
+    assert.equal(delegated.protocolVersion, "1.0");
+    assert.equal(delegated.contextId, "ctx-interop-1");
+    assert.ok(delegated.eventsCount >= 2);
+    assert.match(delegated.answer, /Verify federation/u);
+    assert.match(delegated.answer, /"check":"federation"/u);
+
+    const inspected = await request(`/api/a2a/peers/loopback_peer/tasks/${encodeURIComponent(delegated.taskId)}`);
+    assert.equal(inspected.ok, true);
+    assert.equal(inspected.task.id, delegated.taskId);
+
+    const canceled = await request(`/api/a2a/peers/loopback_peer/tasks/${encodeURIComponent(delegated.taskId)}/cancel`, {});
+    assert.equal(canceled.ok, true);
+    assert.equal(canceled.task.status.state, "TASK_STATE_CANCELED");
+    a2aFederation = {
+      peerDiscovered: true,
+      bridgedTool: peerEntry.bridgedTool,
+      streamDelegationVerified: true,
+      structuredDataVerified: true,
+      taskInspectAndCancelVerified: true,
+      taskId: delegated.taskId,
+      eventsCount: delegated.eventsCount,
+    };
+  }
+
   await mkdir(path.dirname(reportPath), { recursive: true });
   await writeFile(reportPath, JSON.stringify({
     schemaVersion: 1,
@@ -252,6 +410,13 @@ try {
     semanticCache: { threshold: 0.90, paraphraseHit: true, generatedTokens: paraphrase.usage.total_tokens, traces },
     contextWindow: { droppedMessages, limit: manifest.chat.contextTokens, usage: long.usage },
     localSummary: { model: manifest.chat.alias, text: summary.summary, messages: summary.compressedMessageCount },
+    interopSummary: {
+      mcpEndpoint: interop.mcp.endpoint,
+      oauthConfigured: interop.mcp.oauth.configured,
+      statelessConfigured: interop.mcp.stateless.configured,
+      a2aV1MethodsCount: interop.a2a.v1Methods.length,
+    },
+    ...(a2aFederation ? { a2aFederation } : {}),
   }, null, 2) + "\n");
   if (stateless && oauth) {
     const connection = await oauth.connect(token);
@@ -315,5 +480,6 @@ try {
   }
   await stateless?.close();
   await oauth?.close();
+  await a2aPeer?.close();
   if (root) await rm(root, { recursive: true, force: true });
 }

@@ -1,6 +1,6 @@
 import { createContext, useContext, useMemo, useState, type PropsWithChildren } from "react";
 
-export type OverlayName = "history" | "settings" | "projects" | "skills" | "memory" | "reminders" | "backup-restore" | null;
+export type OverlayName = "history" | "settings" | "projects" | "skills" | "memory" | "reminders" | "backup-restore" | "interop" | null;
 
 interface OverlayContextValue {
   activeOverlay: OverlayName;

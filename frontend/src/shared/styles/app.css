@@ -210,9 +210,9 @@ a { color: inherit; }
 .history-footer a { color: var(--green); text-decoration: none; }
 .history-footer a:hover { text-decoration: underline; text-underline-offset: 3px; }
 
-.workspace-nav { display: flex; gap: 6px; margin: 10px 0 4px; }
+.workspace-nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
 .workspace-nav button {
-  flex: 1;
+  flex: 1 30%;
   height: 30px;
   border: 1px solid var(--hairw);
   color: var(--ink);

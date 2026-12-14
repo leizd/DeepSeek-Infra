@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 const redisPort = 16379;
 const brokerOrigin = "http://127.0.0.1:18010";
 const summaryTool = "mcp__stateless__summarize_test_logs";
+const guidedTool = "mcp__stateless__run_guided_test";
 const marker = "mcp-interop-native-log";
 
 function start(program, args, env) {
@@ -149,6 +150,24 @@ async function verifyExchange({ client, serviceToken, target, sample }) {
 
   const { tools } = await client.listTools();
   assert.ok(tools.some(({ name }) => name === summaryTool));
+  assert.ok(tools.some(({ name }) => name === guidedTool));
+
+  const { resourceTemplates } = await client.listResourceTemplates();
+  const templateUris = resourceTemplates.map((item) => item.uriTemplate);
+  assert.ok(templateUris.includes("generated://{fileId}"));
+  assert.ok(templateUris.includes("stateless://tasks/{taskId}"));
+  assert.ok(templateUris.includes("stateless://tasks/{taskId}/logs"));
+
+  const taskResource = await client.readResource({ uri: `stateless://tasks/${taskId}` });
+  const taskSnapshot = JSON.parse(taskResource.contents[0].text);
+  assert.equal(taskSnapshot.taskId, taskId);
+  assert.equal(taskSnapshot.status, "succeeded");
+
+  const logsResource = await client.readResource({ uri: `stateless://tasks/${taskId}/logs` });
+  const logsSnapshot = JSON.parse(logsResource.contents[0].text);
+  assert.equal(logsSnapshot.taskId, taskId);
+  assert.deepEqual(logsSnapshot.lines.map((entry) => entry.line), lines);
+
   const call = (params) => client.callTool(params, { timeout: 150_000 });
   const advertised = await call({ name: "mcp__stateless__server_info", arguments: {} });
   assert.equal(advertised.isError, false);
@@ -156,12 +175,19 @@ async function verifyExchange({ client, serviceToken, target, sample }) {
   assert.equal(JSON.parse(serverInfo).durableTaskState, "redis");
   const params = { name: summaryTool, arguments: { taskId, maxLines: 12 } };
   let share = false;
+  let guidedConfirm = false;
   let answer;
   const interactions = [];
   // The official SDK fulfills input_required and echoes requestState.
   // https://ts.sdk.modelcontextprotocol.io/v2/migration/support-2026-07-28
   client.setRequestHandler("elicitation/create", async ({ params }) => {
     assert.equal(params.mode, "form");
+    if (params.requestedSchema?.properties?.confirm) {
+      interactions.push("guided-elicitation");
+      return guidedConfirm
+        ? { action: "accept", content: { target, timeoutSeconds: 10, confirm: true } }
+        : { action: "decline" };
+    }
     assert.ok(!JSON.stringify(params).includes(marker));
     interactions.push("elicitation");
     return share ? { action: "accept", content: { share: true } } : { action: "decline" };
@@ -195,7 +221,33 @@ async function verifyExchange({ client, serviceToken, target, sample }) {
   assert.equal(finished.content[0].text,
     `The task runner reported "${task.status}". Selected log line ${facts.selectedLine} reads ${quote}.`);
   assert.ok(finished.content[0].text.length <= 1024);
+
+  const guidedDeclined = await call({ name: guidedTool, arguments: { target, timeoutSeconds: 10 } });
+  assert.equal(guidedDeclined.isError, true);
+  assert.equal(guidedDeclined.content[0].text, "The durable test run was not started");
+
+  guidedConfirm = true;
+  const guidedStarted = await call({ name: guidedTool, arguments: { target, timeoutSeconds: 10 } });
+  assert.equal(guidedStarted.isError, false);
+  const guidedFacts = guidedStarted.structuredContent;
+  assert.ok(guidedFacts.taskId && guidedFacts.taskId !== taskId);
+  assert.equal(guidedFacts.resourceUri, `stateless://tasks/${guidedFacts.taskId}`);
+  assert.equal(guidedFacts.logsResourceUri, `stateless://tasks/${guidedFacts.taskId}/logs`);
+
+  let guidedTask;
+  await waitFor(async () => {
+    const snap = await client.readResource({ uri: guidedFacts.resourceUri });
+    guidedTask = JSON.parse(snap.contents[0].text);
+    return guidedTask.status !== "queued" && guidedTask.status !== "running";
+  }, "the guided stateless test run");
+  assert.equal(guidedTask.status, "succeeded");
+  const guidedLogsRes = await client.readResource({ uri: guidedFacts.logsResourceUri });
+  const guidedLogs = JSON.parse(guidedLogsRes.contents[0].text);
+  assert.deepEqual(guidedLogs.lines.map((entry) => entry.line), lines);
+
   return { taskId, durableBackend: "redis", consentDeclineVerified: true, consentBeforeSampling: true,
+    resourceTemplatesVerified: true, taskResourcesVerified: true, guidedTestRunVerified: true,
+    guidedTaskId: guidedFacts.taskId,
     taskStatus: facts.taskStatus, summarySource: facts.summarySource, stopReason: answer.stopReason,
     selectedLine: facts.selectedLine, selectedText: lines[facts.selectedLine - 1], summary: finished.content[0].text };
 }

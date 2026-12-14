@@ -13,6 +13,7 @@ const FEATURE_LABELS: Record<WorkspaceFeature, string> = {
   "image-lightbox": "图片预览",
   activity: "活动面板",
   "backup-restore": "备份与恢复",
+  interop: "协议互联面板",
 };
 
 interface WorkspaceFeatureBoundaryProps {

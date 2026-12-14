@@ -19,6 +19,7 @@ const redirectUri = "http://127.0.0.1:18013/callback";
 const clientId = "mcp-acceptance";
 const introspectionId = "gateway";
 const metadataPath = "/.well-known/oauth-protected-resource/mcp";
+const rootMetadataPath = "/.well-known/oauth-protected-resource";
 
 async function tlsFixture(workspace) {
   const openssl = (args) => promisify(execFile)("openssl", args, { cwd: workspace, timeout: 10_000 });
@@ -115,7 +116,7 @@ export async function startOAuthFixture(modules, origin) {
     const { caFile, ca, tls } = await tlsFixture(workspace);
     setDefaultCACertificates([...previousCAs, ca]);
     const proxy = createServer(tls, (req, res) => {
-      if (!["/mcp", metadataPath].includes(req.url)) {
+      if (!["/mcp", metadataPath, rootMetadataPath].includes(req.url)) {
         res.writeHead(404).end();
         return;
       }
@@ -162,7 +163,12 @@ export async function startOAuthFixture(modules, origin) {
     });
     provider.on("introspection.error", (_ctx, error) => console.error("OAuth issuer introspection error", error.error));
     const handler = provider.callback();
+    let introspectionPath = "";
+    let introspectionCalls = 0;
     issuerServer.on("request", (req, res) => {
+      if (introspectionPath && req.url.split("?", 1)[0] === introspectionPath) {
+        introspectionCalls += 1;
+      }
       if (req.url.startsWith("/interaction/")) {
         completeInteraction(provider, req, res).catch(() => res.writeHead(500).end());
       } else {
@@ -174,6 +180,7 @@ export async function startOAuthFixture(modules, origin) {
     });
     assert.equal(metadataResponse.status, 200);
     const metadata = await metadataResponse.json();
+    introspectionPath = new URL(metadata.introspection_endpoint).pathname;
     assert.equal(metadata.issuer, issuer);
     assert.equal(metadata.authorization_response_iss_parameter_supported, true);
     const basic = `Basic ${Buffer.from(`${introspectionId}:${secret}`).toString("base64")}`;
@@ -255,6 +262,50 @@ export async function startOAuthFixture(modules, origin) {
           await pending.finishAuth(callback);
           await client.connect(new StreamableHTTPClientTransport(new URL(resource), options));
           assert.equal(client.getServerVersion()?.name, "deepseek-infra");
+          const [pathMetaRes, rootMetaRes] = await Promise.all([
+            fetch(`${publicOrigin}${metadataPath}`, { signal: AbortSignal.timeout(5000) }),
+            fetch(`${publicOrigin}${rootMetadataPath}`, { signal: AbortSignal.timeout(5000) }),
+          ]);
+          assert.equal(pathMetaRes.status, 200);
+          assert.equal(rootMetaRes.status, 200);
+          assert.equal(pathMetaRes.headers.get("cache-control"), "no-store");
+          assert.equal(rootMetaRes.headers.get("cache-control"), "no-store");
+          const [pathMeta, rootMeta] = await Promise.all([pathMetaRes.json(), rootMetaRes.json()]);
+          assert.deepEqual(rootMeta, pathMeta);
+          assert.equal(rootMeta.resource, resource);
+          assert.deepEqual(rootMeta.authorization_servers, [issuer]);
+          assert.ok(rootMeta.scopes_supported.includes(scope));
+
+          const getMcp = await fetch(resource, {
+            method: "GET",
+            headers: { authorization: `Bearer ${tokens.access_token}` },
+            signal: AbortSignal.timeout(5000),
+          });
+          assert.equal(getMcp.status, 405);
+          assert.match(getMcp.headers.get("allow") ?? "", /\bPOST\b/u);
+          assert.match(getMcp.headers.get("allow") ?? "", /\bDELETE\b/u);
+          await getMcp.body?.cancel();
+
+          const deleteMcp = await fetch(resource, {
+            method: "DELETE",
+            headers: { authorization: `Bearer ${tokens.access_token}` },
+            signal: AbortSignal.timeout(5000),
+          });
+          assert.equal(deleteMcp.status, 204);
+          await deleteMcp.body?.cancel();
+
+          const introspectionsBefore = introspectionCalls;
+          const cachedPing1 = await ping(tokens.access_token);
+          assert.equal(cachedPing1.status, 200);
+          await cachedPing1.body?.cancel();
+          const cachedPing2 = await ping(tokens.access_token);
+          assert.equal(cachedPing2.status, 200);
+          await cachedPing2.body?.cancel();
+          assert.equal(
+            introspectionCalls,
+            introspectionsBefore,
+            "Cached OAuth token unexpectedly triggered extra introspection calls",
+          );
           await expectDenial(gatewayToken, 401, "invalid_token");
           await expectDenial(await unsuitableToken(otherResource, scope), 401, "invalid_token");
           await expectDenial(await unsuitableToken(resource, otherScope), 403, "insufficient_scope");
@@ -270,7 +321,8 @@ export async function startOAuthFixture(modules, origin) {
                 issuer: "oidc-provider", issuerVersion: packageVersion("oidc-provider"),
                 authorizationCodePkce: true, issuerMismatchRejected: true,
                 wrongAudienceRejected: true, insufficientScopeRejected: true, launcherTokenRejected: true,
-                crossOriginRejected: true,
+                crossOriginRejected: true, rootMetadataFallbackVerified: true,
+                streamableHttpVerbsVerified: true, introspectionCacheVerified: true,
               },
             },
           };
