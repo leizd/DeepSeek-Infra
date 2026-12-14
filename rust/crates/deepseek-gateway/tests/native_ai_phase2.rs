@@ -712,6 +712,7 @@ async fn inbound_responses_embeddings_rerank_and_multi_local_models() {
     assert!(local_sse.contains("event: response.completed"));
 
     // 3. Inbound `/v1/embeddings`: batch > 16 chunking (18 items -> 2 batches) + base64 encoding + 404 unknown model
+    let before_batches = embed_batches.load(Ordering::Relaxed);
     let eighteen: Vec<String> = (0..18).map(|i| format!("chunk {i}")).collect();
     let (status, _, bytes) = send_json(
         &app,
@@ -724,7 +725,7 @@ async fn inbound_responses_embeddings_rerank_and_multi_local_models() {
     let emb: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(emb["object"], "list");
     assert_eq!(emb["data"].as_array().unwrap().len(), 18);
-    assert_eq!(embed_batches.load(Ordering::Relaxed), 2);
+    assert_eq!(embed_batches.load(Ordering::Relaxed) - before_batches, 2);
 
     let (status, _, bytes) = send_json(
         &app,
