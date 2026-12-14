@@ -86,6 +86,7 @@ pub mod download_route;
 mod download_save_route;
 mod edge_action_routes;
 mod edge_status_routes;
+mod embeddings_route;
 mod external_mcp_routes;
 pub mod fetch_provider;
 mod fetch_url_route;
@@ -122,6 +123,7 @@ mod resilience_read_routes;
 mod resilience_state_support;
 mod resilience_wave_routes;
 mod resilience_whatif_routes;
+mod responses_route;
 mod route_support;
 mod rust_status_routes;
 mod scheduler_routes;
@@ -174,6 +176,10 @@ fn create_routes() -> Router {
         .route("/metrics", get(observability::metrics))
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/responses", post(responses_route::post))
+        .route("/v1/embeddings", post(embeddings_route::post_embeddings))
+        .route("/v1/rerank", post(embeddings_route::post_rerank))
+        .route("/api/providers/status", get(api_providers_status))
         .route("/gateway/request/prepare", post(gateway_request_prepare))
         .route("/mcp", post(mcp_http::post))
         .route(mcp_oauth::METADATA_PATH, get(mcp_oauth::metadata))
@@ -780,8 +786,15 @@ async fn api_config() -> Json<serde_json::Value> {
         "deepseek-v4-pro".to_string(),
         "deepseek-v4-flash".to_string(),
     ];
-    if let Some(model) = native_llama::configured_model() {
-        models.push(model);
+    for model in native_llama::configured_models() {
+        if !models.iter().any(|existing| existing == &model) {
+            models.push(model);
+        }
+    }
+    for model in provider_gateway::model_ids() {
+        if !models.iter().any(|existing| existing == &model) {
+            models.push(model);
+        }
     }
     Json(json!({
         "version": gateway_version(),
@@ -789,6 +802,7 @@ async fn api_config() -> Json<serde_json::Value> {
         "hasSearch": !std::env::var("TAVILY_API_KEY").unwrap_or_default().trim().is_empty(),
         "defaultModel": default_model,
         "models": models,
+        "providers": provider_gateway::status_snapshot(),
         "modelRoutes": {"fast": "deepseek-v4-flash", "expert": "deepseek-v4-pro"},
         "searchModes": ["off", "auto", "on"],
         "uploadLimits": {
@@ -818,22 +832,30 @@ fn public_ocr_config(enabled: &str, mode: &str) -> Value {
     json!({"enabled": enabled, "mode": mode, "localOnly": false})
 }
 
+async fn api_providers_status() -> Json<serde_json::Value> {
+    Json(json!({
+        "ok": true,
+        "providers": provider_gateway::status_snapshot(),
+    }))
+}
+
 async fn models() -> (StatusCode, Json<serde_json::Value>) {
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0);
     let mut catalog = request_preparation::native_model_catalog(created);
-    if let (Some(model), Some(models)) = (
-        native_llama::available_model().await,
-        catalog["data"].as_array_mut(),
-    ) {
-        models.push(json!({
-            "id": model,
-            "object": "model",
-            "created": created,
-            "owned_by": "local"
-        }));
+    if let Some(models) = catalog["data"].as_array_mut() {
+        for model in native_llama::available_models().await {
+            if !models.iter().any(|existing| existing["id"] == model) {
+                models.push(json!({
+                    "id": model,
+                    "object": "model",
+                    "created": created,
+                    "owned_by": "local"
+                }));
+            }
+        }
     }
     if let Some(models) = catalog["data"].as_array_mut() {
         for id in provider_gateway::model_ids() {
@@ -1014,7 +1036,7 @@ pub fn retained_store_denial(tool: &str) -> Option<Value> {
 /// and only `DEEPSEEK_RUNTIME_MODE=python_disabled` lets this process write it.
 pub(crate) const PROJECT_METADATA_WRITE_NOT_OWNED: &str = "NATIVE_PROJECT_METADATA_WRITE_NOT_OWNED";
 
-async fn chat_completions(
+pub(crate) async fn chat_completions(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, (StatusCode, Json<serde_json::Value>)> {

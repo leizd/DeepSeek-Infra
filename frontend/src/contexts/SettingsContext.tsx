@@ -1,7 +1,8 @@
 import { createContext, useContext, useEffect, useMemo, useState, type PropsWithChildren } from "react";
 
 import { loadChatRuntimeConfig, type ChatRuntimeConfig } from "../api/chatApi";
-import { AUTO_EDGE_MODEL, isLocalChatModel } from "../domain/chat/models";
+import { AUTO_EDGE_MODEL, AUTO_ROUTE_MODEL, isLocalChatModel } from "../domain/chat/models";
+import type { PrivacyMode, RoutingPriority } from "../domain/chat/types";
 import { DEFAULT_MODEL } from "../domain/conversation/migration";
 
 const preferenceKeys = {
@@ -12,6 +13,8 @@ const preferenceKeys = {
   agentMode: "deepseek-infra.agent-mode",
   agentPreset: "deepseek-infra.agent-preset",
   memory: "deepseek-infra.memory-enabled",
+  routingPriority: "deepseek-infra.routing-priority",
+  privacyMode: "deepseek-infra.privacy-mode",
 } as const;
 
 export interface SettingsContextValue {
@@ -24,6 +27,8 @@ export interface SettingsContextValue {
   agentMode: boolean;
   agentPreset: string;
   memoryEnabled: boolean;
+  routingPriority: RoutingPriority;
+  privacyMode: PrivacyMode;
   runtime: ChatRuntimeConfig | null;
   loading: boolean;
   error: string;
@@ -36,6 +41,8 @@ export interface SettingsContextValue {
   setAgentMode(value: boolean): void;
   setAgentPreset(value: string): void;
   setMemoryEnabled(value: boolean): void;
+  setRoutingPriority(value: RoutingPriority): void;
+  setPrivacyMode(value: PrivacyMode): void;
   reloadRuntime(): Promise<void>;
 }
 
@@ -56,6 +63,12 @@ export function SettingsProvider({ children }: PropsWithChildren) {
   const [agentMode, setAgentModeState] = useState(() => storedPreference(preferenceKeys.agentMode, "0") === "1");
   const [agentPreset, setAgentPresetState] = useState(() => storedPreference(preferenceKeys.agentPreset, "full"));
   const [memoryEnabled, setMemoryState] = useState(() => storedPreference(preferenceKeys.memory, "1") !== "0");
+  const [routingPriority, setRoutingPriorityState] = useState<RoutingPriority>(() =>
+    storedPreference(preferenceKeys.routingPriority, "cost") === "latency" ? "latency" : "cost",
+  );
+  const [privacyMode, setPrivacyModeState] = useState<PrivacyMode>(() =>
+    storedPreference(preferenceKeys.privacyMode, "cloud_allowed") === "local_only" ? "local_only" : "cloud_allowed",
+  );
   const [runtime, setRuntime] = useState<ChatRuntimeConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -67,7 +80,10 @@ export function SettingsProvider({ children }: PropsWithChildren) {
       const config = await loadChatRuntimeConfig();
       setRuntime(config);
       setModelState((selected) =>
-        config.models.includes(selected) || isLocalChatModel(selected) || selected === AUTO_EDGE_MODEL
+        config.models.includes(selected) ||
+        isLocalChatModel(selected) ||
+        selected === AUTO_EDGE_MODEL ||
+        selected === AUTO_ROUTE_MODEL
           ? selected : config.defaultModel,
       );
     } catch (reason) {
@@ -116,6 +132,16 @@ export function SettingsProvider({ children }: PropsWithChildren) {
     window.localStorage.setItem(preferenceKeys.memory, value ? "1" : "0");
   }
 
+  function setRoutingPriority(value: RoutingPriority) {
+    setRoutingPriorityState(value);
+    window.localStorage.setItem(preferenceKeys.routingPriority, value);
+  }
+
+  function setPrivacyMode(value: PrivacyMode) {
+    setPrivacyModeState(value);
+    window.localStorage.setItem(preferenceKeys.privacyMode, value);
+  }
+
   const value = useMemo<SettingsContextValue>(
     () => ({
       apiKey,
@@ -127,6 +153,8 @@ export function SettingsProvider({ children }: PropsWithChildren) {
       agentMode,
       agentPreset,
       memoryEnabled,
+      routingPriority,
+      privacyMode,
       runtime,
       loading,
       error,
@@ -139,9 +167,26 @@ export function SettingsProvider({ children }: PropsWithChildren) {
       setAgentMode,
       setAgentPreset,
       setMemoryEnabled,
+      setRoutingPriority,
+      setPrivacyMode,
       reloadRuntime,
     }),
-    [apiKey, tavilyApiKey, model, thinkingEnabled, searchEnabled, localRagEnabled, agentMode, agentPreset, memoryEnabled, runtime, loading, error],
+    [
+      apiKey,
+      tavilyApiKey,
+      model,
+      thinkingEnabled,
+      searchEnabled,
+      localRagEnabled,
+      agentMode,
+      agentPreset,
+      memoryEnabled,
+      routingPriority,
+      privacyMode,
+      runtime,
+      loading,
+      error,
+    ],
   );
 
   return <SettingsContext.Provider value={value}>{children}</SettingsContext.Provider>;

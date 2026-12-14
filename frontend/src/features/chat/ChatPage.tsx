@@ -5,7 +5,13 @@ import { useAttachments } from "../../contexts/AttachmentsContext";
 import { useChat } from "../../contexts/ChatContext";
 import { useOverlay } from "../../contexts/OverlayContext";
 import { useSettings } from "../../contexts/SettingsContext";
-import { AUTO_EDGE_MODEL, usesLocalChat } from "../../domain/chat/models";
+import {
+  AUTO_EDGE_MODEL,
+  AUTO_ROUTE_MODEL,
+  isLoopbackProviderModel,
+  isProviderGatewayModel,
+  usesLocalChat,
+} from "../../domain/chat/models";
 import { useOnlineStatus } from "../../shared/useOnlineStatus";
 import { buildUpdateStore } from "../../app/buildUpdateStore";
 import { ReloadReadiness } from "../build-update/BuildUpdateBanner";
@@ -37,7 +43,10 @@ function ChatWorkspace() {
   const dragDepthRef = useRef(0);
   const shareConsumedRef = useRef(false);
   const connected = Boolean(settings.runtime?.hasServerKey || settings.apiKey.trim());
-  const local = usesLocalChat(settings.model, connected && online);
+  const privacyLocal = settings.privacyMode === "local_only";
+  const externalProvider = isProviderGatewayModel(settings.model);
+  const local = usesLocalChat(settings.model, connected && online) || (privacyLocal && !externalProvider);
+  const loopbackProvider = isLoopbackProviderModel(settings.model);
   const conversationId = chat.state.currentConversationId;
   useReminderPolling(chat.notify);
 
@@ -147,8 +156,22 @@ function ChatWorkspace() {
           <div className="topbar-title">
             <strong>{chat.state.currentConversationId ? "当前对话" : "新对话"}</strong>
             <span>
-              {!local && <i className={connected && online ? "status-ok" : "status-warn"} />}
-              {local ? "本地文本模型" : settings.model === AUTO_EDGE_MODEL ? "端云自动" : online ? (connected ? "对话后端可用" : "需要 API Key") : "离线模式，稍后可重试"}
+              {!local && !loopbackProvider && (
+                <i className={(externalProvider || connected) && online ? "status-ok" : "status-warn"} />
+              )}
+              {local
+                ? "本地文本模型"
+                : settings.model === AUTO_ROUTE_MODEL
+                  ? "多模型智能路由"
+                  : loopbackProvider
+                    ? "本地多模型服务"
+                    : externalProvider
+                      ? (online ? "多模型网关可用" : "离线模式，稍后可重试")
+                      : settings.model === AUTO_EDGE_MODEL
+                        ? "端云自动"
+                        : online
+                          ? (connected ? "对话后端可用" : "需要 API Key")
+                          : "离线模式，稍后可重试"}
             </span>
           </div>
           <div className="topbar-actions">

@@ -88,6 +88,9 @@ export interface ChatMessage {
   projectId?: string;
 }
 
+export type RoutingPriority = "cost" | "latency";
+export type PrivacyMode = "cloud_allowed" | "local_only";
+
 export interface ChatRequestPayload extends JsonRecord {
   messages: readonly JsonRecord[];
   apiKey?: string;
@@ -98,6 +101,8 @@ export interface ChatRequestPayload extends JsonRecord {
   thinkingEnabled?: boolean;
   searchEnabled?: boolean;
   searchMode?: "off" | "auto" | "on";
+  routingPriority?: RoutingPriority;
+  privacy?: PrivacyMode;
   systemPrompt?: string;
 }
 

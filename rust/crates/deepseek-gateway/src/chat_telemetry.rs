@@ -102,3 +102,23 @@ pub(crate) fn completion_headers(
     }
     response
 }
+
+pub(crate) fn provider_headers(
+    mut response: Response,
+    provider_model: &str,
+    failover_count: usize,
+) -> Response {
+    if let Ok(value) = header::HeaderValue::from_str(provider_model) {
+        response
+            .headers_mut()
+            .insert("x-deepseek-provider-used", value);
+    }
+    if failover_count > 0 {
+        if let Ok(value) = header::HeaderValue::from_str(&failover_count.to_string()) {
+            response
+                .headers_mut()
+                .insert("x-deepseek-failover-count", value);
+        }
+    }
+    response
+}

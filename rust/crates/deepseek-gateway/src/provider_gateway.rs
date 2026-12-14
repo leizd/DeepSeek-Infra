@@ -1,6 +1,13 @@
-//! Configured text inference backends behind the native OpenAI-compatible API.
+//! Configured multi-model inference backends behind the native OpenAI-compatible
+//! APIs (`/v1/chat/completions`, `/v1/responses`) and Workbench (`/api/chat`).
+//!
+//! Supports OpenAI Responses, Anthropic Messages, Gemini GenerateContent, DeepSeek,
+//! vLLM, and Ollama with multimodal inputs, tool calling, structured outputs,
+//! semantic caching, budget accounting, trace propagation, circuit breaking,
+//! optional custom HTTPS origins, and ordered pre-stream failover.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -11,42 +18,54 @@ use axum::{
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
+use deepseek_policy::chat_stream_events::{
+    ChatEvent, ChatStreamAccumulator, STREAM_MEDIA_TYPE, encode_stream_event,
+};
 use futures_util::StreamExt;
 use reqwest::{Client, RequestBuilder, Url};
 use serde_json::{Value, json};
 
 use crate::chat_stream::StreamChunkEncoder;
-use crate::chat_telemetry::{ChatTrace, completion_headers, scope_payload};
-use crate::provider_protocol::{Finish, Protocol, StreamState, TextRequest, Usage};
+use crate::chat_telemetry::{ChatTrace, completion_headers, provider_headers, scope_payload};
+use crate::provider_protocol::{
+    Finish, Protocol, ProviderCompletion, ProviderRequest, StreamDelta, StreamState, Usage,
+};
 use crate::scheduler_routes::{env_bool, env_int_clamped};
 
 const BODY_LIMIT: usize = 8 * 1024 * 1024;
 const EVENT_LIMIT: usize = 256 * 1024;
 const MODEL_CATALOG_LIMIT: usize = 64;
-const AUTO_MODEL: &str = "route/auto";
+const MAX_FALLBACK_CANDIDATES: usize = 8;
+pub(crate) const AUTO_MODEL: &str = "route/auto";
 static CLIENT: OnceLock<Result<Client, reqwest::Error>> = OnceLock::new();
 static HEALTH: OnceLock<Mutex<HashMap<String, ProviderHealth>>> = OnceLock::new();
 
-type RouteError = (StatusCode, Json<Value>);
+pub(crate) type RouteError = (StatusCode, Json<Value>);
 
-struct ProviderModel {
-    id: String,
-    name: String,
-    protocol: Protocol,
+pub(crate) struct ProviderModel {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) protocol: Protocol,
     origin: Url,
     api_key: Option<String>,
 }
 
-struct ProviderCache {
+pub(crate) struct ProviderCache {
     root: PathBuf,
     payload: Value,
     prompt: Value,
     scope: Value,
-    trace: ChatTrace,
+    pub(crate) trace: ChatTrace,
+    pub(crate) eligible: bool,
 }
 
 impl ProviderCache {
-    fn new(model: &ProviderModel, request: &TextRequest, raw: &Value, outgoing: &Value) -> Self {
+    fn new(
+        model: &ProviderModel,
+        request: &ProviderRequest,
+        raw: &Value,
+        outgoing: &Value,
+    ) -> Self {
         let scope = scope_payload(raw);
         let root = crate::data_routes::workspace_root();
         let routing_key = json!({
@@ -59,15 +78,17 @@ impl ProviderCache {
             "top_p": outgoing.get("top_p"),
         });
         let digest = crate::rag_action_routes::blake2b_hex(routing_key.to_string().as_bytes(), 16);
+        let eligible = request.cacheable();
         Self {
             trace: ChatTrace::new(&root, &model.id, request.stream, "external_model_provider"),
             root,
             scope,
             payload: json!({
                 "memoryScope": format!("provider:{digest}"),
-                "semanticCacheEnabled": raw["semanticCacheEnabled"] != false,
+                "semanticCacheEnabled": eligible && raw["semanticCacheEnabled"] != false,
             }),
             prompt: json!({"model": model.id, "messages": request.messages}),
+            eligible,
         }
     }
 }
@@ -81,7 +102,7 @@ struct ProviderHealth {
     latency_ms: Option<f64>,
 }
 
-struct ProviderAttempt {
+pub(crate) struct ProviderAttempt {
     model_id: String,
     generation: u64,
     probe: bool,
@@ -112,7 +133,7 @@ impl ProviderAttempt {
         })
     }
 
-    fn settle(mut self, duration: Option<Duration>) {
+    pub(crate) fn settle(mut self, duration: Option<Duration>) {
         let mut health = provider_health();
         let provider = health.entry(self.model_id.clone()).or_default();
         self.settled = true;
@@ -175,9 +196,18 @@ fn protocol_for(id: &str) -> Option<Protocol> {
     }
 }
 
+fn protocol_label(protocol: Protocol) -> &'static str {
+    match protocol {
+        Protocol::Responses => "openai_responses",
+        Protocol::Messages => "anthropic_messages",
+        Protocol::GenerateContent => "gemini_generate_content",
+        Protocol::ChatCompletions => "chat_completions",
+    }
+}
+
 // Wire format alone says nothing about where a request may be sent.
-fn loopback_model(id: &str) -> bool {
-    id.starts_with("ollama/") || id.starts_with("vllm/")
+pub(crate) fn loopback_model(id: &str) -> bool {
+    id.starts_with("ollama/") || id.starts_with("vllm/") || id.starts_with("llama/")
 }
 
 pub(crate) fn recognizes(id: Option<&Value>) -> bool {
@@ -211,7 +241,7 @@ pub(crate) fn model_ids() -> Vec<String> {
     models
 }
 
-fn auto_enabled() -> bool {
+pub(crate) fn auto_enabled() -> bool {
     env_bool("DEEPSEEK_PROVIDER_AUTO_ENABLED", false)
 }
 
@@ -250,6 +280,61 @@ fn configured_prices() -> HashMap<String, (f64, f64)> {
             Some((id, price))
         })
         .collect()
+}
+
+fn allowed_custom_hosts() -> Vec<String> {
+    std::env::var("DEEPSEEK_PROVIDER_ALLOWED_HOSTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|entry| entry.trim().to_ascii_lowercase())
+        .filter(|entry| !entry.is_empty())
+        .collect()
+}
+
+fn is_disallowed_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_loopback()
+        }
+        IpAddr::V6(v6) => {
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || v6.is_loopback()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn custom_origin_allowed(host: &str) -> bool {
+    let normalized = host.trim_matches(['[', ']']).to_ascii_lowercase();
+    if let Ok(ip) = normalized.parse::<IpAddr>() {
+        if is_disallowed_private_ip(ip) {
+            return false;
+        }
+    }
+    if env_bool("DEEPSEEK_PROVIDER_ALLOW_CUSTOM_ORIGINS", false) {
+        return true;
+    }
+    allowed_custom_hosts()
+        .iter()
+        .any(|allowed| allowed == &normalized)
+}
+
+fn join_origin_path(base: &Url, suffix: &str) -> Url {
+    let mut url = base.clone();
+    let prefix = base.path().trim_end_matches('/');
+    if prefix.is_empty() {
+        url.set_path(suffix);
+    } else {
+        url.set_path(&format!("{prefix}{suffix}"));
+    }
+    url
 }
 
 impl ProviderModel {
@@ -354,25 +439,27 @@ impl ProviderModel {
     }
 
     fn endpoint(&self, stream: bool) -> Url {
-        let mut url = self.origin.clone();
         match self.protocol {
-            Protocol::Responses => url.set_path("/v1/responses"),
-            Protocol::Messages => url.set_path("/v1/messages"),
-            Protocol::ChatCompletions if self.id.starts_with("deepseek/") => {}
-            Protocol::ChatCompletions => url.set_path("/v1/chat/completions"),
+            Protocol::Responses => join_origin_path(&self.origin, "/v1/responses"),
+            Protocol::Messages => join_origin_path(&self.origin, "/v1/messages"),
+            Protocol::ChatCompletions if self.id.starts_with("deepseek/") => self.origin.clone(),
+            Protocol::ChatCompletions => join_origin_path(&self.origin, "/v1/chat/completions"),
             Protocol::GenerateContent => {
                 let method = if stream {
                     "streamGenerateContent"
                 } else {
                     "generateContent"
                 };
-                url.set_path(&format!("/v1beta/models/{}:{method}", self.name));
+                let mut url = join_origin_path(
+                    &self.origin,
+                    &format!("/v1beta/models/{}:{method}", self.name),
+                );
                 if stream {
                     url.set_query(Some("alt=sse"));
                 }
+                url
             }
         }
-        url
     }
 
     fn authenticate(&self, request: RequestBuilder) -> RequestBuilder {
@@ -394,32 +481,88 @@ fn provider_origin(raw: &str, cloud_host: Option<&str>) -> Option<Url> {
         return Some(local);
     }
     let url = Url::parse(raw.trim()).ok()?;
-    let allowed_host = cloud_host?;
-    (url.scheme() == "https"
-        && url.host_str() == Some(allowed_host)
-        && url.port_or_known_default() == Some(443)
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.path() == "/"
-        && url.query().is_none()
-        && url.fragment().is_none())
-    .then_some(url)
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    if cloud_host == Some(host) && url.port_or_known_default() == Some(443) && url.path() == "/" {
+        return Some(url);
+    }
+    if custom_origin_allowed(host)
+        && !url
+            .path_segments()
+            .is_some_and(|mut segments| segments.any(|segment| segment == ".."))
+    {
+        return Some(url);
+    }
+    None
 }
 
-pub(crate) async fn chat_completion(body: &Value) -> Result<Response, RouteError> {
-    if body["model"] != AUTO_MODEL {
-        return dispatch(body).await;
+fn explicit_fallbacks(body: &Value) -> Result<Vec<String>, RouteError> {
+    let mut list = Vec::new();
+    if let Some(raw) = body.get("fallbackModels").filter(|v| !v.is_null()) {
+        let items = raw
+            .as_array()
+            .ok_or_else(|| invalid_request("fallbackModels must be an array of model IDs"))?;
+        for item in items.iter().take(MAX_FALLBACK_CANDIDATES) {
+            let id = item
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| invalid_request("fallbackModels entries must be model IDs"))?;
+            if !list.iter().any(|existing| existing == id) {
+                list.push(id.to_string());
+            }
+        }
+        return Ok(list);
     }
+    if let Ok(raw) = std::env::var("DEEPSEEK_PROVIDER_FALLBACK_MODELS") {
+        for item in raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .take(MAX_FALLBACK_CANDIDATES)
+        {
+            if !list.iter().any(|existing| existing == item) {
+                list.push(item.to_string());
+            }
+        }
+    }
+    Ok(list)
+}
+
+fn is_retryable_failover(err: &RouteError) -> bool {
+    matches!(
+        err.1.0["error"]["code"].as_str(),
+        Some(
+            "PROVIDER_CIRCUIT_OPEN"
+                | "PROVIDER_UNAVAILABLE"
+                | "PROVIDER_REQUEST_REJECTED"
+                | "LOCAL_MODEL_UNAVAILABLE"
+        )
+    )
+}
+
+fn parse_routing_priority(body: &Value) -> Result<bool, RouteError> {
+    match body["routingPriority"].as_str() {
+        Some("latency") => Ok(true),
+        Some("cost") | None => Ok(false),
+        _ => Err(invalid_request("routingPriority must be cost or latency")),
+    }
+}
+
+async fn resolve_auto_candidates(body: &Value) -> Result<(Value, Vec<String>), RouteError> {
     if !auto_enabled() {
         return Err(unknown_model());
     }
-    let input = TextRequest::parse(body, output_limit()).map_err(invalid_request)?;
+    let input = ProviderRequest::parse(body, output_limit()).map_err(invalid_request)?;
     let budget = requested_budget(body)?.unwrap_or(f64::INFINITY);
-    let prefer_latency = match body["routingPriority"].as_str() {
-        Some("latency") => true,
-        Some("cost") | None => false,
-        _ => return Err(invalid_request("routingPriority must be cost or latency")),
-    };
+    let prefer_latency = parse_routing_priority(body)?;
     let mut routed = body.clone();
     // Preserve a project carried on the original user turn before normalizing its text.
     let project = crate::native_rag::chat_project(body);
@@ -434,39 +577,126 @@ pub(crate) async fn chat_completion(body: &Value) -> Result<Response, RouteError
     let local_only = requires_local(body)?;
     let simple_limit = env_int_clamped("EDGE_SIMPLE_MAX_CHARS", 6000, 256, 120_000) as usize;
     let simple = crate::edge_action_routes::edge_simple_enough(&routed, simple_limit);
-    let selected = select_provider(&input, local_only, simple, prefer_latency, budget);
-    // A complex turn can still run offline when no priced, healthy cloud candidate fits.
-    // Only select before dispatch. Never send the same request again after an upstream error.
-    if local_only || simple || selected.is_err() {
-        if let Some(model) = crate::native_llama::available_model()
-            .await
-            .filter(|model| crate::native_llama::supports_request(&routed, model))
-        {
-            routed["model"] = json!(model);
-            return crate::native_llama::chat_completion(&routed).await;
+    let ranked = rank_providers(&input, local_only, simple, prefer_latency, budget);
+    let local_models = crate::native_llama::available_models().await;
+    let eligible_local: Vec<String> = local_models
+        .into_iter()
+        .filter(|model| crate::native_llama::supports_request(&routed, model))
+        .collect();
+    if body["localRagEnabled"] == true {
+        if eligible_local.is_empty() {
+            return Err(unavailable(
+                "LOCAL_MODEL_UNAVAILABLE",
+                "Local retrieval requires an available llama-server model",
+            ));
+        }
+        return Ok((routed, eligible_local));
+    }
+    let mut candidates = Vec::new();
+    let push_unique = |target: &mut Vec<String>, id: String| {
+        if !target.iter().any(|existing| existing == &id) {
+            target.push(id);
+        }
+    };
+    if local_only || simple {
+        for model in &eligible_local {
+            push_unique(&mut candidates, model.clone());
         }
     }
-    if body["localRagEnabled"] == true {
+    for model in ranked {
+        push_unique(&mut candidates, model);
+    }
+    if !(local_only || simple) {
+        // Offline / failover safety net for complex turns when cloud candidates are unavailable.
+        for model in eligible_local {
+            push_unique(&mut candidates, model);
+        }
+    }
+    if candidates.is_empty() {
         return Err(unavailable(
-            "LOCAL_MODEL_UNAVAILABLE",
-            "Local retrieval requires an available llama-server model",
+            "NO_ELIGIBLE_MODEL",
+            "No configured model satisfies this routing request",
         ));
     }
-    routed["model"] = json!(selected?);
-    dispatch(&routed).await
+    Ok((routed, candidates))
 }
 
-fn select_provider(
-    input: &TextRequest,
+pub(crate) async fn chat_completion(body: &Value) -> Result<Response, RouteError> {
+    if body["model"] == AUTO_MODEL {
+        let (mut routed, candidates) = resolve_auto_candidates(body).await?;
+        let mut last_error = None;
+        for (attempt_idx, candidate) in candidates.into_iter().enumerate() {
+            routed["model"] = json!(candidate);
+            let outcome = if candidate.starts_with("llama/") {
+                crate::native_llama::chat_completion(&routed)
+                    .await
+                    .map(|response| provider_headers(response, &candidate, attempt_idx))
+            } else {
+                dispatch_single(&routed, attempt_idx).await
+            };
+            match outcome {
+                Ok(response) => return Ok(response),
+                Err(err) if is_retryable_failover(&err) => {
+                    last_error = Some(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        return Err(last_error.unwrap_or_else(|| {
+            unavailable(
+                "NO_ELIGIBLE_MODEL",
+                "No configured model satisfies this routing request",
+            )
+        }));
+    }
+
+    let primary = body["model"]
+        .as_str()
+        .ok_or_else(unknown_model)?
+        .to_string();
+    let fallbacks = explicit_fallbacks(body)?;
+    if fallbacks.is_empty() {
+        return dispatch_single(body, 0).await;
+    }
+    let mut candidates = vec![primary];
+    for fallback in fallbacks {
+        if !candidates.iter().any(|existing| existing == &fallback) {
+            candidates.push(fallback);
+        }
+    }
+    let mut routed = body.clone();
+    let mut last_error = None;
+    for (attempt_idx, candidate) in candidates.into_iter().enumerate() {
+        routed["model"] = json!(candidate);
+        let outcome = if candidate.starts_with("llama/") {
+            crate::native_llama::chat_completion(&routed)
+                .await
+                .map(|response| provider_headers(response, &candidate, attempt_idx))
+        } else {
+            dispatch_single(&routed, attempt_idx).await
+        };
+        match outcome {
+            Ok(response) => return Ok(response),
+            Err(err) if is_retryable_failover(&err) => {
+                last_error = Some(err);
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(provider_failure))
+}
+
+fn rank_providers(
+    input: &ProviderRequest,
     local_only: bool,
     simple: bool,
     prefer_latency: bool,
     budget: f64,
-) -> Result<String, RouteError> {
+) -> Vec<String> {
     let input_estimate = estimated_input_tokens(input);
     let health = provider_health();
     let now = Instant::now();
-    let selected = configured_prices()
+    let mut candidates: Vec<(String, u8, f64, f64)> = configured_prices()
         .into_iter()
         .filter_map(|(id, (input_price, output_price))| {
             let protocol = protocol_for(&id)?;
@@ -500,21 +730,118 @@ fn select_provider(
             };
             Some((id, fit, first, second))
         })
-        .min_by(|a, b| {
-            a.1.cmp(&b.1)
-                .then(a.2.total_cmp(&b.2))
-                .then(a.3.total_cmp(&b.3))
-                .then(a.0.cmp(&b.0))
-        });
-    selected.map(|(id, _, _, _)| id).ok_or_else(|| {
-        unavailable(
-            "NO_ELIGIBLE_MODEL",
-            "No configured model satisfies this routing request",
-        )
+        .collect();
+    candidates.sort_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then(a.2.total_cmp(&b.2))
+            .then(a.3.total_cmp(&b.3))
+            .then(a.0.cmp(&b.0))
+    });
+    candidates.into_iter().map(|(id, _, _, _)| id).collect()
+}
+
+pub(crate) fn preview_candidates(
+    body: &Value,
+    local_only: bool,
+    simple: bool,
+    prefer_latency: bool,
+    budget: f64,
+) -> Value {
+    let input = ProviderRequest::parse(body, output_limit()).ok();
+    let input_estimate = input.as_ref().map_or(256.0, estimated_input_tokens);
+    let max_tokens = input
+        .as_ref()
+        .map_or_else(output_limit, |req| req.max_tokens);
+    let prices = configured_prices();
+    let ranked = input
+        .as_ref()
+        .map(|req| rank_providers(req, local_only, simple, prefer_latency, budget))
+        .unwrap_or_default();
+    let health = provider_health();
+    let now = Instant::now();
+    let entries: Vec<Value> = configured_ids()
+        .into_iter()
+        .map(|id| {
+            let local = loopback_model(&id);
+            let ready = ProviderModel::for_id(&id).is_ok();
+            let state = health.get(&id);
+            let circuit_open = state.is_some_and(|s| {
+                s.probe_in_progress || s.retry_after.is_some_and(|until| until > now)
+            });
+            let est_cost = prices
+                .get(&id)
+                .map(|price| estimated_cost(input_estimate, max_tokens, *price));
+            let eligible = ranked.iter().any(|candidate| candidate == &id);
+            json!({
+                "id": id,
+                "local": local,
+                "configured": ready,
+                "circuitOpen": circuit_open,
+                "latencyMs": state.and_then(|s| s.latency_ms),
+                "estimatedCostUsd": est_cost,
+                "eligible": eligible,
+            })
+        })
+        .collect();
+    json!({
+        "autoEnabled": auto_enabled(),
+        "selected": ranked.first(),
+        "ranked": ranked,
+        "candidates": entries,
     })
 }
 
-fn output_limit() -> u64 {
+pub(crate) fn status_snapshot() -> Value {
+    let prices = configured_prices();
+    let health = provider_health();
+    let now = Instant::now();
+    let models: Vec<Value> = configured_ids()
+        .into_iter()
+        .map(|id| {
+            let protocol = protocol_for(&id).map_or("unknown", protocol_label);
+            let model_result = ProviderModel::for_id(&id);
+            let ready = model_result.is_ok();
+            let error_code = model_result
+                .err()
+                .and_then(|(_, body)| body.0["error"]["code"].as_str().map(str::to_owned));
+            let state = health.get(&id);
+            let (circuit_state, retry_after_secs) = match state {
+                Some(s) if s.probe_in_progress => ("half_open", 0_u64),
+                Some(s) if s.retry_after.is_some_and(|until| until > now) => (
+                    "open",
+                    s.retry_after
+                        .unwrap()
+                        .saturating_duration_since(now)
+                        .as_secs(),
+                ),
+                _ => ("closed", 0_u64),
+            };
+            let pricing = prices
+                .get(&id)
+                .map(|(input, output)| json!({"inputPer1M": input, "outputPer1M": output}));
+            json!({
+                "id": id,
+                "protocol": protocol,
+                "local": loopback_model(&id),
+                "ready": ready,
+                "errorCode": error_code,
+                "circuit": circuit_state,
+                "consecutiveFailures": state.map_or(0, |s| s.consecutive_failures),
+                "retryAfterSeconds": retry_after_secs,
+                "latencyMs": state.and_then(|s| s.latency_ms),
+                "pricing": pricing,
+            })
+        })
+        .collect();
+    json!({
+        "autoEnabled": auto_enabled(),
+        "customOriginsAllowed": env_bool("DEEPSEEK_PROVIDER_ALLOW_CUSTOM_ORIGINS", false),
+        "allowedCustomHosts": allowed_custom_hosts(),
+        "models": models,
+    })
+}
+
+pub(crate) fn output_limit() -> u64 {
     env_int_clamped("DEEPSEEK_PROVIDER_MAX_TOKENS", 4_096, 16, 65_536) as u64
 }
 
@@ -530,7 +857,7 @@ pub(crate) fn requested_budget(body: &Value) -> Result<Option<f64>, RouteError> 
         .transpose()
 }
 
-fn estimated_input_tokens(input: &TextRequest) -> f64 {
+fn estimated_input_tokens(input: &ProviderRequest) -> f64 {
     json!(input.messages).to_string().len().saturating_add(64) as f64
 }
 
@@ -573,7 +900,38 @@ fn check_cost(cost: f64, limit: f64) -> Result<(), RouteError> {
     Ok(())
 }
 
-async fn dispatch(body: &Value) -> Result<Response, RouteError> {
+pub(crate) struct ProviderStream {
+    pub(crate) model: ProviderModel,
+    pub(crate) input: ProviderRequest,
+    pub(crate) response: reqwest::Response,
+    pub(crate) attempt: ProviderAttempt,
+    pub(crate) started: Instant,
+    pub(crate) cache: ProviderCache,
+    pub(crate) cache_miss: Option<bool>,
+    pub(crate) failover_count: usize,
+}
+
+pub(crate) enum ProviderDispatch {
+    CacheHit {
+        model_id: String,
+        hit: crate::semantic_cache::CacheHit,
+        trace: Option<String>,
+        failover_count: usize,
+    },
+    Completed {
+        model_id: String,
+        completion: ProviderCompletion,
+        trace: Option<String>,
+        cache_miss: Option<bool>,
+        failover_count: usize,
+    },
+    Streaming(Box<ProviderStream>),
+}
+
+pub(crate) async fn execute_provider(
+    body: &Value,
+    failover_count: usize,
+) -> Result<ProviderDispatch, RouteError> {
     let model_id = body["model"].as_str().ok_or_else(unknown_model)?;
     if !configured_ids().iter().any(|id| id == model_id) {
         return Err(unknown_model());
@@ -587,21 +945,23 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
     if requires_local(body)? && !loopback_model(&model.id) {
         return Err(privacy_required());
     }
-    let input = TextRequest::parse(body, output_limit()).map_err(invalid_request)?;
+    let input = ProviderRequest::parse(body, output_limit()).map_err(invalid_request)?;
     let budget = requested_budget(body)?;
     if model.protocol == Protocol::Responses && input.max_tokens < 16 {
         return Err(invalid_request(
             "Responses models require at least 16 output tokens",
         ));
     }
-    let created = crate::now_unix_seconds();
     let mut outgoing = model.protocol.body(&model.name, &input);
     if model.id.starts_with("deepseek/") {
         outgoing["thinking"] = json!({"type": "disabled"});
     }
     let cache = ProviderCache::new(&model, &input, body, &outgoing);
-    let lookup =
-        crate::semantic_cache::lookup_turn(&cache.root, &cache.payload, &cache.prompt).await;
+    let lookup = if cache.eligible {
+        crate::semantic_cache::lookup_turn(&cache.root, &cache.payload, &cache.prompt).await
+    } else {
+        None
+    };
     let cache_miss = lookup
         .as_ref()
         .filter(|result| result.diagnostics["checked"] == true)
@@ -609,19 +969,12 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
     if let Some(hit) = lookup.and_then(|result| result.hit) {
         let trace =
             record_provider_completion(cache, &model.id, Usage::default(), None, true).await;
-        let response = if input.stream {
-            crate::chat_stream::cached_stream_response(&hit, created, input.include_usage)
-        } else {
-            completion_response(
-                hit.id,
-                &hit.model,
-                hit.content,
-                Finish::Stop,
-                Usage::default(),
-                created,
-            )
-        };
-        return Ok(completion_headers(response, trace, Some(true), 0));
+        return Ok(ProviderDispatch::CacheHit {
+            model_id: model.id,
+            hit,
+            trace,
+            failover_count,
+        });
     }
     if let Some(limit) = budget {
         let price = configured_prices().get(&model.id).copied().ok_or_else(|| {
@@ -679,7 +1032,6 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
             "The provider rejected the request",
         ));
     }
-    let completion_id = completion_id(created);
     if input.stream {
         let event_stream = response
             .headers()
@@ -691,72 +1043,436 @@ async fn dispatch(body: &Value) -> Result<Response, RouteError> {
             attempt.settle(None);
             return Err(provider_failure());
         }
-        let trace = cache.trace.id();
-        let stream = stream_response(
-            response,
+        return Ok(ProviderDispatch::Streaming(Box::new(ProviderStream {
             model,
             input,
+            response,
             attempt,
-            completion_id,
-            created,
             started,
             cache,
-        );
-        return Ok(completion_headers(stream, trace, cache_miss, 0));
+            cache_miss,
+            failover_count,
+        })));
     }
     let completion = async {
         let document = crate::native_llama::read_json(response, BODY_LIMIT).await?;
         model.protocol.completion(&document).ok()
     }
     .await;
-    let Some((content, finish, usage)) = completion else {
+    let Some(completion) = completion else {
         attempt.settle(None);
         return Err(provider_failure());
     };
     attempt.settle(Some(started.elapsed()));
-    let trace = record_provider_completion(
-        cache,
-        &model.id,
-        usage,
-        (finish == Finish::Stop).then(|| content.clone()),
-        false,
-    )
-    .await;
-    let response = completion_response(completion_id, &model.id, content, finish, usage, created);
-    Ok(completion_headers(response, trace, cache_miss, 0))
+    let cacheable_content = (cache.eligible
+        && completion.finish == Finish::Stop
+        && completion.tool_calls.is_empty()
+        && !completion.content.is_empty())
+    .then(|| completion.content.clone());
+    let trace =
+        record_provider_completion(cache, &model.id, completion.usage, cacheable_content, false)
+            .await;
+    Ok(ProviderDispatch::Completed {
+        model_id: model.id,
+        completion,
+        trace,
+        cache_miss,
+        failover_count,
+    })
 }
 
-fn completion_response(
-    id: String,
-    model: &str,
-    content: String,
-    finish: Finish,
-    usage: Usage,
-    created: i64,
-) -> Response {
-    Json(json!({
-        "id": id,
-        "object": "chat.completion",
-        "created": created,
-        "model": model,
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": finish.as_str()}],
-        "usage": usage.wire(),
-    })).into_response()
+pub(crate) async fn execute_with_auto_or_failover(
+    body: &Value,
+) -> Result<ProviderDispatch, RouteError> {
+    if body["model"] == AUTO_MODEL {
+        let (mut routed, candidates) = resolve_auto_candidates(body).await?;
+        let mut last_error = None;
+        for (attempt_idx, candidate) in candidates.into_iter().enumerate() {
+            if candidate.starts_with("llama/") {
+                continue;
+            }
+            routed["model"] = json!(candidate);
+            match execute_provider(&routed, attempt_idx).await {
+                Ok(dispatch) => return Ok(dispatch),
+                Err(err) if is_retryable_failover(&err) => last_error = Some(err),
+                Err(err) => return Err(err),
+            }
+        }
+        return Err(last_error.unwrap_or_else(|| {
+            unavailable(
+                "NO_ELIGIBLE_MODEL",
+                "No configured model satisfies this routing request",
+            )
+        }));
+    }
+    let primary = body["model"]
+        .as_str()
+        .ok_or_else(unknown_model)?
+        .to_string();
+    let fallbacks = explicit_fallbacks(body)?;
+    if fallbacks.is_empty() {
+        return execute_provider(body, 0).await;
+    }
+    let mut candidates = vec![primary];
+    for fallback in fallbacks {
+        if !candidates.iter().any(|existing| existing == &fallback)
+            && !fallback.starts_with("llama/")
+        {
+            candidates.push(fallback);
+        }
+    }
+    let mut routed = body.clone();
+    let mut last_error = None;
+    for (attempt_idx, candidate) in candidates.into_iter().enumerate() {
+        routed["model"] = json!(candidate);
+        match execute_provider(&routed, attempt_idx).await {
+            Ok(dispatch) => return Ok(dispatch),
+            Err(err) if is_retryable_failover(&err) => last_error = Some(err),
+            Err(err) => return Err(err),
+        }
+    }
+    Err(last_error.unwrap_or_else(provider_failure))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn stream_response(
+async fn dispatch_single(body: &Value, failover_count: usize) -> Result<Response, RouteError> {
+    let created = crate::now_unix_seconds();
+    let include_usage = body["stream_options"]["include_usage"] == true;
+    let streaming = body["stream"] == true;
+    match execute_provider(body, failover_count).await? {
+        ProviderDispatch::CacheHit {
+            model_id,
+            hit,
+            trace,
+            failover_count,
+        } => {
+            let response = if streaming {
+                crate::chat_stream::cached_stream_response(&hit, created, include_usage)
+            } else {
+                completion_response(
+                    hit.id,
+                    &hit.model,
+                    ProviderCompletion {
+                        content: hit.content,
+                        reasoning: hit.reasoning,
+                        tool_calls: Vec::new(),
+                        finish: Finish::Stop,
+                        usage: Usage::default(),
+                    },
+                    created,
+                )
+            };
+            Ok(provider_headers(
+                completion_headers(response, trace, Some(true), 0),
+                &model_id,
+                failover_count,
+            ))
+        }
+        ProviderDispatch::Completed {
+            model_id,
+            completion,
+            trace,
+            cache_miss,
+            failover_count,
+        } => {
+            let response =
+                completion_response(completion_id(created), &model_id, completion, created);
+            Ok(provider_headers(
+                completion_headers(response, trace, cache_miss, 0),
+                &model_id,
+                failover_count,
+            ))
+        }
+        ProviderDispatch::Streaming(stream) => {
+            let ProviderStream {
+                model,
+                input,
+                response,
+                attempt,
+                started,
+                cache,
+                cache_miss,
+                failover_count,
+            } = *stream;
+            let model_id = model.id.clone();
+            let trace = cache.trace.id();
+            let stream = stream_response(
+                response,
+                model,
+                input,
+                attempt,
+                completion_id(created),
+                created,
+                started,
+                cache,
+            );
+            Ok(provider_headers(
+                completion_headers(stream, trace, cache_miss, 0),
+                &model_id,
+                failover_count,
+            ))
+        }
+    }
+}
+
+fn prepare_workbench_provider_body(raw: &Value) -> Result<Value, RouteError> {
+    let turns = raw["messages"]
+        .as_array()
+        .filter(|arr| !arr.is_empty())
+        .ok_or_else(|| invalid_request("messages must be a non-empty array"))?;
+    let mut normalized = Vec::with_capacity(turns.len() + 2);
+    for key in ["systemPrompt", "continuationContext"] {
+        if let Some(text) = raw[key].as_str().filter(|text| !text.trim().is_empty()) {
+            normalized.push(json!({"role": "system", "content": text}));
+        }
+    }
+    for turn in turns {
+        let Some(role) = turn["role"].as_str() else {
+            return Err(invalid_request("A message is missing its role"));
+        };
+        let mut parts: Vec<Value> = Vec::new();
+        if let Some(text) = turn["content"].as_str().filter(|text| !text.is_empty()) {
+            parts.push(json!({"type": "text", "text": text}));
+        } else if let Some(existing) = turn["content"].as_array() {
+            parts.extend(existing.iter().cloned());
+        }
+        if let Some(attachments) = turn["attachments"].as_array() {
+            for att in attachments {
+                if let Some(image_data) = att["imageData"]
+                    .as_str()
+                    .filter(|s| s.starts_with("data:image/"))
+                {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": {"url": image_data},
+                    }));
+                } else if let Some(text) = att["text"].as_str().filter(|s| !s.trim().is_empty()) {
+                    let name = att["name"].as_str().unwrap_or("attachment");
+                    parts.push(json!({
+                        "type": "text",
+                        "text": format!("\n[Attachment: {name}]\n{text}"),
+                    }));
+                }
+            }
+        }
+        let has_image = parts.iter().any(|part| part["type"] == "image_url");
+        let content = if has_image {
+            Value::Array(parts)
+        } else {
+            let text: String = parts
+                .iter()
+                .filter_map(|part| part["text"].as_str())
+                .collect();
+            Value::String(text)
+        };
+        let mut msg = json!({"role": role, "content": content});
+        if let Some(project_id) = turn["projectId"].as_str().filter(|s| !s.is_empty()) {
+            msg["projectId"] = json!(project_id);
+        }
+        normalized.push(msg);
+    }
+    let mut body = json!({
+        "model": raw["model"],
+        "messages": normalized,
+        "stream": raw["stream"] == true,
+    });
+    for key in [
+        "max_tokens",
+        "max_completion_tokens",
+        "temperature",
+        "top_p",
+        "stop",
+        "privacy",
+        "routingPriority",
+        "maxEstimatedCostUsd",
+        "fallbackModels",
+        "projectId",
+        "activeProjectId",
+        "memoryScope",
+        "semanticCacheEnabled",
+        "contextSummary",
+        "context_summary",
+        "localRagEnabled",
+    ] {
+        if let Some(value) = raw.get(key).filter(|v| !v.is_null()) {
+            body[key] = value.clone();
+        }
+    }
+    Ok(body)
+}
+
+/// Serve Workbench `POST /api/chat` when the selected model is a configured
+/// multi-provider model (`openai/*`, `anthropic/*`, `gemini/*`, `vllm/*`,
+/// `ollama/*`, `deepseek/*`) or `route/auto`.
+pub(crate) async fn workbench_chat(raw: &Value, root: &std::path::Path) -> Response {
+    let body = match prepare_workbench_provider_body(raw) {
+        Ok(body) => body,
+        Err((status, Json(err))) => {
+            let message = err["error"]["message"]
+                .as_str()
+                .unwrap_or("Invalid request");
+            let code = err["error"]["code"].as_str().unwrap_or("invalid_payload");
+            return (status, Json(json!({"error": message, "code": code}))).into_response();
+        }
+    };
+    if body["model"] == AUTO_MODEL {
+        let (mut routed, candidates) = match resolve_auto_candidates(&body).await {
+            Ok(resolved) => resolved,
+            Err((status, Json(err))) => {
+                let message = err["error"]["message"]
+                    .as_str()
+                    .unwrap_or("No eligible model");
+                let code = err["error"]["code"].as_str().unwrap_or("NO_ELIGIBLE_MODEL");
+                return (status, Json(json!({"error": message, "code": code}))).into_response();
+            }
+        };
+        let mut last_error: Option<RouteError> = None;
+        for (attempt_idx, candidate) in candidates.into_iter().enumerate() {
+            if candidate.starts_with("llama/") {
+                let mut local_raw = raw.clone();
+                local_raw["model"] = json!(candidate);
+                return crate::native_llama::workbench_chat(&local_raw, root).await;
+            }
+            routed["model"] = json!(candidate);
+            match execute_provider(&routed, attempt_idx).await {
+                Ok(dispatch) => return render_workbench_dispatch(dispatch, raw["stream"] == true),
+                Err(err) if is_retryable_failover(&err) => last_error = Some(err),
+                Err((status, Json(err))) => {
+                    let message = err["error"]["message"].as_str().unwrap_or("Provider error");
+                    let code = err["error"]["code"]
+                        .as_str()
+                        .unwrap_or("PROVIDER_UNAVAILABLE");
+                    return (status, Json(json!({"error": message, "code": code}))).into_response();
+                }
+            }
+        }
+        let (status, Json(err)) = last_error.unwrap_or_else(provider_failure);
+        let message = err["error"]["message"].as_str().unwrap_or("Provider error");
+        let code = err["error"]["code"]
+            .as_str()
+            .unwrap_or("PROVIDER_UNAVAILABLE");
+        return (status, Json(json!({"error": message, "code": code}))).into_response();
+    }
+
+    match execute_with_auto_or_failover(&body).await {
+        Ok(dispatch) => render_workbench_dispatch(dispatch, raw["stream"] == true),
+        Err((status, Json(err))) => {
+            let message = err["error"]["message"].as_str().unwrap_or("Provider error");
+            let code = err["error"]["code"]
+                .as_str()
+                .unwrap_or("PROVIDER_UNAVAILABLE");
+            (status, Json(json!({"error": message, "code": code}))).into_response()
+        }
+    }
+}
+
+fn render_workbench_dispatch(dispatch: ProviderDispatch, streaming: bool) -> Response {
+    match dispatch {
+        ProviderDispatch::CacheHit {
+            model_id,
+            hit,
+            trace,
+            failover_count,
+        } => {
+            let mut diagnostics = json!({
+                "provider": model_id.split('/').next().unwrap_or("provider"),
+                "model": model_id,
+                "failoverCount": failover_count,
+                "semanticCache": {"hit": true, "checked": true},
+            });
+            if let Some(id) = trace {
+                diagnostics["traceId"] = json!(id);
+            }
+            let usage = Usage::default().wire();
+            if !streaming {
+                return Json(json!({
+                    "id": hit.id,
+                    "model": hit.model,
+                    "content": hit.content,
+                    "reasoning": hit.reasoning,
+                    "usage": usage,
+                    "diagnostics": diagnostics,
+                }))
+                .into_response();
+            }
+            let mut accumulator = ChatStreamAccumulator::new();
+            accumulator.observe_id(Some(&json!(hit.id)));
+            accumulator.observe_model(Some(&json!(hit.model)));
+            accumulator.observe_usage(Some(&usage));
+            let mut out = Vec::new();
+            if !hit.reasoning.is_empty() {
+                out.extend(encode_stream_event(
+                    &accumulator.reasoning_delta(&hit.reasoning),
+                ));
+            }
+            out.extend(encode_stream_event(
+                &accumulator.content_delta(&hit.content),
+            ));
+            out.extend(encode_stream_event(&accumulator.done(diagnostics)));
+            ndjson_response(Body::from(out))
+        }
+        ProviderDispatch::Completed {
+            model_id,
+            completion,
+            trace,
+            cache_miss,
+            failover_count,
+        } => {
+            let mut diagnostics = json!({
+                "provider": model_id.split('/').next().unwrap_or("provider"),
+                "model": model_id,
+                "failoverCount": failover_count,
+            });
+            if let Some(id) = trace {
+                diagnostics["traceId"] = json!(id);
+            }
+            if cache_miss == Some(false) {
+                diagnostics["semanticCache"] = json!({"hit": false, "checked": true});
+            }
+            Json(json!({
+                "id": completion_id(crate::now_unix_seconds()),
+                "model": model_id,
+                "content": completion.content,
+                "reasoning": completion.reasoning,
+                "usage": completion.usage.wire(),
+                "diagnostics": diagnostics,
+            }))
+            .into_response()
+        }
+        ProviderDispatch::Streaming(stream) => {
+            let ProviderStream {
+                model,
+                response,
+                attempt,
+                started,
+                cache,
+                cache_miss,
+                failover_count,
+                ..
+            } = *stream;
+            workbench_stream_response(
+                response,
+                model,
+                attempt,
+                started,
+                cache,
+                cache_miss,
+                failover_count,
+            )
+        }
+    }
+}
+
+fn workbench_stream_response(
     response: reqwest::Response,
     model: ProviderModel,
-    input: TextRequest,
     attempt: ProviderAttempt,
-    id: String,
-    created: i64,
     started: Instant,
     cache: ProviderCache,
+    cache_miss: Option<bool>,
+    failover_count: usize,
 ) -> Response {
-    let encoder = StreamChunkEncoder::new(id, created, model.id.clone());
-    let body = async_stream::stream! {
+    let provider_name = model.id.split('/').next().unwrap_or("provider").to_string();
+    let stream = async_stream::stream! {
         let bytes = crate::native_llama::bounded_body(response, BODY_LIMIT);
         futures_util::pin_mut!(bytes);
         let mut decoder = StreamState::default();
@@ -764,7 +1480,8 @@ fn stream_response(
         let mut data = String::new();
         let mut content = String::new();
         let mut bad_stream = false;
-        yield Ok::<Bytes, std::io::Error>(Bytes::from(encoder.role_frame()));
+        let mut accumulator = ChatStreamAccumulator::new();
+        accumulator.observe_model(Some(&json!(model.id)));
         'read: while let Some(chunk) = bytes.next().await {
             let Ok(chunk) = chunk else {
                 bad_stream = true;
@@ -780,22 +1497,36 @@ fn stream_response(
                     break 'read;
                 };
                 let line = line.trim_end_matches(['\r', '\n']);
-                if let Some(content) = line.strip_prefix("data:") {
+                if let Some(chunk_data) = line.strip_prefix("data:") {
                     if !data.is_empty() {
                         data.push('\n');
                     }
-                    data.push_str(content.strip_prefix(' ').unwrap_or(content));
+                    data.push_str(chunk_data.strip_prefix(' ').unwrap_or(chunk_data));
                     if data.len() > EVENT_LIMIT {
                         bad_stream = true;
                         break 'read;
                     }
                 } else if line.is_empty() && !data.is_empty() {
                     match decoder.apply(model.protocol, &data) {
-                        Ok(Some(text)) if !text.is_empty() => {
-                            content.push_str(&text);
-                            yield Ok(Bytes::from(encoder.content_frame(&text)));
+                        Ok(deltas) => {
+                            for delta in deltas {
+                                match delta {
+                                    StreamDelta::Text(text) => {
+                                        content.push_str(&text);
+                                        yield Ok::<Bytes, std::io::Error>(Bytes::from(
+                                            encode_stream_event(&accumulator.content_delta(&text)),
+                                        ));
+                                    }
+                                    StreamDelta::Reasoning(text) => {
+                                        yield Ok(Bytes::from(
+                                            encode_stream_event(&accumulator.reasoning_delta(&text)),
+                                        ));
+                                    }
+                                    StreamDelta::ToolCallStart { .. }
+                                    | StreamDelta::ToolCallArgsDelta { .. } => {}
+                                }
+                            }
                         }
-                        Ok(_) => {}
                         Err(_) => {
                             bad_stream = true;
                             break 'read;
@@ -813,14 +1544,202 @@ fn stream_response(
                 break;
             }
         }
-        let completed = !bad_stream && !content.is_empty()
-            && (decoder.complete || (model.protocol == Protocol::GenerateContent
-                && decoder.finish.is_some() && pending.is_empty() && data.is_empty()));
+        let completed = !bad_stream
+            && !content.is_empty()
+            && (decoder.complete
+                || (model.protocol == Protocol::GenerateContent
+                    && decoder.finish.is_some()
+                    && pending.is_empty()
+                    && data.is_empty()));
         attempt.settle(completed.then(|| started.elapsed()));
         if completed {
             let finish = decoder.finish.unwrap_or(Finish::Stop);
-            record_provider_completion(cache, &model.id, decoder.usage,
-                (finish == Finish::Stop).then_some(content), false).await;
+            let usage_wire = decoder.usage.wire();
+            accumulator.observe_usage(Some(&usage_wire));
+            accumulator.observe_finish_reason(Some(&json!(finish.as_str())));
+            let cacheable = cache.eligible && finish == Finish::Stop;
+            let trace = record_provider_completion(
+                cache,
+                &model.id,
+                decoder.usage,
+                cacheable.then_some(content),
+                false,
+            )
+            .await;
+            let mut diagnostics = json!({
+                "provider": provider_name,
+                "model": model.id,
+                "failoverCount": failover_count,
+            });
+            if let Some(id) = trace {
+                diagnostics["traceId"] = json!(id);
+            }
+            if cache_miss == Some(false) {
+                diagnostics["semanticCache"] = json!({"hit": false, "checked": true});
+            }
+            yield Ok(Bytes::from(encode_stream_event(&accumulator.done(diagnostics))));
+        } else {
+            let message = "The model provider stream ended without a completion";
+            cache.trace.record(Value::Null, false, message.into()).await;
+            yield Ok(Bytes::from(encode_stream_event(&ChatEvent::Error {
+                error: message.to_string(),
+                code: "PROVIDER_UNAVAILABLE".to_string(),
+            })));
+        }
+    };
+    ndjson_response(Body::from_stream(stream))
+}
+
+fn ndjson_response(body: Body) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, STREAM_MEDIA_TYPE),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::HeaderName::from_static("x-accel-buffering"), "no"),
+        ],
+        body,
+    )
+        .into_response()
+}
+
+fn completion_response(
+    id: String,
+    model: &str,
+    completion: ProviderCompletion,
+    created: i64,
+) -> Response {
+    let mut message = if completion.tool_calls.is_empty() {
+        json!({"role": "assistant", "content": completion.content})
+    } else {
+        json!({
+            "role": "assistant",
+            "content": if completion.content.is_empty() { Value::Null } else { json!(completion.content) },
+            "tool_calls": completion.tool_calls.iter().map(crate::provider_protocol::ToolCall::openai_wire).collect::<Vec<_>>(),
+        })
+    };
+    if !completion.reasoning.is_empty() {
+        message["reasoning_content"] = json!(completion.reasoning);
+    }
+    Json(json!({
+        "id": id,
+        "object": "chat.completion",
+        "created": created,
+        "model": model,
+        "choices": [{"index": 0, "message": message, "finish_reason": completion.finish.as_str()}],
+        "usage": completion.usage.wire(),
+    }))
+    .into_response()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_response(
+    response: reqwest::Response,
+    model: ProviderModel,
+    input: ProviderRequest,
+    attempt: ProviderAttempt,
+    id: String,
+    created: i64,
+    started: Instant,
+    cache: ProviderCache,
+) -> Response {
+    let encoder = StreamChunkEncoder::new(id, created, model.id.clone());
+    let body = async_stream::stream! {
+        let bytes = crate::native_llama::bounded_body(response, BODY_LIMIT);
+        futures_util::pin_mut!(bytes);
+        let mut decoder = StreamState::default();
+        let mut pending = Vec::new();
+        let mut data = String::new();
+        let mut content = String::new();
+        let mut saw_tool_calls = false;
+        let mut bad_stream = false;
+        yield Ok::<Bytes, std::io::Error>(Bytes::from(encoder.role_frame()));
+        'read: while let Some(chunk) = bytes.next().await {
+            let Ok(chunk) = chunk else {
+                bad_stream = true;
+                break;
+            };
+            pending.extend_from_slice(&chunk);
+            let mut lines = pending.split_inclusive(|byte| *byte == b'\n');
+            let mut consumed = 0;
+            for line in lines.by_ref().take_while(|line| line.ends_with(b"\n")) {
+                consumed += line.len();
+                let Ok(line) = std::str::from_utf8(line) else {
+                    bad_stream = true;
+                    break 'read;
+                };
+                let line = line.trim_end_matches(['\r', '\n']);
+                if let Some(chunk_data) = line.strip_prefix("data:") {
+                    if !data.is_empty() {
+                        data.push('\n');
+                    }
+                    data.push_str(chunk_data.strip_prefix(' ').unwrap_or(chunk_data));
+                    if data.len() > EVENT_LIMIT {
+                        bad_stream = true;
+                        break 'read;
+                    }
+                } else if line.is_empty() && !data.is_empty() {
+                    match decoder.apply(model.protocol, &data) {
+                        Ok(deltas) => {
+                            for delta in deltas {
+                                match delta {
+                                    StreamDelta::Text(text) => {
+                                        content.push_str(&text);
+                                        yield Ok(Bytes::from(encoder.content_frame(&text)));
+                                    }
+                                    StreamDelta::Reasoning(text) => {
+                                        yield Ok(Bytes::from(encoder.reasoning_frame(&text)));
+                                    }
+                                    StreamDelta::ToolCallStart { index, id, name } => {
+                                        saw_tool_calls = true;
+                                        yield Ok(Bytes::from(
+                                            encoder.tool_call_start_frame(index, &id, &name),
+                                        ));
+                                    }
+                                    StreamDelta::ToolCallArgsDelta { index, arguments } => {
+                                        saw_tool_calls = true;
+                                        yield Ok(Bytes::from(
+                                            encoder.tool_call_args_frame(index, &arguments),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            bad_stream = true;
+                            break 'read;
+                        }
+                    }
+                    if decoder.complete {
+                        break 'read;
+                    }
+                    data.clear();
+                }
+            }
+            pending.drain(..consumed);
+            if pending.len().saturating_add(data.len()) > EVENT_LIMIT {
+                bad_stream = true;
+                break;
+            }
+        }
+        let completed = !bad_stream
+            && (!content.is_empty() || saw_tool_calls)
+            && (decoder.complete
+                || (model.protocol == Protocol::GenerateContent
+                    && decoder.finish.is_some()
+                    && pending.is_empty()
+                    && data.is_empty()));
+        attempt.settle(completed.then(|| started.elapsed()));
+        if completed {
+            let finish = decoder.finish.unwrap_or(Finish::Stop);
+            let cacheable = cache.eligible && finish == Finish::Stop && !saw_tool_calls;
+            record_provider_completion(
+                cache,
+                &model.id,
+                decoder.usage,
+                cacheable.then_some(content),
+                false,
+            )
+            .await;
             yield Ok(Bytes::from(encoder.chunk(json!({}), Some(finish.as_str()))));
             if input.include_usage {
                 yield Ok(Bytes::from(encoder.usage_frame(&decoder.usage.wire())));
@@ -835,7 +1754,7 @@ fn stream_response(
     crate::chat_stream::sse_headers(Body::from_stream(body))
 }
 
-async fn record_provider_completion(
+pub(crate) async fn record_provider_completion(
     cache: ProviderCache,
     model: &str,
     usage: Usage,
@@ -876,7 +1795,7 @@ async fn record_provider_completion(
     .flatten()
 }
 
-fn completion_id(created: i64) -> String {
+pub(crate) fn completion_id(created: i64) -> String {
     use deepseek_policy::entropy::{Entropy, SystemEntropy};
     let suffix = SystemEntropy
         .new_file_id()
@@ -940,4 +1859,40 @@ fn provider_failure() -> RouteError {
         "PROVIDER_UNAVAILABLE",
         "The model provider did not return a valid response",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn custom_origin_requires_opt_in_and_blocks_private_ips() {
+        assert!(provider_origin("https://api.openai.com", Some("api.openai.com")).is_some());
+        assert!(provider_origin("http://127.0.0.1:9000", Some("api.openai.com")).is_some());
+        assert!(provider_origin("https://10.0.0.5", Some("api.openai.com")).is_none());
+        assert!(provider_origin("https://169.254.169.254", Some("api.openai.com")).is_none());
+        let base = Url::parse("https://proxy.example.com/openai").unwrap();
+        assert_eq!(
+            join_origin_path(&base, "/v1/responses").as_str(),
+            "https://proxy.example.com/openai/v1/responses"
+        );
+    }
+
+    #[test]
+    fn workbench_payload_converts_image_attachments_to_multimodal_parts() {
+        let raw = json!({
+            "model": "openai/gpt-5",
+            "systemPrompt": "Be helpful.",
+            "stream": true,
+            "messages": [{
+                "role": "user",
+                "content": "Describe this",
+                "attachments": [{"name": "pic.png", "imageData": "data:image/png;base64,AAAA"}]
+            }]
+        });
+        let converted = prepare_workbench_provider_body(&raw).unwrap();
+        assert_eq!(converted["messages"][0]["role"], "system");
+        assert_eq!(converted["messages"][1]["content"][0]["type"], "text");
+        assert_eq!(converted["messages"][1]["content"][1]["type"], "image_url");
+    }
 }

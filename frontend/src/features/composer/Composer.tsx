@@ -5,6 +5,7 @@ import { useChat } from "../../contexts/ChatContext";
 import { useOverlay } from "../../contexts/OverlayContext";
 import { useProjects } from "../../contexts/ProjectsContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { AUTO_ROUTE_MODEL } from "../../domain/chat/models";
 import { Icon } from "../../shared/ui/Icon";
 import { AttachmentList } from "../attachments/AttachmentList";
 import { ATTACHMENT_ACCEPT } from "../attachments/attachmentMapper";
@@ -21,8 +22,12 @@ export function Composer({ initialPrompt, onInitialPromptUsed }: { initialPrompt
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const busy = chat.state.requestStatus === "streaming";
   const local = composer.local;
-  const retrievalEnabled = local ? settings.localRagEnabled : settings.searchEnabled;
-  const setRetrievalEnabled = local ? settings.setLocalRagEnabled : settings.setSearchEnabled;
+  const externalProvider = composer.externalProvider;
+  const deepseekOnlyDisabled = local || externalProvider;
+  const useLocalRagToggle = local || settings.model === AUTO_ROUTE_MODEL;
+  const retrievalDisabled = externalProvider && !useLocalRagToggle;
+  const retrievalEnabled = useLocalRagToggle ? settings.localRagEnabled : !retrievalDisabled && settings.searchEnabled;
+  const setRetrievalEnabled = useLocalRagToggle ? settings.setLocalRagEnabled : settings.setSearchEnabled;
 
   useEffect(() => {
     if (!initialPrompt) return;
@@ -116,10 +121,10 @@ export function Composer({ initialPrompt, onInitialPromptUsed }: { initialPrompt
           </button>
           <ModelSelector />
           <button
-            className={!local && settings.thinkingEnabled ? "option-button active" : "option-button"}
+            className={!deepseekOnlyDisabled && settings.thinkingEnabled ? "option-button active" : "option-button"}
             type="button"
-            aria-pressed={!local && settings.thinkingEnabled}
-            disabled={local}
+            aria-pressed={!deepseekOnlyDisabled && settings.thinkingEnabled}
+            disabled={deepseekOnlyDisabled}
             onClick={() => settings.setThinkingEnabled(!settings.thinkingEnabled)}
           >
             思考
@@ -128,15 +133,16 @@ export function Composer({ initialPrompt, onInitialPromptUsed }: { initialPrompt
             className={retrievalEnabled ? "option-button active" : "option-button"}
             type="button"
             aria-pressed={retrievalEnabled}
+            disabled={retrievalDisabled}
             onClick={() => setRetrievalEnabled(!retrievalEnabled)}
           >
-            {local ? "本地检索" : "联网"}
+            {useLocalRagToggle ? "本地检索" : "联网"}
           </button>
           <button
-            className={!local && settings.agentMode ? "option-button active" : "option-button"}
+            className={!deepseekOnlyDisabled && settings.agentMode ? "option-button active" : "option-button"}
             type="button"
-            aria-pressed={!local && settings.agentMode}
-            disabled={local}
+            aria-pressed={!deepseekOnlyDisabled && settings.agentMode}
+            disabled={deepseekOnlyDisabled}
             onClick={() => settings.setAgentMode(!settings.agentMode)}
           >
             多 Agent

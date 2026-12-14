@@ -2,6 +2,8 @@ import { useState } from "react";
 
 import { useOverlay } from "../../contexts/OverlayContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { formatModelLabel } from "../../domain/chat/models";
+import type { PrivacyMode, RoutingPriority } from "../../domain/chat/types";
 import { Icon } from "../../shared/ui/Icon";
 
 export function ConnectionSettingsDrawer() {
@@ -11,6 +13,7 @@ export function ConnectionSettingsDrawer() {
   if (overlay.activeOverlay !== "settings") return null;
   const hasGeneration = Boolean(settings.apiKey.trim() || settings.runtime?.hasServerKey);
   const hasSearch = Boolean(settings.tavilyApiKey.trim() || settings.runtime?.hasSearch);
+  const configuredProviders = settings.runtime?.providers?.models ?? [];
 
   return (
     <section className="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="connection-settings-title">
@@ -51,6 +54,28 @@ export function ConnectionSettingsDrawer() {
         临时显示密钥
       </label>
       <label className="credential-field">
+        <span>智能路由策略（route/auto）</span>
+        <select
+          id="reactRoutingPrioritySelect"
+          value={settings.routingPriority}
+          onChange={(event) => settings.setRoutingPriority(event.target.value as RoutingPriority)}
+        >
+          <option value="cost">成本优先</option>
+          <option value="latency">延迟优先</option>
+        </select>
+      </label>
+      <label className="credential-field">
+        <span>隐私与路由边界</span>
+        <select
+          id="reactPrivacyModeSelect"
+          value={settings.privacyMode}
+          onChange={(event) => settings.setPrivacyMode(event.target.value as PrivacyMode)}
+        >
+          <option value="cloud_allowed">允许云端模型</option>
+          <option value="local_only">仅限本地推理</option>
+        </select>
+      </label>
+      <label className="credential-field">
         <span>多 Agent 执行方式</span>
         <select
           id="reactAgentPresetSelect"
@@ -75,6 +100,22 @@ export function ConnectionSettingsDrawer() {
       <div className="connection-status-grid">
         <div><span className={hasGeneration ? "status-ok" : "status-warn"} />普通对话：{hasGeneration ? "可用" : "待配置"}</div>
         <div><span className={hasSearch ? "status-ok" : "status-warn"} />联网搜索：{hasSearch ? "可用" : "未配置"}</div>
+        {configuredProviders.map((provider) => {
+          const healthy = provider.ready && provider.circuit === "closed";
+          const label = !provider.ready
+            ? "待配置"
+            : provider.circuit === "open"
+              ? "熔断中"
+              : provider.latencyMs != null
+                ? `可用 (${Math.round(provider.latencyMs)}ms)`
+                : "可用";
+          return (
+            <div key={provider.id}>
+              <span className={healthy ? "status-ok" : "status-warn"} />
+              {formatModelLabel(provider.id)}：{label}
+            </div>
+          );
+        })}
       </div>
       {settings.error && <p className="message-error" role="alert">服务端配置读取失败：{settings.error}</p>}
       <button className="drawer-done" type="button" onClick={overlay.closeOverlay}>完成</button>

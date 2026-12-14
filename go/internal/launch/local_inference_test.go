@@ -17,6 +17,71 @@ func TestProductionPlanLoadsVerifiedLocalModelPackAndScopesCredentials(t *testin
 			checkVerifiedLocalModelPack(t, packName)
 		})
 	}
+	t.Run("additional-chat-and-idle-gpu-settings", func(t *testing.T) {
+		root := t.TempDir()
+		layout := Layout{BinDir: root}
+		serverDigest := writeLocalModelFixture(t,
+			filepath.Join(root, platformBinaryCandidates("llama-server")[0]), "server fixture")
+		chatDigest := writeLocalModelFixture(t, filepath.Join(root, "chat-fast.gguf"), "fast-chat")
+		extraDigest := writeLocalModelFixture(t, filepath.Join(root, "chat-large.gguf"), "large-chat")
+		profile := localInferenceProfile{
+			SchemaVersion: 1,
+			ServerSHA256:  serverDigest,
+			Chat: &localModel{
+				File: "chat-fast.gguf", Alias: "llama/fast", SHA256: chatDigest,
+				GPULayers: 16, SleepIdleSeconds: 180,
+			},
+			AdditionalChat: []localModel{
+				{
+					File: "chat-large.gguf", Alias: "llama/large", SHA256: extraDigest,
+					ContextTokens: 8192, GPULayers: 32, SleepIdleSeconds: 300,
+				},
+			},
+		}
+		manifest, err := json.Marshal(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, "local-inference.json")
+		if err := os.WriteFile(path, manifest, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		processes, gatewayEnv, err := localInferenceProcesses(layout, "127.0.0.1:8000", []string{localInferenceProfileKey + "=" + path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(processes) != 2 || processes[1].Name != localChatProcess+"-2" || !isLocalModelProcess(processes[1].Name) {
+			t.Fatalf("unexpected additional chat processes: %+v", processes)
+		}
+		if launchEnvironmentValue(processes[0].Env, "LLAMA_ARG_N_GPU_LAYERS") != "16" ||
+			launchEnvironmentValue(processes[0].Env, "LLAMA_ARG_SLEEP_IDLE_SECONDS") != "180" ||
+			launchEnvironmentValue(processes[1].Env, "LLAMA_ARG_N_GPU_LAYERS") != "32" ||
+			launchEnvironmentValue(processes[1].Env, "LLAMA_ARG_SLEEP_IDLE_SECONDS") != "300" {
+			t.Fatalf("missing GPU or idle sleep arguments: %v / %v", processes[0].Env, processes[1].Env)
+		}
+		var extras []gatewayLocalModelEntry
+		if err := json.Unmarshal([]byte(launchEnvironmentValue(gatewayEnv, "EDGE_LOCAL_MODELS")), &extras); err != nil {
+			t.Fatalf("invalid EDGE_LOCAL_MODELS JSON: %v", err)
+		}
+		if len(extras) != 1 || extras[0].Alias != "llama/large" || extras[0].BaseURL != "http://127.0.0.1:8084" ||
+			extras[0].ContextTokens != 8192 || len(extras[0].Token) != 64 ||
+			extras[0].Token != launchEnvironmentValue(processes[1].Env, "LLAMA_API_KEY") {
+			t.Fatalf("unexpected EDGE_LOCAL_MODELS entry: %+v", extras)
+		}
+		// Additional-chat-only manifest still enables llama_server in gatewayEnv.
+		profile.Chat = nil
+		manifest, err = json.Marshal(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, manifest, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, onlyExtraEnv, err := localInferenceProcesses(layout, "127.0.0.1:8000", []string{localInferenceProfileKey + "=" + path})
+		if err != nil || launchEnvironmentValue(onlyExtraEnv, "EDGE_INFERENCE_ENABLED") != "1" {
+			t.Fatalf("additional-only manifest failed: err=%v env=%v", err, onlyExtraEnv)
+		}
+	})
 }
 
 func checkVerifiedLocalModelPack(t *testing.T, packName string) {
@@ -198,6 +263,15 @@ func TestLocalModelPlanRejectsUnverifiedAssetsAndInvalidRoles(t *testing.T) {
 		{"malformed digest", func(profile *localInferenceProfile, _ *Layout) {
 			profile.Embeddings.SHA256 = "bad"
 		}, "expected a SHA-256 digest"},
+		{"invalid gpu layers", func(profile *localInferenceProfile, _ *Layout) {
+			profile.Embeddings.GPULayers = -1
+		}, "invalid GPU layer or idle sleep"},
+		{"invalid idle sleep", func(profile *localInferenceProfile, _ *Layout) {
+			profile.Embeddings.SleepIdleSeconds = 100_000
+		}, "invalid GPU layer or idle sleep"},
+		{"duplicate alias", func(profile *localInferenceProfile, _ *Layout) {
+			profile.AdditionalChat = []localModel{*profile.Embeddings}
+		}, "duplicates model alias"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()

@@ -116,6 +116,10 @@ impl NativeEmbeddings {
         )
     }
 
+    pub(crate) fn model(&self) -> &str {
+        &self.model
+    }
+
     pub(crate) fn dimensions(&self) -> usize {
         self.dimensions
     }
@@ -161,6 +165,10 @@ impl NativeReranker {
             token,
             model: model.to_string(),
         }))
+    }
+
+    pub(crate) fn model(&self) -> &str {
+        &self.model
     }
 
     pub(crate) fn rank(

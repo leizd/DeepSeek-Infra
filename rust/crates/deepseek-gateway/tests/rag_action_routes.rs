@@ -474,3 +474,162 @@ async fn local_dense_rag_reindexes_passages_and_reranks_the_mcp_search_tool() {
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["code"], "LOCAL_RAG_REINDEX_REQUIRED");
 }
+
+#[tokio::test]
+async fn local_dense_rag_incremental_reindex_and_hybrid_bm25_boost() {
+    use axum::routing::post;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    let _lock = EnvLock::acquire();
+    let root = tempfile::tempdir().unwrap();
+    let (_static_root, _env, app) = build_app(root.path());
+    let cache = root.path().join(".file-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let write_doc = |id: &str, name: &str, text: &str| {
+        std::fs::write(
+            cache.join(format!("{id}.json")),
+            serde_json::to_vec(&json!({
+                "id": id,
+                "name": name,
+                "kind": "markdown",
+                "chunks": [{"index": 0, "text": text, "lineStart": 1, "lineEnd": 1}],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    };
+    write_doc(
+        "doc_a",
+        "ops.md",
+        "Generic operational notes for cluster setup.",
+    );
+    write_doc(
+        "doc_b",
+        "errors.md",
+        "Error code ERR_FENCE_MISMATCH_409 indicates stale execution epoch.",
+    );
+
+    let embed_calls = Arc::new(AtomicUsize::new(0));
+    let model = axum::Router::new().route(
+        "/v1/embeddings",
+        post({
+            let embed_calls = embed_calls.clone();
+            move |axum::Json(body): axum::Json<Value>| {
+                let embed_calls = embed_calls.clone();
+                async move {
+                    embed_calls.fetch_add(1, Ordering::Relaxed);
+                    // Return identical dense vectors so BM25 + exact-match RRF breaks the tie.
+                    let vectors: Vec<Value> = body["input"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .enumerate()
+                        .map(|(index, _)| {
+                            let mut emb = vec![0.0; 16];
+                            emb[0] = 1.0;
+                            json!({"index": index, "embedding": emb})
+                        })
+                        .collect();
+                    axum::Json(json!({"model": "llama/hybrid-embed", "data": vectors}))
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let loopback = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, model).await.unwrap() });
+
+    let _models = EnvGuard::set(&[
+        ("DEEPSEEK_RUNTIME_MODE", "python_disabled".to_string()),
+        ("LOCAL_RAG_EMBEDDING_PROVIDER", "llama_server".to_string()),
+        (
+            "LOCAL_RAG_EMBEDDING_MODEL",
+            "llama/hybrid-embed".to_string(),
+        ),
+        ("LOCAL_RAG_EMBEDDING_DIMENSIONS", "16".to_string()),
+        ("LOCAL_RAG_EMBEDDING_MODEL_SHA256", "d".repeat(64)),
+        ("LOCAL_RAG_LLAMA_BASE_URL", loopback),
+        ("LOCAL_RAG_RERANKER_BASE_URL", String::new()),
+        ("LOCAL_RAG_RERANKER_MODEL", String::new()),
+    ]);
+
+    // 1. Initial reindex embeds both chunks.
+    let (status, body) = call_rag(
+        &app,
+        "POST",
+        "/api/rag/reindex",
+        Some(json!({"action": "reindex"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["nativeSync"]["incremental"], false);
+    assert_eq!(body["nativeSync"]["embeddedVectors"], 2);
+    assert_eq!(body["nativeSync"]["reusedVectors"], 0);
+    assert_eq!(body["localRag"]["incremental"], true);
+    assert_eq!(body["localRag"]["hybridSearch"], "local_bm25+dense");
+    let calls_after_first = embed_calls.load(Ordering::Relaxed);
+    assert_eq!(calls_after_first, 1);
+
+    // 2. Second reindex reuses unchanged digests with zero embedding calls.
+    let (status, body) = call_rag(
+        &app,
+        "POST",
+        "/api/rag/reindex",
+        Some(json!({"action": "reindex"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["nativeSync"]["incremental"], true);
+    assert_eq!(body["nativeSync"]["reusedVectors"], 2);
+    assert_eq!(body["nativeSync"]["embeddedVectors"], 0);
+    assert_eq!(embed_calls.load(Ordering::Relaxed), calls_after_first);
+
+    // 3. Add one doc and remove one doc -> incremental sync embeds 1 and prunes 1.
+    std::fs::remove_file(cache.join("doc_a.json")).unwrap();
+    write_doc(
+        "doc_c",
+        "backup.md",
+        "Age encryption streams ciphertext blocks.",
+    );
+    let (status, body) = call_rag(
+        &app,
+        "POST",
+        "/api/rag/reindex",
+        Some(json!({"action": "reindex"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["nativeSync"]["incremental"], true);
+    assert_eq!(body["nativeSync"]["reusedVectors"], 1);
+    assert_eq!(body["nativeSync"]["embeddedVectors"], 1);
+    assert_eq!(body["nativeSync"]["prunedVectors"], 1);
+
+    // 4. Hybrid BM25+dense RRF puts exact error-code match first despite identical dense vectors.
+    let (status, body) = call_rag(
+        &app,
+        "POST",
+        "/api/rag/eval",
+        Some(json!({
+            "k": 1,
+            "cases": [{"query": "ERR_FENCE_MISMATCH_409", "relevant": ["doc_b"]}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["eval"]["recallAtK"], 1.0);
+    assert_eq!(body["eval"]["details"][0]["topSourceIds"], json!(["doc_b"]));
+
+    // 5. Explicit `rebuild` forces full re-embedding.
+    let (status, body) = call_rag(
+        &app,
+        "POST",
+        "/api/rag/reindex",
+        Some(json!({"action": "rebuild"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["nativeSync"]["incremental"], false);
+    assert_eq!(body["nativeSync"]["reusedVectors"], 0);
+    assert_eq!(body["nativeSync"]["embeddedVectors"], 2);
+}

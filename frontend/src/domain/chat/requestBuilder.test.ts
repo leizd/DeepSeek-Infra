@@ -179,6 +179,51 @@ describe("buildChatPayload", () => {
     const plain = message("user", "x");
     expect(applyProjectContext(plain, {})).toBe(plain);
   });
+
+  it("strips DeepSeek credentials on multi-provider models while keeping images and routing metadata", () => {
+    const outgoing: ChatMessage = {
+      ...message("user", "分析这张架构图"),
+      attachments: [
+        {
+          name: "arch.png",
+          kind: "image",
+          fileId: "img-arch",
+          imagePreview: "data:image/png;base64,AAAA",
+        },
+      ],
+    };
+    const openaiPayload = buildChatPayload([], outgoing, {
+      ...settings,
+      model: "openai/gpt-5",
+      apiKey: "sk-deepseek-secret",
+      tavilyApiKey: "tvly-secret",
+      thinkingEnabled: true,
+      searchEnabled: true,
+      memoryEnabled: true,
+      routingPriority: "latency",
+    });
+    expect(openaiPayload.model).toBe("openai/gpt-5");
+    expect(openaiPayload).not.toHaveProperty("apiKey");
+    expect(openaiPayload).not.toHaveProperty("tavilyApiKey");
+    expect(openaiPayload.thinkingEnabled).toBe(false);
+    expect(openaiPayload.searchEnabled).toBe(false);
+    expect(openaiPayload.routingPriority).toBeUndefined();
+    expect((openaiPayload.messages[0] as { attachments?: { imageData?: string }[] }).attachments?.[0]?.imageData).toBe(
+      "data:image/png;base64,AAAA",
+    );
+
+    const autoPayload = buildChatPayload([], message("user", "routing check"), {
+      ...settings,
+      model: "route/auto",
+      routingPriority: "latency",
+      privacy: "local_only",
+      localRagEnabled: true,
+    });
+    expect(autoPayload.model).toBe("route/auto");
+    expect(autoPayload.routingPriority).toBe("latency");
+    expect(autoPayload.privacy).toBe("local_only");
+    expect(autoPayload.localRagEnabled).toBe(true);
+  });
 });
 
 describe("buildRegenerationPayload", () => {

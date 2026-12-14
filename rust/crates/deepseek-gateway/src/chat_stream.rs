@@ -381,6 +381,39 @@ impl StreamChunkEncoder {
         self.chunk(json!({"content": text}), None)
     }
 
+    /// Reasoning/thinking delta frame.
+    pub(crate) fn reasoning_frame(&self, text: &str) -> Vec<u8> {
+        self.chunk(json!({"reasoning_content": text}), None)
+    }
+
+    /// Opening delta frame for a streamed function tool call.
+    pub(crate) fn tool_call_start_frame(&self, index: usize, id: &str, name: &str) -> Vec<u8> {
+        self.chunk(
+            json!({
+                "tool_calls": [{
+                    "index": index,
+                    "id": id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": ""}
+                }]
+            }),
+            None,
+        )
+    }
+
+    /// Incremental JSON arguments fragment for a streamed function tool call.
+    pub(crate) fn tool_call_args_frame(&self, index: usize, arguments: &str) -> Vec<u8> {
+        self.chunk(
+            json!({
+                "tool_calls": [{
+                    "index": index,
+                    "function": {"arguments": arguments}
+                }]
+            }),
+            None,
+        )
+    }
+
     pub(crate) fn usage_frame(&self, usage: &Value) -> Vec<u8> {
         sse_frame_json(
             &json!({
