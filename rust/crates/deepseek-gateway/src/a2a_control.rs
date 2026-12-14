@@ -390,21 +390,23 @@ async fn execute(
         }
     };
     let started = std::time::Instant::now();
-    let run = a2a_runner::run_native_a2a_with_history(&agent, &text, &prior_history);
-    tokio::pin!(run);
-    let mut renew = tokio::time::interval(Duration::from_secs(5));
-    renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    renew.tick().await;
-    let outcome = loop {
-        tokio::select! {
-            result = &mut run => break result,
-            _ = renew.tick() => {
-                match client.renew(execution.clone()).await {
-                    Ok(reply) if reply.get_ref().state == "canceling" => break Err("canceled".to_string()),
-                    Ok(_) => {},
-                    // Loss of Go authority cancels further native execution. The
-                    // durable lease determines recovery; never resubmit the task.
-                    Err(_) => return,
+    let outcome = {
+        let run = a2a_runner::run_native_a2a_with_history(&agent, &text, &prior_history);
+        tokio::pin!(run);
+        let mut renew = tokio::time::interval(Duration::from_secs(5));
+        renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        renew.tick().await;
+        loop {
+            tokio::select! {
+                result = &mut run => break result,
+                _ = renew.tick() => {
+                    match client.renew(execution.clone()).await {
+                        Ok(reply) if reply.get_ref().state == "canceling" => break Err("canceled".to_string()),
+                        Ok(_) => {},
+                        // Loss of Go authority cancels further native execution. The
+                        // durable lease determines recovery; never resubmit the task.
+                        Err(_) => return,
+                    }
                 }
             }
         }

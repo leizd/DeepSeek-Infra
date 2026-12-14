@@ -187,8 +187,11 @@ async fn legacy_post(
     let Some(result) = mcp_hub::handle_mcp_message_async(message).await else {
         return StatusCode::ACCEPTED.into_response();
     };
-    let version = single_header(headers, VERSION_HEADER)
-        .filter(|value| SUPPORTED_LEGACY_VERSIONS.contains(value))
+    let requested = single_header(headers, VERSION_HEADER);
+    let version: &'static str = SUPPORTED_LEGACY_VERSIONS
+        .iter()
+        .copied()
+        .find(|candidate| Some(*candidate) == requested)
         .unwrap_or(mcp_hub::MCP_PROTOCOL_VERSION);
     let version_header = HeaderName::from_static(VERSION_HEADER);
     let version_value = HeaderValue::from_static(version);
