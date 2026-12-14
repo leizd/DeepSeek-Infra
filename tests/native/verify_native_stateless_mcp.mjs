@@ -82,10 +82,21 @@ export async function startStatelessFixture(server) {
     await rm(workspace, { recursive: true, force: true });
   };
   const environment = { PATH: process.env.PATH };
-  const target = `tests/${marker}.py`;
+  const target = `tests/${marker}.txt`;
+  const program = path.join(workspace, "check-input.mjs");
   try {
     await mkdir(path.join(workspace, "tests"));
-    await writeFile(path.join(workspace, target), "# Task argument used by the native echo fixture.\n");
+    await writeFile(path.join(workspace, target), marker);
+    // Check the actual target received by the broker's child process. A bare
+    // command-line echo previously let invented test outcomes pass unnoticed.
+    await writeFile(program, `#!/usr/bin/env node
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const input = readFileSync(process.argv[4], "utf8");
+console.log("Read the ${marker} file");
+assert.equal(input, "${marker}");
+console.log("Verified the ${marker} contents");
+`, { mode: 0o700 });
     children.push(start("redis-server", ["--bind", "127.0.0.1", "--port", String(redisPort), "--save", "", "--appendonly", "no"], environment));
     await waitFor(redisReady, "Redis");
     children.push(start(server, [], {
@@ -96,7 +107,7 @@ export async function startStatelessFixture(server) {
       MCP_PORT: new URL(brokerOrigin).port,
       MCP_AUTH_TOKEN: serviceToken,
       MCP_WORKSPACE_ROOT: workspace,
-      MCP_TASK_PROGRAM: "/bin/echo",
+      MCP_TASK_PROGRAM: program,
     }));
     await waitFor(async () => {
       const response = await fetch(`${brokerOrigin}/readyz`, { signal: AbortSignal.timeout(1000) })
@@ -133,7 +144,8 @@ async function verifyExchange({ client, serviceToken, target, sample }) {
     return task.status !== "queued" && task.status !== "running";
   }, "the durable test log");
   assert.equal(task.status, "succeeded");
-  assert.ok(task.stdout.includes(marker));
+  const lines = task.stdout.trim().split("\n");
+  assert.deepEqual(lines, [`Read the ${marker} file`, `Verified the ${marker} contents`]);
 
   const { tools } = await client.listTools();
   assert.ok(tools.some(({ name }) => name === summaryTool));
@@ -156,9 +168,9 @@ async function verifyExchange({ client, serviceToken, target, sample }) {
   });
   client.setRequestHandler("sampling/createMessage", async ({ params }) => {
     assert.ok(share && interactions.at(-1) === "elicitation");
-    assert.ok(params.messages[0].content.text.includes(marker));
+    assert.equal(params.messages[0].content.text, lines.map((line, i) => `${i + 1}: ${line}`).join("\n"));
     assert.ok(params.systemPrompt.includes(task.status));
-    assert.ok(params.maxTokens <= 128);
+    assert.equal(params.maxTokens, 16);
     interactions.push("sampling");
     answer = await sample(params);
     assert.ok(answer.content.text.trim());
@@ -176,9 +188,14 @@ async function verifyExchange({ client, serviceToken, target, sample }) {
   assert.equal(facts.taskId, taskId);
   assert.equal(facts.taskStatus, task.status);
   assert.equal(facts.summarySource, "client_sampling", `Unexpected summary fallback: ${facts.omittedReason}`);
-  assert.equal(finished.content[0].text, answer.content.text);
+  assert.equal(answer.stopReason, "endTurn");
+  assert.match(answer.content.text, /^[12]\.?$/u);
+  assert.equal(facts.selectedLine, Number(answer.content.text));
+  const quote = JSON.stringify(lines[facts.selectedLine - 1]);
+  assert.equal(finished.content[0].text,
+    `The task runner reported "${task.status}". Selected log line ${facts.selectedLine} reads ${quote}.`);
   assert.ok(finished.content[0].text.length <= 1024);
   return { taskId, durableBackend: "redis", consentDeclineVerified: true, consentBeforeSampling: true,
     taskStatus: facts.taskStatus, summarySource: facts.summarySource, stopReason: answer.stopReason,
-    summary: finished.content[0].text };
+    selectedLine: facts.selectedLine, selectedText: lines[facts.selectedLine - 1], summary: finished.content[0].text };
 }

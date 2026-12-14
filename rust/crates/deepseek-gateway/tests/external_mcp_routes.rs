@@ -659,7 +659,7 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
     assert_eq!(sampling["method"], "sampling/createMessage", "{body}");
     assert_eq!(
         sampling["params"]["messages"][0]["content"]["text"],
-        "three tests passed"
+        "1: three tests passed"
     );
     assert!(
         sampling["params"]["systemPrompt"]
@@ -667,11 +667,11 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
             .unwrap()
             .contains("succeeded")
     );
-    assert_eq!(sampling["params"]["maxTokens"], 128);
+    assert_eq!(sampling["params"]["maxTokens"], 16);
     let mut sampled = summary_request;
     sampled["requestState"] = body["result"]["requestState"].clone();
     sampled["inputResponses"] = json!({"client_summary":{
-        "role":"assistant","content":{"type":"text","text":"All three tests passed."},"model":"fixture"
+        "role":"assistant","content":{"type":"text","text":"1"},"model":"fixture"
     }});
     let mut repeated = sampled.clone();
     repeated["inputResponses"]["client_summary"]["content"]["text"] =
@@ -684,6 +684,28 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
     assert_eq!(facts["summarySource"], "task_status");
     assert_eq!(facts["omittedReason"], "repetitive");
 
+    // A fluent but invented failure came back from an actual small GGUF model.
+    let mut invented = sampled.clone();
+    invented["inputResponses"]["client_summary"]["content"]["text"] =
+        json!("The test log indicates that the test suite failed.");
+    let response = call("tools/call", invented).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let fallback: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        fallback["result"]["structuredContent"]["omittedReason"],
+        "invalid_selection"
+    );
+    assert_eq!(
+        fallback["result"]["structuredContent"]["taskStatus"],
+        "succeeded"
+    );
+    assert!(
+        !fallback["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("failed")
+    );
+
     let response = call("tools/call", sampled).await.unwrap();
     let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
@@ -692,9 +714,10 @@ async fn modern_hub_exposes_the_authenticated_stateless_service() {
         body["result"]["structuredContent"]["summarySource"],
         "client_sampling"
     );
+    assert_eq!(body["result"]["structuredContent"]["selectedLine"], 1);
     assert_eq!(
         body["result"]["content"][0]["text"],
-        "All three tests passed."
+        "The task runner reported \"succeeded\". Selected log line 1 reads \"three tests passed\"."
     );
     server.abort();
 }
