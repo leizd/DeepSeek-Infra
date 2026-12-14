@@ -9,6 +9,7 @@ use crate::{
 use axum::{
     Json,
     body::Body,
+    http::{HeaderName, HeaderValue},
     response::{IntoResponse, Response},
 };
 use deepseek_policy::{
@@ -118,7 +119,25 @@ pub async fn handle_bytes(body: &[u8], agent_id: &str) -> Response {
     handle_versioned(body, agent_id, "http://127.0.0.1:8000", Wire::V03).await
 }
 
+fn with_version_header(mut response: Response, wire: Wire) -> Response {
+    response.headers_mut().insert(
+        HeaderName::from_static("a2a-version"),
+        HeaderValue::from_static(wire.version_header()),
+    );
+    response
+}
+
 pub(super) async fn handle_versioned(
+    body: &[u8],
+    agent_id: &str,
+    base_url: &str,
+    wire: Wire,
+) -> Response {
+    let response = handle_versioned_inner(body, agent_id, base_url, wire).await;
+    with_version_header(response, wire)
+}
+
+async fn handle_versioned_inner(
     body: &[u8],
     agent_id: &str,
     base_url: &str,
@@ -143,6 +162,12 @@ pub(super) async fn handle_versioned(
     let stream = a2a_stream::is_stream_request(&message);
     if !stream && message["jsonrpc"] != "2.0" {
         return Json(a2a_hub::handle_a2a_message(&message, agent_id, base_url)).into_response();
+    }
+    if method == "agent/getAuthenticatedExtendedCard" {
+        return match a2a_hub::agent_card(agent_id, base_url) {
+            Ok(card) => Json(result(&id, wire.card(card))).into_response(),
+            Err(detail) => Json(error(&id, -32001, &detail)).into_response(),
+        };
     }
     if !matches!(
         method,
@@ -216,11 +241,12 @@ pub(super) async fn handle_versioned(
             Err(status) => return error_response(rpc_error(&id, status), stream),
         };
         let task_id = task["id"].as_str().expect("validated task id").to_string();
+        let task_context_id = task["contextId"].as_str().unwrap_or("").to_string();
         if task["status"]["state"] == "submitted" {
             let execution_client = client.clone();
             let submitted_id = task_id.clone();
             tokio::spawn(async move {
-                execute(execution_client, submitted_id, agent, text).await;
+                execute(execution_client, submitted_id, agent, task_context_id, text).await;
             });
         }
         if stream {
@@ -249,7 +275,14 @@ pub(super) async fn handle_versioned(
             .filter(|n| *n != 0)
             .unwrap_or(20)
             .clamp(1, 200) as i32;
-        match client.list(A2aListFilter { limit }).await {
+        let filter_context = params
+            .get("contextId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let history_length = params.get("historyLength").and_then(Value::as_i64);
+        let fetch_limit = if filter_context.is_some() { 200 } else { limit };
+        match client.list(A2aListFilter { limit: fetch_limit }).await {
             Ok(reply) => match reply
                 .into_inner()
                 .tasks
@@ -257,7 +290,17 @@ pub(super) async fn handle_versioned(
                 .map(public_task)
                 .collect::<Result<Vec<_>, _>>()
             {
-                Ok(tasks) => Json(result(&id, json!({"tasks":tasks}))).into_response(),
+                Ok(tasks) => {
+                    let filtered: Vec<Value> = tasks
+                        .into_iter()
+                        .filter(|task| {
+                            filter_context.is_none_or(|ctx| task["contextId"].as_str() == Some(ctx))
+                        })
+                        .take(limit as usize)
+                        .map(|task| wire.task(a2a_hub::public_task(&task, history_length)))
+                        .collect();
+                    Json(result(&id, json!({"tasks": filtered}))).into_response()
+                }
                 Err(status) => error_response(rpc_error(&id, status), false),
             },
             Err(status) => error_response(rpc_error(&id, status), false),
@@ -311,15 +354,43 @@ async fn wait_for_task(client: &mut Client, mut task: Value) -> Result<Value, St
     Ok(task)
 }
 
-async fn execute(mut client: Client, task_id: String, agent: String, text: String) {
-    let claim = match client.claim(A2aTaskRef { task_id }).await {
+async fn execute(
+    mut client: Client,
+    task_id: String,
+    agent: String,
+    context_id: String,
+    text: String,
+) {
+    let claim = match client
+        .claim(A2aTaskRef {
+            task_id: task_id.clone(),
+        })
+        .await
+    {
         Ok(reply) => reply.into_inner(),
         Err(_) => return,
     };
     let Some(execution) = claim.execution else {
         return;
     };
-    let run = a2a_runner::run_native_a2a(&agent, &text);
+    let prior_history = if context_id.trim().is_empty() {
+        Vec::new()
+    } else {
+        match client.list(A2aListFilter { limit: 50 }).await {
+            Ok(reply) => {
+                let tasks: Vec<Value> = reply
+                    .into_inner()
+                    .tasks
+                    .into_iter()
+                    .filter_map(|snap| public_task(snap).ok())
+                    .collect();
+                a2a_hub::extract_context_history(&tasks, &agent, &context_id, &task_id)
+            }
+            Err(_) => Vec::new(),
+        }
+    };
+    let started = std::time::Instant::now();
+    let run = a2a_runner::run_native_a2a_with_history(&agent, &text, &prior_history);
     tokio::pin!(run);
     let mut renew = tokio::time::interval(Duration::from_secs(5));
     renew.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -338,6 +409,12 @@ async fn execute(mut client: Client, task_id: String, agent: String, text: Strin
             }
         }
     };
+    let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
+    let (status_str, out_val, err_str) = match &outcome {
+        Ok(answer) => ("completed", json!({"output": answer}), String::new()),
+        Err(error) if error == "canceled" => ("canceled", Value::Null, error.clone()),
+        Err(error) => ("failed", Value::Null, error.clone()),
+    };
     let (content, failure) = match outcome {
         Ok(text) => (text, String::new()),
         Err(error) => (String::new(), error),
@@ -352,6 +429,33 @@ async fn execute(mut client: Client, task_id: String, agent: String, text: Strin
             failure,
         })
         .await;
+    let root = crate::data_routes::workspace_root();
+    let trace_task_id = task_id;
+    let trace_agent = agent;
+    let trace_ctx = context_id;
+    let trace_text = text;
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::trace_writer::record_complete_trace(
+            &root,
+            crate::trace_writer::TraceRecordInput {
+                kind: "a2a",
+                title: &format!("a2a:{trace_agent}"),
+                status: status_str,
+                duration_ms,
+                metadata: &json!({
+                    "taskId": trace_task_id,
+                    "agentId": trace_agent,
+                    "contextId": trace_ctx,
+                }),
+                span_name: &format!("a2a.{trace_agent}"),
+                span_kind: "a2a_task",
+                input: &json!({"agentId": trace_agent, "contextId": trace_ctx, "text": trace_text}),
+                output: &out_val,
+                error: &err_str,
+            },
+        );
+    })
+    .await;
 }
 
 fn stream_task(mut client: Client, id: Value, task: Value, after: i64, wire: Wire) -> Response {

@@ -31,7 +31,9 @@ const KNOWN_CAPABILITIES: [&str; 6] = [
 ];
 
 pub fn router() -> Router {
-    Router::new().route("/api/mcp", any(dispatch))
+    Router::new()
+        .route("/api/mcp", any(dispatch))
+        .route("/api/mcp/interop", any(dispatch_interop))
 }
 
 async fn dispatch(method: Method, _headers: HeaderMap, _body: Bytes) -> Response {
@@ -39,6 +41,68 @@ async fn dispatch(method: Method, _headers: HeaderMap, _body: Bytes) -> Response
         return status_response(method).await;
     }
     method_not_allowed()
+}
+
+async fn dispatch_interop(method: Method) -> Response {
+    if method != Method::GET && method != Method::HEAD {
+        return method_not_allowed();
+    }
+    if method == Method::HEAD {
+        return StatusCode::OK.into_response();
+    }
+    let continuation_ready = crate::mcp_elicitation::continuation_key_configured();
+    let stateless = crate::external_mcp_routes::stateless_service_status();
+    let oauth = crate::mcp_oauth::status_summary();
+    let a2a_peers = crate::a2a_client::peers_status_summary();
+    let mut versions: Vec<&str> = crate::mcp_http::SUPPORTED_LEGACY_VERSIONS.to_vec();
+    versions.push(crate::mcp_http::PROTOCOL_VERSION);
+    Json(json!({
+        "ok": true,
+        "mcp": {
+            "endpoint": "/mcp",
+            "methods": ["POST", "DELETE"],
+            "protocolVersions": versions,
+            "oauth": oauth,
+            "stateless": stateless,
+            "elicitation": {
+                "continuationKeyConfigured": continuation_ready,
+                "interactiveToolApproval": continuation_ready,
+                "guidedTools": if continuation_ready && stateless["configured"] == true {
+                    json!([
+                        crate::mcp_log_summary::NAME,
+                        crate::mcp_elicitation::GUIDED_TEST_NAME,
+                    ])
+                } else {
+                    json!([])
+                },
+            },
+            "sampling": {
+                "logSummaryEnabled": continuation_ready && stateless["configured"] == true,
+            },
+        },
+        "a2a": {
+            "enabled": crate::a2a_hub::a2a_enabled(),
+            "protocolVersions": ["0.3.0", "1.0"],
+            "discoveryPaths": [
+                "/.well-known/agent-card.json",
+                "/.well-known/agent.json",
+                "/a2a/agents",
+                "/a2a/agents/:agent_id",
+                "/a2a/agents/:agent_id/.well-known/agent-card.json",
+            ],
+            "v1Methods": [
+                "SendMessage",
+                "SendStreamingMessage",
+                "GetTask",
+                "CancelTask",
+                "SubscribeToTask",
+                "ListTasks",
+                "GetExtendedAgentCard",
+            ],
+            "externalPeers": a2a_peers,
+        },
+    }))
+    .into_response()
 }
 
 async fn status_response(method: Method) -> Response {

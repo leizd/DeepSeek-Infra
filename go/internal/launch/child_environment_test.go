@@ -16,6 +16,8 @@ func TestProductionAgentCredentialsAndBodyCustodyStayInRustRoles(t *testing.T) {
 		"MCP_OAUTH_CLIENT_SECRET",
 		"MCP_STATELESS_SERVICE_TOKEN",
 		"MCP_STATELESS_SUMMARY_KEY",
+		"MCP_CONTINUATION_KEY",
+		"A2A_EXTERNAL_PEERS",
 	}
 	environment := []string{
 		"DEEPSEEK_AGENT_ARTIFACT_DIR=/native-profile/.native-agent-artifacts",

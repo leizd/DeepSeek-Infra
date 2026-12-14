@@ -183,6 +183,18 @@ async fn tools_call_async(params: &Value) -> Result<Value, (i64, String, Option<
         .await;
         return Ok(shape_tool_result(&output));
     }
+    if name.starts_with("a2a__") {
+        let policy = std::sync::Mutex::new(build_hub_policy(params.get("_meta")));
+        let root = std::env::var_os("DEEPSEEK_INFRA_ROOT").map(std::path::PathBuf::from);
+        let output = crate::a2a_client::execute_bridged_peer_tool(
+            &name,
+            &arguments,
+            Some(&policy),
+            root.as_deref(),
+        )
+        .await;
+        return Ok(shape_tool_result(&output));
+    }
     let meta = params.get("_meta").cloned();
     let output =
         tokio::task::spawn_blocking(move || call_local_tool(&name, &arguments, meta.as_ref()))
@@ -230,6 +242,136 @@ fn shape_tool_result(output: &Value) -> Value {
         "structuredContent": stable,
         "isError": stable.get("ok") != Some(&Value::Bool(true)),
     })
+}
+
+pub(crate) fn is_tool_mutating(name: &str) -> bool {
+    if name.starts_with("mcp__") {
+        return crate::external_mcp_routes::is_bridged_tool_mutating(name);
+    }
+    if name.starts_with("a2a__") {
+        return true;
+    }
+    mcp_tools("full")
+        .into_iter()
+        .find(|tool| tool.get("name").and_then(Value::as_str) == Some(name))
+        .and_then(|tool| tool["annotations"]["readOnlyHint"].as_bool())
+        .is_none_or(|read_only| !read_only)
+}
+
+fn resources_templates_list() -> Value {
+    if !expose_resources() {
+        return json!({"resourceTemplates": []});
+    }
+    let mut templates = vec![json!({
+        "uriTemplate": "generated://{fileId}",
+        "name": "generated-artifact",
+        "title": "Generated workspace artifact",
+        "description": "Read a generated PPTX, DOCX, PDF, Markdown, or SVG artifact by fileId.",
+    })];
+    if crate::external_mcp_routes::stateless_configured() {
+        templates.push(json!({
+            "uriTemplate": "stateless://tasks/{taskId}",
+            "name": "stateless-task",
+            "title": "Durable stateless MCP task snapshot",
+            "description": "Read the durable status and metadata of a task from the stateless MCP task plane.",
+            "mimeType": "application/json",
+        }));
+        templates.push(json!({
+            "uriTemplate": "stateless://tasks/{taskId}/logs",
+            "name": "stateless-task-logs",
+            "title": "Durable stateless MCP task logs",
+            "description": "Read sanitized persisted stdout/stderr lines of a durable test task.",
+            "mimeType": "application/json",
+        }));
+    }
+    json!({"resourceTemplates": templates})
+}
+
+async fn resources_read_async(params: &Value) -> Result<Value, (i64, String, Option<Value>)> {
+    if !expose_resources() {
+        return Err((
+            INVALID_PARAMS,
+            "MCP resources are disabled".to_string(),
+            Some(json!({"code": "forbidden"})),
+        ));
+    }
+    let uri = python_str(params.get("uri")).trim().to_string();
+    if let Some(rest) = uri.strip_prefix("stateless://tasks/") {
+        if !crate::external_mcp_routes::stateless_configured() {
+            return Err((
+                INVALID_PARAMS,
+                "Stateless MCP task service is not configured".to_string(),
+                Some(json!({"code": "not_found"})),
+            ));
+        }
+        let (task_id, is_logs) = match rest.strip_suffix("/logs") {
+            Some(id) => (id.trim(), true),
+            None => (rest.trim(), false),
+        };
+        if task_id.is_empty()
+            || task_id.len() > 80
+            || task_id.contains('/')
+            || !task_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return Err((
+                INVALID_PARAMS,
+                "Invalid stateless task URI".to_string(),
+                Some(json!({"code": "invalid_payload"})),
+            ));
+        }
+        let (tool_name, arguments) = if is_logs {
+            (
+                "mcp__stateless__query_logs",
+                json!({"taskId": task_id, "maxLines": 200}),
+            )
+        } else {
+            ("mcp__stateless__get_task", json!({"taskId": task_id}))
+        };
+        let policy = std::sync::Mutex::new(build_hub_policy(params.get("_meta")));
+        let root = std::env::var_os("DEEPSEEK_INFRA_ROOT").map(std::path::PathBuf::from);
+        let output = crate::external_mcp_routes::execute_bridged_tool(
+            tool_name,
+            &arguments,
+            Some(&policy),
+            root.as_deref(),
+        )
+        .await;
+        if output.get("ok") != Some(&Value::Bool(true)) {
+            let err_msg = output
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("Resource not found");
+            return Err((
+                INVALID_PARAMS,
+                err_msg.to_string(),
+                Some(json!({"code": "not_found"})),
+            ));
+        }
+        let payload = output
+            .get("result")
+            .and_then(|res| {
+                res.get("structuredContent").cloned().or_else(|| {
+                    res.get("content")
+                        .and_then(Value::as_array)
+                        .and_then(|items| items.first())
+                        .and_then(|item| item.get("text"))
+                        .and_then(Value::as_str)
+                        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                })
+            })
+            .unwrap_or(output);
+        let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+        return Ok(json!({
+            "contents": [{
+                "uri": uri,
+                "mimeType": "application/json",
+                "text": text,
+            }]
+        }));
+    }
+    resources_read(params)
 }
 
 fn resources_list() -> Value {
@@ -511,6 +653,7 @@ fn dispatch_sync_method(method: &str, params: &Value) -> Option<RpcCallOutcome> 
         "tools/list" => Ok(json!({"tools": mcp_tools(&hub_capability())})),
         "tools/call" => tools_call(params),
         "resources/list" => Ok(resources_list()),
+        "resources/templates/list" => Ok(resources_templates_list()),
         "resources/read" => resources_read(params),
         "prompts/list" => Ok(prompts_list()),
         "prompts/get" => prompts_get(params),
@@ -570,10 +713,29 @@ pub(crate) async fn handle_mcp_message_async(message: &Value) -> Option<Value> {
             params,
         } => (id, is_notification, method, params),
     };
-    let outcome = if method == "tools/call" {
-        Some(tools_call_async(&params).await)
-    } else {
-        dispatch_sync_method(&method, &params)
+    let outcome = match method.as_str() {
+        "tools/list" => {
+            let mut tools = mcp_tools(&hub_capability());
+            let mut bridged = crate::external_mcp_routes::bridged_tool_definitions().await;
+            bridged.extend(crate::a2a_client::a2a_tool_definitions().await);
+            if !bridged.is_empty() {
+                let mut seen: std::collections::HashSet<String> = tools
+                    .iter()
+                    .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+                    .collect();
+                for tool in bridged {
+                    if let Some(name) = tool["name"].as_str() {
+                        if seen.insert(name.to_owned()) {
+                            tools.push(tool);
+                        }
+                    }
+                }
+            }
+            Some(Ok(json!({"tools": tools})))
+        }
+        "tools/call" => Some(tools_call_async(&params).await),
+        "resources/read" => Some(resources_read_async(&params).await),
+        _ => dispatch_sync_method(&method, &params),
     };
     finish_mcp_dispatch(&id, is_notification, &method, outcome)
 }

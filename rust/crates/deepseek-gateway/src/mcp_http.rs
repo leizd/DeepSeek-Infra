@@ -1,17 +1,20 @@
-//! HTTP binding for the stateless MCP revision and the existing legacy Tool Hub.
+//! HTTP binding for the stateless MCP revision (`2026-07-28`) and the Streamable HTTP
+//! legacy Tool Hub (`2024-11-05` / `2025-03-26` / `2025-06-18` / `2025-11-25`).
 
 use axum::{
-    Json,
+    Extension, Json,
     body::Bytes,
-    http::{HeaderMap, StatusCode, Uri, header},
+    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 
-use crate::{auth, mcp_hub};
+use crate::{auth, mcp_elicitation, mcp_hub, mcp_oauth};
 
 pub(crate) const PROTOCOL_VERSION: &str = "2026-07-28";
+pub(crate) const SUPPORTED_LEGACY_VERSIONS: [&str; 4] =
+    ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 const VERSION_HEADER: &str = "mcp-protocol-version";
 const METHOD_HEADER: &str = "mcp-method";
 const NAME_HEADER: &str = "mcp-name";
@@ -53,10 +56,8 @@ fn modern_headers(headers: &HeaderMap) -> bool {
     headers.contains_key(METHOD_HEADER)
         || headers.contains_key(NAME_HEADER)
         || (headers.contains_key(VERSION_HEADER)
-            && !matches!(
-                single_header(headers, VERSION_HEADER),
-                Some("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25")
-            ))
+            && !single_header(headers, VERSION_HEADER)
+                .is_some_and(|version| SUPPORTED_LEGACY_VERSIONS.contains(&version)))
 }
 
 fn decoded_name(value: &str) -> Option<String> {
@@ -106,7 +107,46 @@ fn invalid_request(id: &Value, message: &str) -> Response {
         .into_response()
 }
 
+pub(crate) async fn get(headers: HeaderMap) -> Response {
+    if !credible_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(header::ALLOW, "POST, DELETE")],
+        Json(json!({
+            "error": "Stateless MCP Streamable HTTP transport does not expose a standalone GET SSE stream",
+            "code": "method_not_allowed",
+        })),
+    )
+        .into_response()
+}
+
+pub(crate) async fn delete(headers: HeaderMap) -> Response {
+    if !credible_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+pub(crate) async fn post_route(
+    grant: Option<Extension<mcp_oauth::OAuthGrant>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    post_with_grant(grant.map(|Extension(value)| value), headers, body).await
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn post(headers: HeaderMap, body: Bytes) -> Response {
+    post_with_grant(None, headers, body).await
+}
+
+async fn post_with_grant(
+    grant: Option<mcp_oauth::OAuthGrant>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if !credible_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -126,15 +166,60 @@ pub(crate) async fn post(headers: HeaderMap, body: Bytes) -> Response {
         || message["params"]["_meta"].get(VERSION_META).is_some()
         || message["method"] == "server/discover"
     {
-        return modern_post(&headers, &message).await;
+        return modern_post(grant.as_ref(), &headers, &message).await;
     }
-    match mcp_hub::handle_mcp_message_async(&message).await {
-        Some(result) => Json(result).into_response(),
-        None => StatusCode::ACCEPTED.into_response(),
-    }
+    legacy_post(grant.as_ref(), &headers, &message).await
 }
 
-async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
+async fn legacy_post(
+    grant: Option<&mcp_oauth::OAuthGrant>,
+    headers: &HeaderMap,
+    message: &Value,
+) -> Response {
+    if message["method"] == "tools/call" {
+        if let Some(tool_name) = message["params"]["name"].as_str() {
+            let is_mutating = mcp_hub::is_tool_mutating(tool_name);
+            if let Err(challenge) = mcp_oauth::authorize_tool_call(grant, tool_name, is_mutating) {
+                return challenge;
+            }
+        }
+    }
+    let Some(result) = mcp_hub::handle_mcp_message_async(message).await else {
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let version = single_header(headers, VERSION_HEADER)
+        .filter(|value| SUPPORTED_LEGACY_VERSIONS.contains(value))
+        .unwrap_or(mcp_hub::MCP_PROTOCOL_VERSION);
+    let version_header = HeaderName::from_static(VERSION_HEADER);
+    let version_value = HeaderValue::from_static(version);
+    let sse_only = accepts(headers, SSE) && !accepts(headers, JSON);
+    if sse_only {
+        return (
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static(SSE)),
+                (header::VARY, HeaderValue::from_static("Accept")),
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                (version_header, version_value),
+            ],
+            format!("event: message\ndata: {result}\n\n"),
+        )
+            .into_response();
+    }
+    (
+        [
+            (header::VARY, HeaderValue::from_static("Accept")),
+            (version_header, version_value),
+        ],
+        Json(result),
+    )
+        .into_response()
+}
+
+async fn modern_post(
+    grant: Option<&mcp_oauth::OAuthGrant>,
+    headers: &HeaderMap,
+    message: &Value,
+) -> Response {
     if !single_header(headers, "content-type").is_some_and(|value| {
         value
             .split(';')
@@ -204,6 +289,20 @@ async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
     if notification {
         return StatusCode::ACCEPTED.into_response();
     }
+    if method == "tools/call" {
+        if let Some(tool_name) = params["name"].as_str() {
+            let is_mutating = if tool_name == crate::mcp_log_summary::NAME {
+                false
+            } else if tool_name == mcp_elicitation::GUIDED_TEST_NAME {
+                true
+            } else {
+                mcp_hub::is_tool_mutating(tool_name)
+            };
+            if let Err(challenge) = mcp_oauth::authorize_tool_call(grant, tool_name, is_mutating) {
+                return challenge;
+            }
+        }
+    }
     let server = mcp_hub::initialize();
     let mut response = match method {
         "server/discover" => mcp_hub::rpc_result(
@@ -214,13 +313,35 @@ async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
                 "instructions": server["instructions"],
             }),
         ),
-        "resources/templates/list" => mcp_hub::rpc_result(id, json!({"resourceTemplates": []})),
         "initialize" => mcp_hub::rpc_error(id, -32601, "Method not found", None),
         "tools/call" if params["name"] == crate::mcp_log_summary::NAME => {
             crate::mcp_log_summary::handle(headers, message, &meta[CAPABILITIES_META]).await
         }
+        "tools/call" if params["name"] == mcp_elicitation::GUIDED_TEST_NAME => {
+            mcp_elicitation::handle_guided_test(headers, message, &meta[CAPABILITIES_META]).await
+        }
+        "tools/call" if mcp_elicitation::is_approval_continuation(params) => {
+            mcp_elicitation::handle_approval_continuation(
+                headers,
+                message,
+                &meta[CAPABILITIES_META],
+            )
+            .await
+        }
         _ => match mcp_hub::handle_mcp_message_async(message).await {
-            Some(value) => value,
+            Some(value) => {
+                if method == "tools/call" {
+                    mcp_elicitation::maybe_prompt_tool_approval(
+                        headers,
+                        message,
+                        &meta[CAPABILITIES_META],
+                        &value,
+                    )
+                    .unwrap_or(value)
+                } else {
+                    value
+                }
+            }
             None => return invalid_request(id, "Expected a JSON-RPC response"),
         },
     };
@@ -232,18 +353,33 @@ async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
     }
     if let Some(result) = response.get_mut("result") {
         if method == "tools/list" {
-            let mut managed_tools = crate::external_mcp_routes::stateless_tool_definitions().await;
-            if managed_tools
-                .iter()
-                .any(|tool| tool["name"] == "mcp__stateless__query_logs")
-            {
-                managed_tools.extend(crate::mcp_log_summary::definition(
-                    headers,
-                    &meta[CAPABILITIES_META],
-                ));
-            }
             if let Some(tools) = result["tools"].as_array_mut() {
-                tools.extend(managed_tools);
+                let has_query_logs = tools
+                    .iter()
+                    .any(|tool| tool["name"] == "mcp__stateless__query_logs");
+                let has_start_test = tools
+                    .iter()
+                    .any(|tool| tool["name"] == "mcp__stateless__start_test_run");
+                if has_query_logs
+                    && !tools
+                        .iter()
+                        .any(|tool| tool["name"] == crate::mcp_log_summary::NAME)
+                {
+                    tools.extend(crate::mcp_log_summary::definition(
+                        headers,
+                        &meta[CAPABILITIES_META],
+                    ));
+                }
+                if has_start_test
+                    && !tools
+                        .iter()
+                        .any(|tool| tool["name"] == mcp_elicitation::GUIDED_TEST_NAME)
+                {
+                    tools.extend(mcp_elicitation::guided_test_definition(
+                        headers,
+                        &meta[CAPABILITIES_META],
+                    ));
+                }
                 tools.sort_by(|left, right| left["name"].as_str().cmp(&right["name"].as_str()));
             }
         }
@@ -266,14 +402,24 @@ async fn modern_post(headers: &HeaderMap, message: &Value) -> Response {
         }
         result["_meta"][SERVER_META] = server["serverInfo"].clone();
     }
+    let version_header = HeaderName::from_static(VERSION_HEADER);
+    let version_value = HeaderValue::from_static(PROTOCOL_VERSION);
     if accepts_json {
-        return ([(header::VARY, "Accept")], Json(response)).into_response();
+        return (
+            [
+                (header::VARY, HeaderValue::from_static("Accept")),
+                (version_header, version_value),
+            ],
+            Json(response),
+        )
+            .into_response();
     }
     (
         [
-            (header::CONTENT_TYPE, SSE),
-            (header::VARY, "Accept"),
-            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_TYPE, HeaderValue::from_static(SSE)),
+            (header::VARY, HeaderValue::from_static("Accept")),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+            (version_header, version_value),
         ],
         format!("event: message\ndata: {response}\n\n"),
     )

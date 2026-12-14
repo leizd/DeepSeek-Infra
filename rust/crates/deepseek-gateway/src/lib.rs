@@ -22,6 +22,7 @@ pub use bytes;
 pub use reqwest;
 pub use tower;
 
+mod a2a_client;
 pub mod a2a_control;
 pub mod a2a_hub;
 pub mod a2a_runner;
@@ -95,6 +96,7 @@ pub mod file_source_route;
 pub mod file_text_route;
 mod gateway_resiliency;
 pub mod local_clock;
+mod mcp_elicitation;
 mod mcp_http;
 pub mod mcp_hub;
 mod mcp_log_summary;
@@ -181,13 +183,27 @@ fn create_routes() -> Router {
         .route("/v1/rerank", post(embeddings_route::post_rerank))
         .route("/api/providers/status", get(api_providers_status))
         .route("/gateway/request/prepare", post(gateway_request_prepare))
-        .route("/mcp", post(mcp_http::post))
+        .route(
+            "/mcp",
+            post(mcp_http::post_route)
+                .get(mcp_http::get)
+                .delete(mcp_http::delete),
+        )
         .route(mcp_oauth::METADATA_PATH, get(mcp_oauth::metadata))
+        .route(mcp_oauth::ROOT_METADATA_PATH, get(mcp_oauth::metadata))
         .route("/mcp/request/prepare", post(mcp_protocol_prepare))
         .route("/.well-known/agent-card.json", get(agent_card))
+        .route("/.well-known/agent.json", get(agent_card))
         .route("/a2a", post(a2a_rpc))
         .route("/a2a/agents", get(a2a_agents))
-        .route("/a2a/agents/:agent_id", post(a2a_agent_rpc))
+        .route(
+            "/a2a/agents/:agent_id",
+            post(a2a_agent_rpc).get(a2a_agent_card),
+        )
+        .route(
+            "/a2a/agents/:agent_id/.well-known/agent-card.json",
+            get(a2a_agent_card),
+        )
         .route("/api/tool-policy", get(policy_routes::api_tool_policy))
         .route("/api/budget", get(policy_routes::api_budget))
         .route("/api/rag/status", get(policy_routes::api_rag_status))
@@ -320,6 +336,7 @@ fn create_routes() -> Router {
         .merge(download_save_route::router())
         .merge(mcp_status_routes::router())
         .merge(external_mcp_routes::router())
+        .merge(a2a_client::router())
         .merge(semantic_cache_routes::router())
         .merge(compress_context_route::router())
         .merge(share_target_routes::router())
@@ -402,7 +419,23 @@ fn a2a_interface(
     Ok((wire, base_url))
 }
 
+fn attach_a2a_version(mut response: Response, wire: a2a_wire::Wire) -> Response {
+    response.headers_mut().insert(
+        axum::http::HeaderName::from_static("a2a-version"),
+        axum::http::HeaderValue::from_static(wire.version_header()),
+    );
+    response
+}
+
 async fn agent_card(headers: axum::http::HeaderMap) -> Response {
+    agent_card_for(headers, "orchestrator").await
+}
+
+async fn a2a_agent_card(Path(agent_id): Path<String>, headers: axum::http::HeaderMap) -> Response {
+    agent_card_for(headers, &agent_id).await
+}
+
+async fn agent_card_for(headers: axum::http::HeaderMap, agent_id: &str) -> Response {
     if !a2a_hub::a2a_enabled() {
         return (
             StatusCode::FORBIDDEN,
@@ -414,8 +447,8 @@ async fn agent_card(headers: axum::http::HeaderMap) -> Response {
         Ok(result) => result,
         Err(response) => return response.into_response(),
     };
-    match a2a_hub::agent_card("orchestrator", &base_url) {
-        Ok(card) => Json(wire.card(card)).into_response(),
+    match a2a_hub::agent_card(agent_id, &base_url) {
+        Ok(card) => attach_a2a_version(Json(wire.card(card)).into_response(), wire),
         Err(message) => (
             StatusCode::NOT_FOUND,
             Json(json!({"error": {"code": "not_found", "message": message}})),
@@ -440,7 +473,10 @@ async fn a2a_agents(headers: axum::http::HeaderMap) -> Response {
         .into_iter()
         .map(|card| wire.card(card))
         .collect();
-    Json(json!({"ok": true, "agents": agents})).into_response()
+    attach_a2a_version(
+        Json(json!({"ok": true, "agents": agents})).into_response(),
+        wire,
+    )
 }
 
 fn spawn_native_a2a_jobs() {
@@ -492,7 +528,7 @@ async fn a2a_response(headers: axum::http::HeaderMap, body: Bytes, agent_id: &st
         _ => Json(a2a_hub::handle_a2a_bytes(&body, agent_id, &base_url)).into_response(),
     };
     spawn_native_a2a_jobs();
-    response
+    attach_a2a_version(response, wire)
 }
 
 async fn gateway_request_prepare(body: Bytes) -> Json<serde_json::Value> {

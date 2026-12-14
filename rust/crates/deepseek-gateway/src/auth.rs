@@ -228,13 +228,16 @@ pub(crate) fn public_host_allowed(headers: &HeaderMap) -> bool {
 
 pub async fn require_production_auth(
     axum::extract::State(auth): axum::extract::State<ProductionAuth>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     if request.uri().path() == "/mcp" {
         if let Some(result) = crate::mcp_oauth::authenticate(request.headers()).await {
             return match result {
-                Ok(()) => next.run(request).await,
+                Ok(grant) => {
+                    request.extensions_mut().insert(grant);
+                    next.run(request).await
+                }
                 Err(response) => response,
             };
         }

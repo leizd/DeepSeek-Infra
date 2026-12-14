@@ -909,8 +909,62 @@ fn stateless_description(name: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) async fn stateless_tool_definitions() -> Vec<Value> {
-    if stateless_server(30).is_none() {
+pub(crate) fn stateless_configured() -> bool {
+    stateless_server(30).is_some()
+}
+
+pub(crate) fn stateless_service_status() -> Value {
+    let server = stateless_server(30);
+    let cached_tools: Vec<String> = REGISTRY_CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|guard| {
+            guard.as_ref().map(|cache| {
+                let mut names: Vec<String> = cache
+                    .entries
+                    .values()
+                    .filter(|entry| entry.server.protected_stateless)
+                    .map(|entry| entry.profile.bridged_name.clone())
+                    .collect();
+                names.sort();
+                names
+            })
+        })
+        .unwrap_or_default();
+    json!({
+        "configured": server.is_some(),
+        "url": server.as_ref().map(|s| s.url.as_str()),
+        "resourceTemplates": if server.is_some() {
+            json!(["stateless://tasks/{taskId}", "stateless://tasks/{taskId}/logs"])
+        } else {
+            json!([])
+        },
+        "cachedTools": cached_tools,
+    })
+}
+
+pub(crate) fn is_bridged_tool_mutating(bridged_name: &str) -> bool {
+    if let Some((_, tool)) = parse_bridged_name(bridged_name) {
+        if bridged_name.starts_with("mcp__stateless__") {
+            return matches!(tool, "start_test_run" | "run_guided_test");
+        }
+    }
+    if let Ok(guard) = REGISTRY_CACHE.get_or_init(|| Mutex::new(None)).lock() {
+        if let Some(entry) = guard
+            .as_ref()
+            .and_then(|cache| cache.entries.get(bridged_name))
+        {
+            return entry.profile.requires_approval
+                || matches!(entry.profile.risk, "high" | "critical");
+        }
+    }
+    true
+}
+
+pub(crate) async fn bridged_tool_definitions() -> Vec<Value> {
+    let (active, servers, _, _, _) = configured_server_list();
+    if !active || servers.is_empty() {
         return Vec::new();
     }
     refresh_registry().await;
@@ -921,27 +975,42 @@ pub(crate) async fn stateless_tool_definitions() -> Vec<Value> {
     let Some(cache) = cache.as_ref() else {
         return Vec::new();
     };
-    let mut tools: Vec<_> = cache
+    let mut tools: Vec<(String, Value)> = cache
         .entries
         .values()
-        .filter(|entry| entry.server.protected_stateless)
         .filter_map(|entry| {
-            let description = stateless_description(&entry.profile.tool)?;
+            let (description, read_only) = if entry.server.protected_stateless {
+                (
+                    stateless_description(&entry.profile.tool)?.to_string(),
+                    entry.profile.tool != "start_test_run",
+                )
+            } else {
+                (
+                    format!(
+                        "Bridged external MCP tool '{}' from server '{}'",
+                        entry.profile.tool, entry.profile.server
+                    ),
+                    !entry.profile.requires_approval
+                        && !matches!(entry.profile.risk, "high" | "critical"),
+                )
+            };
             Some((
-                &entry.profile.bridged_name,
+                entry.profile.bridged_name.clone(),
                 json!({
                     "name": entry.profile.bridged_name,
                     "description": description,
                     "inputSchema": entry.profile.input_schema,
                     "annotations": {
-                        "readOnlyHint": entry.profile.tool != "start_test_run",
-                        "idempotentHint": true,
+                        "readOnlyHint": read_only,
+                        "destructiveHint": entry.profile.requires_approval,
+                        "openWorldHint": entry.profile.network,
+                        "idempotentHint": entry.server.protected_stateless,
                     },
                 }),
             ))
         })
         .collect();
-    tools.sort_unstable_by_key(|(name, _)| *name);
+    tools.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     tools.into_iter().map(|(_, tool)| tool).collect()
 }
 
