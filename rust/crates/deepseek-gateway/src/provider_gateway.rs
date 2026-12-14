@@ -900,6 +900,17 @@ fn check_cost(cost: f64, limit: f64) -> Result<(), RouteError> {
     Ok(())
 }
 
+pub(crate) struct ProviderStream {
+    pub(crate) model: ProviderModel,
+    pub(crate) input: ProviderRequest,
+    pub(crate) response: reqwest::Response,
+    pub(crate) attempt: ProviderAttempt,
+    pub(crate) started: Instant,
+    pub(crate) cache: ProviderCache,
+    pub(crate) cache_miss: Option<bool>,
+    pub(crate) failover_count: usize,
+}
+
 pub(crate) enum ProviderDispatch {
     CacheHit {
         model_id: String,
@@ -914,16 +925,7 @@ pub(crate) enum ProviderDispatch {
         cache_miss: Option<bool>,
         failover_count: usize,
     },
-    Streaming {
-        model: ProviderModel,
-        input: ProviderRequest,
-        response: reqwest::Response,
-        attempt: ProviderAttempt,
-        started: Instant,
-        cache: ProviderCache,
-        cache_miss: Option<bool>,
-        failover_count: usize,
-    },
+    Streaming(Box<ProviderStream>),
 }
 
 pub(crate) async fn execute_provider(
@@ -1041,7 +1043,7 @@ pub(crate) async fn execute_provider(
             attempt.settle(None);
             return Err(provider_failure());
         }
-        return Ok(ProviderDispatch::Streaming {
+        return Ok(ProviderDispatch::Streaming(Box::new(ProviderStream {
             model,
             input,
             response,
@@ -1050,7 +1052,7 @@ pub(crate) async fn execute_provider(
             cache,
             cache_miss,
             failover_count,
-        });
+        })));
     }
     let completion = async {
         let document = crate::native_llama::read_json(response, BODY_LIMIT).await?;
@@ -1180,16 +1182,17 @@ async fn dispatch_single(body: &Value, failover_count: usize) -> Result<Response
                 failover_count,
             ))
         }
-        ProviderDispatch::Streaming {
-            model,
-            input,
-            response,
-            attempt,
-            started,
-            cache,
-            cache_miss,
-            failover_count,
-        } => {
+        ProviderDispatch::Streaming(stream) => {
+            let ProviderStream {
+                model,
+                input,
+                response,
+                attempt,
+                started,
+                cache,
+                cache_miss,
+                failover_count,
+            } = *stream;
             let model_id = model.id.clone();
             let trace = cache.trace.id();
             let stream = stream_response(
@@ -1435,24 +1438,27 @@ fn render_workbench_dispatch(dispatch: ProviderDispatch, streaming: bool) -> Res
             }))
             .into_response()
         }
-        ProviderDispatch::Streaming {
-            model,
-            response,
-            attempt,
-            started,
-            cache,
-            cache_miss,
-            failover_count,
-            ..
-        } => workbench_stream_response(
-            response,
-            model,
-            attempt,
-            started,
-            cache,
-            cache_miss,
-            failover_count,
-        ),
+        ProviderDispatch::Streaming(stream) => {
+            let ProviderStream {
+                model,
+                response,
+                attempt,
+                started,
+                cache,
+                cache_miss,
+                failover_count,
+                ..
+            } = *stream;
+            workbench_stream_response(
+                response,
+                model,
+                attempt,
+                started,
+                cache,
+                cache_miss,
+                failover_count,
+            )
+        }
     }
 }
 

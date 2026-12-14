@@ -865,21 +865,21 @@ pub(crate) async fn post(headers: HeaderMap, body: Bytes) -> Result<Response, Ro
                     failover_count,
                 ))
             }
-            ProviderDispatch::Streaming {
-                model,
-                input,
-                response,
-                attempt,
-                started,
-                cache,
-                cache_miss,
-                failover_count,
-            } => {
-                let model_id = model.id.clone();
-                let trace = cache.trace.id();
+            ProviderDispatch::Streaming(stream) => {
+                let model_id = stream.model.id.clone();
+                let trace = stream.cache.trace.id();
                 let id = response_id(created);
+                let cache_miss = stream.cache_miss;
+                let failover_count = stream.failover_count;
                 let resp = provider_responses_stream(
-                    response, model, input, attempt, id, created, started, cache,
+                    stream.response,
+                    stream.model,
+                    stream.input,
+                    stream.attempt,
+                    id,
+                    created,
+                    stream.started,
+                    stream.cache,
                 );
                 Ok(provider_headers(
                     completion_headers(resp, trace, cache_miss, 0),
