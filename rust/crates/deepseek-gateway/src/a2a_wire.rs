@@ -11,6 +11,13 @@ pub(super) enum Wire {
 }
 
 impl Wire {
+    pub(super) fn version_header(self) -> &'static str {
+        match self {
+            Self::V03 => "0.3.0",
+            Self::V1 => "1.0",
+        }
+    }
+
     pub(super) fn from_headers(headers: &HeaderMap) -> Option<Self> {
         let mut versions = headers.get_all("a2a-version").iter();
         let version = versions.next().map(|value| value.to_str().ok());
@@ -57,8 +64,17 @@ impl Wire {
             "GetTask" => "tasks/get",
             "CancelTask" => "tasks/cancel",
             "SubscribeToTask" => "tasks/resubscribe",
+            "ListTasks" => "tasks/list",
+            "GetExtendedAgentCard" => "agent/getAuthenticatedExtendedCard",
             _ => return Err((-32601, "Method not found")),
         };
+        let optional_params = matches!(
+            translated,
+            "tasks/list" | "agent/getAuthenticatedExtendedCard"
+        );
+        if optional_params && (message.get("params").is_none() || message["params"].is_null()) {
+            message["params"] = json!({});
+        }
         let params = message
             .get_mut("params")
             .filter(|value| value.is_object())
@@ -74,6 +90,22 @@ impl Wire {
             .is_some_and(|value| value.as_u64().is_none())
         {
             return Err((-32602, "historyLength must be a non-negative integer"));
+        }
+        if translated == "tasks/list" {
+            if let Some(page_size) = params.get("pageSize").cloned() {
+                if page_size.as_u64().is_none() {
+                    return Err((-32602, "pageSize must be a non-negative integer"));
+                }
+                if params.get("limit").is_none() {
+                    params["limit"] = page_size;
+                }
+            }
+            if params
+                .get("limit")
+                .is_some_and(|value| value.as_u64().is_none())
+            {
+                return Err((-32602, "limit must be a non-negative integer"));
+            }
         }
         if matches!(translated, "message/send" | "message/stream") {
             let mode = &params["configuration"];
@@ -96,7 +128,10 @@ impl Wire {
             }
             if mode.get("acceptedOutputModes").is_some_and(|value| {
                 !value.as_array().is_some_and(|modes| {
-                    modes.is_empty() || modes.iter().any(|entry| entry == "text/plain")
+                    modes.is_empty()
+                        || modes
+                            .iter()
+                            .any(|entry| entry == "text/plain" || entry == "application/json")
                 })
             }) {
                 return Err((-32005, "This agent returns text/plain"));
@@ -123,14 +158,24 @@ impl Wire {
                 .filter(|parts| !parts.is_empty())
                 .ok_or((-32602, "message.parts must include text"))?;
             for part in parts {
-                if !part["text"].is_string()
-                    || part.get("raw").is_some()
-                    || part.get("url").is_some()
-                    || part.get("data").is_some()
-                {
-                    return Err((-32005, "This agent supports text parts"));
+                if part.get("raw").is_some() || part.get("url").is_some() {
+                    return Err((-32005, "This agent supports text and JSON data parts"));
                 }
-                part["kind"] = json!("text");
+                if part["text"].is_string() && part.get("data").is_none() {
+                    part["kind"] = json!("text");
+                } else if let Some(data) = part.get("data").cloned() {
+                    if !data.is_object() && !data.is_array() {
+                        return Err((
+                            -32005,
+                            "Structured data parts must be a JSON object or array",
+                        ));
+                    }
+                    let encoded = serde_json::to_string(&data).unwrap_or_default();
+                    part["kind"] = json!("text");
+                    part["text"] = json!(encoded);
+                } else {
+                    return Err((-32005, "This agent supports text and JSON data parts"));
+                }
             }
             incoming["role"] = json!("user");
         }
@@ -331,5 +376,56 @@ mod tests {
             "https://agent.example:8443/a2a/agents/orchestrator"
         );
         assert!(discovery.get("url").is_none());
+    }
+
+    #[test]
+    fn v1_wire_translates_list_tasks_extended_card_and_structured_data_parts() {
+        let mut list = json!({
+            "jsonrpc": "2.0",
+            "id": "list-1",
+            "method": "ListTasks",
+            "params": {"pageSize": 10, "contextId": "ctx-alpha"},
+        });
+        Wire::V1.translate(&mut list).unwrap();
+        assert_eq!(list["method"], "tasks/list");
+        assert_eq!(list["params"]["limit"], 10);
+        assert_eq!(list["params"]["contextId"], "ctx-alpha");
+
+        let mut list_no_params = json!({"jsonrpc": "2.0", "id": "list-2", "method": "ListTasks"});
+        Wire::V1.translate(&mut list_no_params).unwrap();
+        assert_eq!(list_no_params["method"], "tasks/list");
+        assert!(list_no_params["params"].is_object());
+
+        let mut ext_card = json!({
+            "jsonrpc": "2.0",
+            "id": "card-1",
+            "method": "GetExtendedAgentCard",
+        });
+        Wire::V1.translate(&mut ext_card).unwrap();
+        assert_eq!(ext_card["method"], "agent/getAuthenticatedExtendedCard");
+
+        let mut data_msg = json!({
+            "jsonrpc": "2.0",
+            "id": "data-1",
+            "method": "SendMessage",
+            "params": {
+                "message": {
+                    "role": "ROLE_USER",
+                    "messageId": "msg-data-1",
+                    "parts": [
+                        {"text": "Analyze this JSON"},
+                        {"data": {"service": "gateway", "latencyMs": 42}},
+                    ],
+                },
+                "configuration": {"acceptedOutputModes": ["application/json", "text/plain"]},
+            },
+        });
+        Wire::V1.translate(&mut data_msg).unwrap();
+        assert_eq!(data_msg["method"], "message/send");
+        assert_eq!(data_msg["params"]["message"]["parts"][1]["kind"], "text");
+        let serialized_data = data_msg["params"]["message"]["parts"][1]["text"]
+            .as_str()
+            .unwrap();
+        assert!(serialized_data.contains("\"service\":\"gateway\""));
     }
 }

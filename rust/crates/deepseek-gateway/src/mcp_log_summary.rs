@@ -45,10 +45,9 @@ struct Binding {
 
 impl Binding {
     fn new(headers: &HeaderMap) -> Option<Self> {
-        let key = Zeroizing::new(std::env::var("MCP_STATELESS_SUMMARY_KEY").ok()?);
+        let key = crate::mcp_elicitation::continuation_key()?;
         let credential = Zeroizing::new(crate::auth::token_from_headers(headers));
-        ((32..=64).contains(&key.len()) && !credential.is_empty())
-            .then_some(Self { key, credential })
+        (!credential.is_empty()).then_some(Self { key, credential })
     }
 
     fn mac(&self, body: &[u8]) -> Blake2bMac512 {

@@ -42,6 +42,7 @@ type TaskRunner = Arc<dyn Fn(&str, &str) -> Result<String, String> + Send + Sync
 pub struct PendingRun {
     pub task_id: String,
     pub agent_id: String,
+    pub context_id: String,
     pub text: String,
 }
 
@@ -251,7 +252,7 @@ pub fn agent_card(agent_id: &str, base_url: &str) -> Result<Value, String> {
             "pushNotifications": false,
             "stateTransitionHistory": false,
         },
-        "defaultInputModes": ["text/plain"],
+        "defaultInputModes": ["text/plain", "application/json"],
         "defaultOutputModes": ["text/plain"],
         "skills": [{
             "id": format!("{resolved}.respond"),
@@ -392,12 +393,14 @@ pub(super) fn submit_message(params: &Value, agent_id: &str) -> Result<Value, (i
     let runner = runner_slot().lock().expect("a2a runner").clone();
     let run_id = task_id.clone();
     let run_agent = resolved.clone();
+    let run_context = context_id.clone();
     if runner.is_some() {
         std::thread::spawn(move || execute_task(&run_id, &run_agent, &text, runner));
     } else {
         pending().lock().expect("a2a pending").push(PendingRun {
             task_id: run_id,
             agent_id: run_agent,
+            context_id: run_context,
             text,
         });
     }
@@ -498,13 +501,67 @@ fn execute_task(task_id: &str, agent_id: &str, text: &str, runner: Option<TaskRu
     finish_task(task_id, result);
 }
 
+/// Extract prior completed `(user, assistant)` chat turns sharing `(agent_id, context_id)`
+/// in chronological order so multi-turn A2A conversations preserve context.
+pub(super) fn extract_context_history(
+    all_tasks: &[Value],
+    agent_id: &str,
+    context_id: &str,
+    exclude_task_id: &str,
+) -> Vec<Value> {
+    if context_id.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut matching: Vec<&Value> = all_tasks
+        .iter()
+        .filter(|task| {
+            task["id"].as_str() != Some(exclude_task_id)
+                && task["agentId"].as_str() == Some(agent_id)
+                && task["contextId"].as_str() == Some(context_id)
+                && task["status"]["state"].as_str() == Some(COMPLETED)
+        })
+        .collect();
+    matching.sort_by(|left, right| {
+        python_str(left.get("createdAt")).cmp(&python_str(right.get("createdAt")))
+    });
+    let mut turns = Vec::new();
+    for task in matching {
+        if let Some(history) = task["history"].as_array() {
+            for message in history {
+                let role = match message["role"].as_str() {
+                    Some("user" | "ROLE_USER") => "user",
+                    Some("agent" | "assistant" | "ROLE_AGENT") => "assistant",
+                    _ => continue,
+                };
+                let text = text_from_message(Some(message));
+                if !text.is_empty() {
+                    turns.push(json!({"role": role, "content": text}));
+                }
+            }
+        }
+    }
+    turns
+}
+
+fn local_context_history(agent_id: &str, context_id: &str, exclude_task_id: &str) -> Vec<Value> {
+    let snapshot: Vec<Value> = tasks()
+        .lock()
+        .expect("a2a tasks")
+        .values()
+        .cloned()
+        .collect();
+    extract_context_history(&snapshot, agent_id, context_id, exclude_task_id)
+}
+
 /// Complete a queued `message/send` on the native chat loop.
 pub async fn execute_native(run: PendingRun) {
     if !mark_working(&run.task_id) {
         return;
     }
     let started = std::time::Instant::now();
-    let result = crate::a2a_runner::run_native_a2a(&run.agent_id, &run.text).await;
+    let history = local_context_history(&run.agent_id, &run.context_id, &run.task_id);
+    let result =
+        crate::a2a_runner::run_native_a2a_with_history(&run.agent_id, &run.text, &history).await;
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
     let (status_str, out_val, err_str) = match &result {
         Ok(text) => ("completed", json!({"output": text}), String::new()),
@@ -558,10 +615,17 @@ fn cancel_task(task_id: &str) -> Result<Value, (i64, String)> {
     Ok(task.clone())
 }
 
-fn list_tasks(limit: i64) -> Vec<Value> {
+fn list_tasks(limit: i64, context_id: Option<&str>) -> Vec<Value> {
     let capped = limit.clamp(1, 200) as usize;
+    let filter_ctx = context_id.map(str::trim).filter(|s| !s.is_empty());
     let map = tasks().lock().expect("a2a tasks");
-    let mut items: Vec<Value> = map.values().cloned().collect();
+    let mut items: Vec<Value> = map
+        .values()
+        .filter(|item| {
+            filter_ctx.is_none_or(|ctx| item.get("contextId").and_then(Value::as_str) == Some(ctx))
+        })
+        .cloned()
+        .collect();
     items.sort_by_key(|item| std::cmp::Reverse(python_str(item.get("createdAt"))));
     items
         .into_iter()
@@ -628,7 +692,8 @@ pub fn handle_a2a_message(message: &Value, agent_id: &str, base_url: &str) -> Va
                 .and_then(Value::as_i64)
                 .filter(|n| *n != 0)
                 .unwrap_or(20);
-            rpc_result(&id, json!({"tasks": list_tasks(limit)}))
+            let ctx = params.get("contextId").and_then(Value::as_str);
+            rpc_result(&id, json!({"tasks": list_tasks(limit, ctx)}))
         }
         "agent/getAuthenticatedExtendedCard" => match agent_card(agent_id, base_url) {
             Ok(card) => rpc_result(&id, card),

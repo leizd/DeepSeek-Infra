@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{Path as AxumPath, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -40,7 +40,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
         .route("/instance", get(instance))
-        .route("/mcp", post(mcp))
+        .route("/mcp", post(mcp).get(mcp_get).delete(mcp_delete))
         .route("/internal/backups/capabilities", get(backup_capabilities))
         .route("/internal/backups/prepare", post(prepare_backup))
         .route("/internal/backups/:backup_id/stream", get(stream_backup))
@@ -203,6 +203,37 @@ async fn not_found(State(state): State<AppState>, headers: HeaderMap) -> Respons
     json_status(StatusCode::NOT_FOUND, json!({"error": "not found"}))
 }
 
+async fn mcp_get(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = mcp_gate(&state, &headers) {
+        return response;
+    }
+    (
+        StatusCode::METHOD_NOT_ALLOWED,
+        [(header::ALLOW, "POST, DELETE")],
+        Json(json!({"error": "stateless MCP does not expose a standalone GET SSE stream"})),
+    )
+        .into_response()
+}
+
+async fn mcp_delete(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if let Err(response) = mcp_gate(&state, &headers) {
+        return response;
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+fn accepts_media(headers: &HeaderMap, target: &str) -> bool {
+    headers
+        .get_all(header::ACCEPT)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|part| {
+            let media = part.split(';').next().unwrap_or("").trim();
+            media.eq_ignore_ascii_case(target) || media == "*/*"
+        })
+}
+
 async fn mcp(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
     if let Err(response) = mcp_gate(&state, &headers) {
         return response;
@@ -228,19 +259,93 @@ async fn mcp(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> 
         "initialize" => initialize_result(&state),
         "tools/list" => tools_list(),
         "tools/call" => tools_call(&state, &params).await,
+        "resources/templates/list" => resource_templates_list(),
+        "resources/read" => match read_resource(&state, &params) {
+            Ok(value) => value,
+            Err(message) => return rpc_error(id, -32602, &message),
+        },
         "ping" => json!({}),
         _ => return rpc_error(id, -32601, "method not found"),
     };
-    Json(json!({"jsonrpc": "2.0", "id": id, "result": result})).into_response()
+    let envelope = json!({"jsonrpc": "2.0", "id": id, "result": result});
+    let version_header = HeaderName::from_static("mcp-protocol-version");
+    let version_value = HeaderValue::from_static("2025-06-18");
+    if accepts_media(&headers, "text/event-stream") && !accepts_media(&headers, "application/json")
+    {
+        return (
+            [
+                (
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/event-stream"),
+                ),
+                (header::VARY, HeaderValue::from_static("Accept")),
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+                (version_header, version_value),
+            ],
+            format!("event: message\ndata: {envelope}\n\n"),
+        )
+            .into_response();
+    }
+    ([(version_header, version_value)], Json(envelope)).into_response()
 }
 
 fn initialize_result(state: &AppState) -> Value {
     json!({
         "protocolVersion": "2025-06-18",
-        "capabilities": {"tools": {"listChanged": false}},
+        "capabilities": {
+            "tools": {"listChanged": false},
+            "resources": {"subscribe": false, "listChanged": false},
+        },
         "serverInfo": {"name": "deepseek-infra-stateless-mcp", "version": "1.0.0"},
         "instructions": format!("Stateless MCP task plane for {}", state.config.instance_id),
     })
+}
+
+fn resource_templates_list() -> Value {
+    json!({
+        "resourceTemplates": [
+            {
+                "uriTemplate": "stateless://tasks/{taskId}",
+                "name": "stateless-task",
+                "title": "Durable test task snapshot",
+                "mimeType": "application/json",
+            },
+            {
+                "uriTemplate": "stateless://tasks/{taskId}/logs",
+                "name": "stateless-task-logs",
+                "title": "Durable test task logs",
+                "mimeType": "application/json",
+            }
+        ]
+    })
+}
+
+fn read_resource(state: &AppState, params: &Value) -> Result<Value, String> {
+    let uri = params
+        .get("uri")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "uri is required".to_string())?;
+    let rest = uri
+        .strip_prefix("stateless://tasks/")
+        .ok_or_else(|| "unknown resource uri".to_string())?;
+    let (task_id, is_logs) = match rest.strip_suffix("/logs") {
+        Some(id) => (id.trim(), true),
+        None => (rest.trim(), false),
+    };
+    let payload = if is_logs {
+        query_logs(state, &json!({"taskId": task_id, "maxLines": 200}))?
+    } else {
+        get_task(state, &json!({"taskId": task_id}))?
+    };
+    Ok(json!({
+        "contents": [{
+            "uri": uri,
+            "mimeType": "application/json",
+            "text": payload.to_string(),
+        }]
+    }))
 }
 
 fn tools_list() -> Value {
@@ -942,5 +1047,99 @@ mod tests {
                 assert!(optional_len(&json!({"keyword": character.repeat(201), "markers": character.repeat(201)}), field, 200).is_err());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn mcp_exposes_task_resources_sse_and_streamable_http_verbs() {
+        let app = router(state());
+        let (get_status, _) = call(app.clone(), "GET", "/mcp", Some("mcp-token"), None).await;
+        assert_eq!(get_status, StatusCode::METHOD_NOT_ALLOWED);
+        let (del_status, _) = call(app.clone(), "DELETE", "/mcp", Some("mcp-token"), None).await;
+        assert_eq!(del_status, StatusCode::NO_CONTENT);
+
+        let (tpl_status, templates) = call(
+            app.clone(),
+            "POST",
+            "/mcp",
+            Some("mcp-token"),
+            Some(r#"{"jsonrpc":"2.0","id":10,"method":"resources/templates/list"}"#),
+        )
+        .await;
+        assert_eq!(tpl_status, StatusCode::OK);
+        assert_eq!(
+            templates["result"]["resourceTemplates"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+
+        let start = r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"start_test_run","arguments":{"idempotencyKey":"resource-test-key-1","target":"tests/test_mcp.py"}}}"#;
+        let (_, created) = call(app.clone(), "POST", "/mcp", Some("mcp-token"), Some(start)).await;
+        let created_body: Value =
+            serde_json::from_str(created["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        let task_id = created_body["taskId"].as_str().unwrap();
+
+        let read_task = json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "resources/read",
+            "params": {"uri": format!("stateless://tasks/{task_id}")},
+        });
+        let (task_status, task_res) = call(
+            app.clone(),
+            "POST",
+            "/mcp",
+            Some("mcp-token"),
+            Some(&read_task.to_string()),
+        )
+        .await;
+        assert_eq!(task_status, StatusCode::OK);
+        let snap: Value =
+            serde_json::from_str(task_res["result"]["contents"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(snap["id"], task_id);
+
+        let read_logs = json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "resources/read",
+            "params": {"uri": format!("stateless://tasks/{task_id}/logs")},
+        });
+        let (logs_status, logs_res) = call(
+            app.clone(),
+            "POST",
+            "/mcp",
+            Some("mcp-token"),
+            Some(&read_logs.to_string()),
+        )
+        .await;
+        assert_eq!(logs_status, StatusCode::OK);
+        let logs: Value =
+            serde_json::from_str(logs_res["result"]["contents"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(logs["taskId"], task_id);
+
+        let sse_req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header(header::HOST, "localhost")
+            .header(header::AUTHORIZATION, "Bearer mcp-token")
+            .header(header::ACCEPT, "text/event-stream")
+            .body(Body::from(r#"{"jsonrpc":"2.0","id":14,"method":"ping"}"#))
+            .unwrap();
+        let sse_resp = app.oneshot(sse_req).await.unwrap();
+        assert_eq!(sse_resp.status(), StatusCode::OK);
+        assert_eq!(
+            sse_resp.headers()[header::CONTENT_TYPE],
+            "text/event-stream"
+        );
+        assert_eq!(sse_resp.headers()["mcp-protocol-version"], "2025-06-18");
+        let sse_bytes = axum::body::to_bytes(sse_resp.into_body(), 10_000)
+            .await
+            .unwrap();
+        let sse_text = std::str::from_utf8(&sse_bytes).unwrap();
+        assert!(sse_text.starts_with("event: message\ndata: "));
     }
 }

@@ -310,9 +310,10 @@ impl ToolRoundExecutor {
             .take(MAX_TOOL_CALLS_PER_RESPONSE)
             .cloned()
             .collect();
-        let has_bridged = selected
-            .iter()
-            .any(|call| tool_dispatch::tool_call_name(call).starts_with("mcp__"));
+        let has_bridged = selected.iter().any(|call| {
+            let name = tool_dispatch::tool_call_name(call);
+            name.starts_with("mcp__") || name.starts_with("a2a__")
+        });
         if !has_bridged {
             return self
                 .run_local_calls_blocking(selected, on_memory_suggestion)
@@ -322,7 +323,7 @@ impl ToolRoundExecutor {
         let root = self.workspace.as_deref().map(WorkspaceBundle::root);
         for call in selected {
             let name = tool_dispatch::tool_call_name(&call);
-            if name.starts_with("mcp__") {
+            if name.starts_with("mcp__") || name.starts_with("a2a__") {
                 if let Some(denied) = crate::retained_store_denial(&name) {
                     results.push(tool_batch::tool_result_message(&call, &denied));
                     continue;
@@ -332,13 +333,23 @@ impl ToolRoundExecutor {
                     .and_then(|function| function.get("arguments"))
                     .cloned();
                 let args = Value::Object(tool_dispatch::parse_tool_arguments(raw_args.as_ref()));
-                let output = crate::external_mcp_routes::execute_bridged_tool(
-                    &name,
-                    &args,
-                    self.policy.as_deref(),
-                    root,
-                )
-                .await;
+                let output = if name.starts_with("mcp__") {
+                    crate::external_mcp_routes::execute_bridged_tool(
+                        &name,
+                        &args,
+                        self.policy.as_deref(),
+                        root,
+                    )
+                    .await
+                } else {
+                    crate::a2a_client::execute_bridged_peer_tool(
+                        &name,
+                        &args,
+                        self.policy.as_deref(),
+                        root,
+                    )
+                    .await
+                };
                 results.push(tool_batch::tool_result_message(&call, &output));
             } else {
                 let single = self
