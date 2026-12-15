@@ -39,6 +39,14 @@ service BrowserEngine {
   // the gateway's own registry is the authority on whether the session existed, and
   // an engine that refused an unknown id would make a double close an error.
   rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
+  // Computer-Use observation and action primitives (ADR-0051).
+  rpc GetAccessibilityTree(AccessibilityTreeRequest) returns (AccessibilityTreeResponse);
+  rpc CaptureAnnotatedView(AnnotatedViewRequest) returns (AnnotatedViewResponse);
+  rpc ClickRef(RefActionRequest) returns (ActionResponse);
+  rpc TypeRef(TypeRefRequest) returns (ActionResponse);
+  rpc ClickAt(CoordinateClickRequest) returns (ActionResponse);
+  rpc PressKey(PressKeyRequest) returns (ActionResponse);
+  rpc WaitForSelector(WaitForSelectorRequest) returns (ActionResponse);
 }
 
 // `Status` says what the engine can actually do right now. A sidecar without a browser
@@ -57,6 +65,12 @@ message StatusResponse {
   // Empty when available; otherwise why not, in one line.
   string reason = 4;
   deepseek.common.v1.ErrorDetail error = 5;
+  // ADR-0051 non-root container sandbox posture diagnostics.
+  string sandbox_mode = 6;
+  bool sandbox_enforced = 7;
+  bool container_detected = 8;
+  bool userns_available = 9;
+  bool dev_shm_disabled = 10;
 }
 
 // Mirrors the oracle's `read_page` shape: `{url, title, text, html, selector}`.
@@ -181,4 +195,122 @@ message CloseSessionResponse {
   // False when this process had no browser for the session id.
   bool closed = 1;
   deepseek.common.v1.ErrorDetail error = 2;
+}
+
+enum MouseButton {
+  MOUSE_BUTTON_UNSPECIFIED = 0;
+  MOUSE_BUTTON_LEFT = 1;
+  MOUSE_BUTTON_RIGHT = 2;
+  MOUSE_BUTTON_MIDDLE = 3;
+}
+
+message ViewportBox {
+  int32 x = 1;
+  int32 y = 2;
+  int32 width = 3;
+  int32 height = 4;
+}
+
+message AccessibilityNode {
+  string ref_id = 1;
+  string role = 2;
+  string name = 3;
+  string value = 4;
+  string description = 5;
+  int64 backend_dom_node_id = 6;
+  bool focusable = 7;
+  bool focused = 8;
+  bool disabled = 9;
+  ViewportBox bounds = 10;
+  repeated string child_refs = 11;
+  uint32 depth = 12;
+}
+
+message AnnotatedElement {
+  uint32 mark_id = 1;
+  string ref_id = 2;
+  string tag = 3;
+  string role = 4;
+  string name = 5;
+  string selector = 6;
+  string href = 7;
+  string input_type = 8;
+  ViewportBox bounds = 9;
+  bool interactive = 10;
+}
+
+message AccessibilityTreeRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string session_id = 2;
+  uint32 max_nodes = 3;
+  uint32 max_depth = 4;
+}
+
+message AccessibilityTreeResponse {
+  string url = 1;
+  string title = 2;
+  repeated AccessibilityNode nodes = 3;
+  bool truncated = 4;
+  deepseek.common.v1.ErrorDetail error = 5;
+}
+
+message AnnotatedViewRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string session_id = 2;
+  bool include_overlay = 3;
+  uint32 max_elements = 4;
+}
+
+message AnnotatedViewResponse {
+  string url = 1;
+  string title = 2;
+  string mime_type = 3;
+  bytes screenshot_data = 4;
+  int32 viewport_width = 5;
+  int32 viewport_height = 6;
+  repeated AnnotatedElement elements = 7;
+  repeated AccessibilityNode ax_summary = 8;
+  deepseek.common.v1.ErrorDetail error = 9;
+}
+
+message RefActionRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string session_id = 2;
+  string ref_id = 3;
+}
+
+message TypeRefRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string session_id = 2;
+  string ref_id = 3;
+  string text = 4;
+  bool clear_first = 5;
+  bool press_enter = 6;
+}
+
+message CoordinateClickRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string session_id = 2;
+  int32 x = 3;
+  int32 y = 4;
+  MouseButton button = 5;
+  uint32 click_count = 6;
+}
+
+message PressKeyRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string session_id = 2;
+  string key = 3;
+  bool ctrl = 4;
+  bool alt = 5;
+  bool shift = 6;
+  bool meta = 7;
+}
+
+message WaitForSelectorRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string session_id = 2;
+  string selector = 3;
+  uint32 timeout_ms = 4;
+  bool visible = 5;
 }

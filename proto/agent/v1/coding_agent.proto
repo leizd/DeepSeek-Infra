@@ -1,0 +1,104 @@
+syntax = "proto3";
+
+package deepseek.agent.v1;
+
+import "common/v1/common.proto";
+
+option go_package = "github.com/leizd/DeepSeek-Infra/go/internal/protocol/agentv1;agentv1";
+
+// Authoritative Go control-plane lease and EFFECT_UNKNOWN boundary for durable
+// coding agent tool actions (ADR-0051). Backed directly by deepseekd's
+// action_journal and writer lease, with zero secret fields on the wire.
+enum CodingActionOutcome {
+  CODING_ACTION_OUTCOME_UNSPECIFIED = 0;
+  CODING_ACTION_OUTCOME_SUCCEEDED = 1;
+  CODING_ACTION_OUTCOME_FAILED_BEFORE_EFFECT = 2;
+}
+
+message CodingToolActionLease {
+  deepseek.common.v1.ActionFence fence = 1;
+  string owner = 2;
+  string claim_token = 3;
+  int64 lease_until = 4;
+  int64 claim_revision = 5;
+  int64 writer_fencing_token = 6;
+  string state = 7;
+  repeated string resource_keys = 8;
+}
+
+message ClaimCodingToolActionRequest {
+  uint32 schema_version = 1;
+  deepseek.common.v1.ActionFence fence = 2;
+  string run_id = 3;
+  string tool_call_id = 4;
+  string tool_name = 5;
+  string owner = 6;
+  uint32 lease_seconds = 7;
+  repeated string resource_keys = 8;
+  string payload_digest = 9;
+}
+
+message ClaimCodingToolActionResponse {
+  CodingToolActionLease lease = 1;
+  bool already_exists = 2;
+  deepseek.common.v1.ErrorDetail error = 3;
+}
+
+message RenewCodingToolActionRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string owner = 2;
+  string claim_token = 3;
+  uint32 lease_seconds = 4;
+}
+
+message RenewCodingToolActionResponse {
+  CodingToolActionLease lease = 1;
+  deepseek.common.v1.ErrorDetail error = 2;
+}
+
+message SettleCodingToolActionRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string claim_token = 2;
+  CodingActionOutcome outcome = 3;
+  string result_digest = 4;
+  string summary = 5;
+}
+
+message SettleCodingToolActionResponse {
+  string state = 1;
+  int64 revision = 2;
+  deepseek.common.v1.ErrorDetail error = 3;
+}
+
+message MarkCodingToolEffectUnknownRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string claim_token = 2;
+  string reason = 3;
+}
+
+message MarkCodingToolEffectUnknownResponse {
+  string state = 1;
+  int64 revision = 2;
+  deepseek.common.v1.ErrorDetail error = 3;
+}
+
+message GetCodingToolActionRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+}
+
+message GetCodingToolActionResponse {
+  bool found = 1;
+  string state = 2;
+  int64 revision = 3;
+  uint64 execution_epoch = 4;
+  CodingToolActionLease active_lease = 5;
+  deepseek.common.v1.ErrorDetail error = 6;
+}
+
+service CodingSessionControl {
+  rpc ClaimToolAction(ClaimCodingToolActionRequest) returns (ClaimCodingToolActionResponse);
+  rpc RenewToolAction(RenewCodingToolActionRequest) returns (RenewCodingToolActionResponse);
+  rpc SettleToolAction(SettleCodingToolActionRequest) returns (SettleCodingToolActionResponse);
+  rpc MarkToolEffectUnknown(MarkCodingToolEffectUnknownRequest) returns (MarkCodingToolEffectUnknownResponse);
+  rpc GetToolAction(GetCodingToolActionRequest) returns (GetCodingToolActionResponse);
+}

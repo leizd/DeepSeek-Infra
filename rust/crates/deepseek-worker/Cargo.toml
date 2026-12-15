@@ -54,6 +54,10 @@ path = "src/bin/control_signer_init.rs"
 name = "deepseek-federation-node"
 path = "src/bin/federation_node.rs"
 
+[[bin]]
+name = "deepseek-cli"
+path = "src/bin/deepseek_cli.rs"
+
 [[test]]
 name = "authorized_storage"
 required-features = ["s3"]

@@ -38,10 +38,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use deepseek_protocol::generated::deepseek::browser::v1::{
-    ActionResponse, CloseSessionRequest, CloseSessionResponse, DownloadRequest, DownloadResponse,
-    Link as ProtoLink, LinksResponse, OpenUrlRequest, PageResponse, ReadPageRequest,
+    AccessibilityTreeRequest, AccessibilityTreeResponse, ActionResponse, AnnotatedViewRequest,
+    AnnotatedViewResponse, CloseSessionRequest, CloseSessionResponse, CoordinateClickRequest,
+    DownloadRequest, DownloadResponse, Link as ProtoLink, LinksResponse, MouseButton,
+    OpenUrlRequest, PageResponse, PressKeyRequest, ReadPageRequest, RefActionRequest,
     ScreenshotRequest, ScreenshotResponse, ScrollRequest, SelectRequest, SelectResponse,
-    SelectorRequest, SessionRequest, StatusRequest, StatusResponse, TypeTextRequest,
+    SelectorRequest, SessionRequest, StatusRequest, StatusResponse, TypeRefRequest,
+    TypeTextRequest, WaitForSelectorRequest,
     browser_engine_server::BrowserEngine as BrowserEngineApi,
 };
 use deepseek_protocol::generated::deepseek::common::v1::{ActionFence, ErrorDetail};
@@ -142,7 +145,13 @@ impl BrowserEngineService {
         let profile_dir = self.session_dir(&self.profile_root, &safe)?;
         let download_dir = self.session_dir(&self.download_root, &safe)?;
         let _ = headless;
-        let engine = Engine::launch(&chromium, &profile_dir, self.settings.no_sandbox).await?;
+        let engine = Engine::launch_with_options(
+            &chromium,
+            &profile_dir,
+            self.settings.no_sandbox,
+            self.settings.dev_shm_disabled,
+        )
+        .await?;
         let session = Arc::new(Session {
             engine: Mutex::new(engine),
             download_dir,
@@ -250,6 +259,7 @@ impl BrowserEngineApi for BrowserEngineService {
         request: Request<StatusRequest>,
     ) -> Result<Response<StatusResponse>, Status> {
         admit(request.get_ref().fence.as_ref())?;
+        let posture = self.settings.effective_posture();
         match self.availability() {
             Ok(_) => Ok(Response::new(StatusResponse {
                 available: true,
@@ -260,6 +270,11 @@ impl BrowserEngineApi for BrowserEngineService {
                 chromium_revision: String::new(),
                 reason: String::new(),
                 error: None,
+                sandbox_mode: posture.mode.as_str().to_string(),
+                sandbox_enforced: posture.sandbox_enforced,
+                container_detected: posture.container_detected,
+                userns_available: posture.userns_available,
+                dev_shm_disabled: posture.dev_shm_disabled,
             })),
             Err(reason) => Ok(Response::new(StatusResponse {
                 available: false,
@@ -271,6 +286,11 @@ impl BrowserEngineApi for BrowserEngineService {
                     category: "browser_engine".to_string(),
                     message: reason,
                 }),
+                sandbox_mode: posture.mode.as_str().to_string(),
+                sandbox_enforced: posture.sandbox_enforced,
+                container_detected: posture.container_detected,
+                userns_available: posture.userns_available,
+                dev_shm_disabled: posture.dev_shm_disabled,
             })),
         }
     }
@@ -539,6 +559,227 @@ impl BrowserEngineApi for BrowserEngineService {
             Err(error) => Err(status_for(error)),
         }
     }
+
+    async fn get_accessibility_tree(
+        &self,
+        request: Request<AccessibilityTreeRequest>,
+    ) -> Result<Response<AccessibilityTreeResponse>, Status> {
+        let request = request.into_inner();
+        admit(request.fence.as_ref())?;
+        let session = self
+            .session(&request.session_id)
+            .await
+            .map_err(status_for)?;
+        let mut engine = session.engine.lock().await;
+        match engine
+            .get_accessibility_tree(request.max_nodes as usize, request.max_depth)
+            .await
+        {
+            Ok((url, title, nodes, truncated)) => Ok(Response::new(AccessibilityTreeResponse {
+                url,
+                title,
+                nodes,
+                truncated,
+                error: None,
+            })),
+            Err(error) => Ok(Response::new(AccessibilityTreeResponse {
+                url: engine.current_url().to_string(),
+                title: String::new(),
+                nodes: Vec::new(),
+                truncated: false,
+                error: Some(detail(&error)),
+            })),
+        }
+    }
+
+    async fn capture_annotated_view(
+        &self,
+        request: Request<AnnotatedViewRequest>,
+    ) -> Result<Response<AnnotatedViewResponse>, Status> {
+        let request = request.into_inner();
+        admit(request.fence.as_ref())?;
+        let session = self
+            .session(&request.session_id)
+            .await
+            .map_err(status_for)?;
+        let mut engine = session.engine.lock().await;
+        match engine
+            .capture_annotated_view(request.include_overlay, request.max_elements as usize)
+            .await
+        {
+            Ok(view) => Ok(Response::new(AnnotatedViewResponse {
+                url: view.url,
+                title: view.title,
+                mime_type: "image/png".to_string(),
+                screenshot_data: view.screenshot_data,
+                viewport_width: view.viewport_width,
+                viewport_height: view.viewport_height,
+                elements: view.elements,
+                ax_summary: view.ax_summary,
+                error: None,
+            })),
+            Err(error) => Ok(Response::new(AnnotatedViewResponse {
+                url: engine.current_url().to_string(),
+                title: String::new(),
+                mime_type: "image/png".to_string(),
+                screenshot_data: Vec::new(),
+                viewport_width: 0,
+                viewport_height: 0,
+                elements: Vec::new(),
+                ax_summary: Vec::new(),
+                error: Some(detail(&error)),
+            })),
+        }
+    }
+
+    async fn click_ref(
+        &self,
+        request: Request<RefActionRequest>,
+    ) -> Result<Response<ActionResponse>, Status> {
+        let request = request.into_inner();
+        admit(request.fence.as_ref())?;
+        let session = self
+            .session(&request.session_id)
+            .await
+            .map_err(status_for)?;
+        let mut engine = session.engine.lock().await;
+        match engine.click_ref(&request.ref_id).await {
+            Ok(selector) => Ok(Response::new(ActionResponse {
+                url: engine.current_url().to_string(),
+                selector,
+                error: None,
+            })),
+            Err(error) => Ok(Response::new(ActionResponse {
+                url: engine.current_url().to_string(),
+                selector: request.ref_id,
+                error: Some(detail(&error)),
+            })),
+        }
+    }
+
+    async fn type_ref(
+        &self,
+        request: Request<TypeRefRequest>,
+    ) -> Result<Response<ActionResponse>, Status> {
+        let request = request.into_inner();
+        admit(request.fence.as_ref())?;
+        let session = self
+            .session(&request.session_id)
+            .await
+            .map_err(status_for)?;
+        let mut engine = session.engine.lock().await;
+        match engine
+            .type_ref(
+                &request.ref_id,
+                &request.text,
+                request.clear_first,
+                request.press_enter,
+            )
+            .await
+        {
+            Ok(selector) => Ok(Response::new(ActionResponse {
+                url: engine.current_url().to_string(),
+                selector,
+                error: None,
+            })),
+            Err(error) => Ok(Response::new(ActionResponse {
+                url: engine.current_url().to_string(),
+                selector: request.ref_id,
+                error: Some(detail(&error)),
+            })),
+        }
+    }
+
+    async fn click_at(
+        &self,
+        request: Request<CoordinateClickRequest>,
+    ) -> Result<Response<ActionResponse>, Status> {
+        let request = request.into_inner();
+        admit(request.fence.as_ref())?;
+        let session = self
+            .session(&request.session_id)
+            .await
+            .map_err(status_for)?;
+        let button = MouseButton::try_from(request.button).unwrap_or(MouseButton::Left);
+        let mut engine = session.engine.lock().await;
+        match engine
+            .click_at(request.x, request.y, button, request.click_count)
+            .await
+        {
+            Ok(()) => Ok(Response::new(ActionResponse {
+                url: engine.current_url().to_string(),
+                selector: format!("@({},{})", request.x, request.y),
+                error: None,
+            })),
+            Err(error) => Ok(Response::new(ActionResponse {
+                url: engine.current_url().to_string(),
+                selector: format!("@({},{})", request.x, request.y),
+                error: Some(detail(&error)),
+            })),
+        }
+    }
+
+    async fn press_key(
+        &self,
+        request: Request<PressKeyRequest>,
+    ) -> Result<Response<ActionResponse>, Status> {
+        let request = request.into_inner();
+        admit(request.fence.as_ref())?;
+        let session = self
+            .session(&request.session_id)
+            .await
+            .map_err(status_for)?;
+        let mut engine = session.engine.lock().await;
+        match engine
+            .press_key(
+                &request.key,
+                request.ctrl,
+                request.alt,
+                request.shift,
+                request.meta,
+            )
+            .await
+        {
+            Ok(()) => Ok(Response::new(ActionResponse {
+                url: engine.current_url().to_string(),
+                selector: request.key,
+                error: None,
+            })),
+            Err(error) => Ok(Response::new(ActionResponse {
+                url: engine.current_url().to_string(),
+                selector: request.key,
+                error: Some(detail(&error)),
+            })),
+        }
+    }
+
+    async fn wait_for_selector(
+        &self,
+        request: Request<WaitForSelectorRequest>,
+    ) -> Result<Response<ActionResponse>, Status> {
+        let request = request.into_inner();
+        admit(request.fence.as_ref())?;
+        let session = self
+            .session(&request.session_id)
+            .await
+            .map_err(status_for)?;
+        let mut engine = session.engine.lock().await;
+        match engine
+            .wait_for_selector(&request.selector, request.timeout_ms, request.visible)
+            .await
+        {
+            Ok(selector) => Ok(Response::new(ActionResponse {
+                url: engine.current_url().to_string(),
+                selector,
+                error: None,
+            })),
+            Err(error) => Ok(Response::new(ActionResponse {
+                url: engine.current_url().to_string(),
+                selector: request.selector,
+                error: Some(detail(&error)),
+            })),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -625,6 +866,7 @@ mod tests {
         let service = service(EngineSettings {
             chromium: Some(browser.clone()),
             no_sandbox: true,
+            ..Default::default()
         });
         let response = service
             .status(Request::new(StatusRequest {
@@ -635,8 +877,72 @@ mod tests {
             .into_inner();
         assert!(response.available);
         assert_eq!(response.engine_kind, ENGINE_KIND_CDP);
+        assert_eq!(response.sandbox_mode, "no_sandbox_opt_in");
+        assert!(!response.sandbox_enforced);
         assert!(response.error.is_none());
         let _ = std::fs::remove_file(browser);
+    }
+
+    #[tokio::test]
+    async fn status_fails_closed_when_container_sandbox_posture_is_unpermitted() {
+        let browser = std::env::temp_dir().join("deepseek-browser-engine-fake-chromium-posture");
+        std::fs::write(&browser, b"not really a browser").expect("write placeholder");
+        let host = crate::sandbox_policy::HostBrowserEnvironment {
+            is_linux: true,
+            running_as_root: false,
+            container_detected: true,
+            userns_available: false,
+            dev_shm_small_or_missing: true,
+        };
+        let posture = crate::sandbox_policy::BrowserSandboxPosture::evaluate(
+            |_| Err(std::env::VarError::NotPresent),
+            &host,
+        );
+        let service = service(EngineSettings {
+            chromium: Some(browser.clone()),
+            no_sandbox: posture.use_no_sandbox_flag,
+            dev_shm_disabled: posture.dev_shm_disabled,
+            posture: Some(posture),
+        });
+        let response = service
+            .status(Request::new(StatusRequest {
+                fence: Some(fence()),
+            }))
+            .await
+            .expect("status is a read")
+            .into_inner();
+        assert!(!response.available);
+        assert!(response.container_detected);
+        assert!(!response.userns_available);
+        assert!(response.dev_shm_disabled);
+        assert!(response.reason.contains("chromium-seccomp.json"));
+        let _ = std::fs::remove_file(browser);
+    }
+
+    #[tokio::test]
+    async fn computer_use_rpcs_enforce_fence_and_session_lookup() {
+        let service = service(EngineSettings::default());
+        let missing_fence = service
+            .get_accessibility_tree(Request::new(AccessibilityTreeRequest {
+                fence: None,
+                session_id: "browser_deadbeefdeadbeef".to_string(),
+                max_nodes: 50,
+                max_depth: 5,
+            }))
+            .await
+            .expect_err("missing fence must fail");
+        assert_eq!(missing_fence.code(), tonic::Code::InvalidArgument);
+
+        let missing_session = service
+            .capture_annotated_view(Request::new(AnnotatedViewRequest {
+                fence: Some(fence()),
+                session_id: "browser_deadbeefdeadbeef".to_string(),
+                include_overlay: true,
+                max_elements: 50,
+            }))
+            .await
+            .expect_err("unknown session must return not_found");
+        assert_eq!(missing_session.code(), tonic::Code::NotFound);
     }
 
     #[tokio::test]
@@ -646,6 +952,7 @@ mod tests {
         let service = service(EngineSettings {
             chromium: Some(browser.clone()),
             no_sandbox: true,
+            ..Default::default()
         });
         let error = service
             .read_page(Request::new(ReadPageRequest {

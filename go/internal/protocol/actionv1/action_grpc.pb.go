@@ -616,3 +616,257 @@ var NativeOriginCustody_ServiceDesc = grpc.ServiceDesc{
 	Streams:  []grpc.StreamDesc{},
 	Metadata: "action/v1/action.proto",
 }
+
+const (
+	SandboxWorker_ProbeSandbox_FullMethodName       = "/deepseek.action.v1.SandboxWorker/ProbeSandbox"
+	SandboxWorker_ExecuteSandbox_FullMethodName     = "/deepseek.action.v1.SandboxWorker/ExecuteSandbox"
+	SandboxWorker_CancelSandbox_FullMethodName      = "/deepseek.action.v1.SandboxWorker/CancelSandbox"
+	SandboxWorker_QuerySandboxEffect_FullMethodName = "/deepseek.action.v1.SandboxWorker/QuerySandboxEffect"
+	SandboxWorker_CleanupSandbox_FullMethodName     = "/deepseek.action.v1.SandboxWorker/CleanupSandbox"
+)
+
+// SandboxWorkerClient is the client API for SandboxWorker service.
+//
+// For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
+type SandboxWorkerClient interface {
+	ProbeSandbox(ctx context.Context, in *ProbeSandboxRequest, opts ...grpc.CallOption) (*ProbeSandboxResponse, error)
+	ExecuteSandbox(ctx context.Context, in *ExecuteSandboxRequest, opts ...grpc.CallOption) (*ExecuteSandboxResponse, error)
+	CancelSandbox(ctx context.Context, in *CancelSandboxRequest, opts ...grpc.CallOption) (*CancelSandboxResponse, error)
+	QuerySandboxEffect(ctx context.Context, in *QuerySandboxEffectRequest, opts ...grpc.CallOption) (*ExecuteSandboxResponse, error)
+	CleanupSandbox(ctx context.Context, in *CleanupSandboxRequest, opts ...grpc.CallOption) (*CleanupSandboxResponse, error)
+}
+
+type sandboxWorkerClient struct {
+	cc grpc.ClientConnInterface
+}
+
+func NewSandboxWorkerClient(cc grpc.ClientConnInterface) SandboxWorkerClient {
+	return &sandboxWorkerClient{cc}
+}
+
+func (c *sandboxWorkerClient) ProbeSandbox(ctx context.Context, in *ProbeSandboxRequest, opts ...grpc.CallOption) (*ProbeSandboxResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ProbeSandboxResponse)
+	err := c.cc.Invoke(ctx, SandboxWorker_ProbeSandbox_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sandboxWorkerClient) ExecuteSandbox(ctx context.Context, in *ExecuteSandboxRequest, opts ...grpc.CallOption) (*ExecuteSandboxResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExecuteSandboxResponse)
+	err := c.cc.Invoke(ctx, SandboxWorker_ExecuteSandbox_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sandboxWorkerClient) CancelSandbox(ctx context.Context, in *CancelSandboxRequest, opts ...grpc.CallOption) (*CancelSandboxResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CancelSandboxResponse)
+	err := c.cc.Invoke(ctx, SandboxWorker_CancelSandbox_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sandboxWorkerClient) QuerySandboxEffect(ctx context.Context, in *QuerySandboxEffectRequest, opts ...grpc.CallOption) (*ExecuteSandboxResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ExecuteSandboxResponse)
+	err := c.cc.Invoke(ctx, SandboxWorker_QuerySandboxEffect_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *sandboxWorkerClient) CleanupSandbox(ctx context.Context, in *CleanupSandboxRequest, opts ...grpc.CallOption) (*CleanupSandboxResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CleanupSandboxResponse)
+	err := c.cc.Invoke(ctx, SandboxWorker_CleanupSandbox_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// SandboxWorkerServer is the server API for SandboxWorker service.
+// All implementations must embed UnimplementedSandboxWorkerServer
+// for forward compatibility.
+type SandboxWorkerServer interface {
+	ProbeSandbox(context.Context, *ProbeSandboxRequest) (*ProbeSandboxResponse, error)
+	ExecuteSandbox(context.Context, *ExecuteSandboxRequest) (*ExecuteSandboxResponse, error)
+	CancelSandbox(context.Context, *CancelSandboxRequest) (*CancelSandboxResponse, error)
+	QuerySandboxEffect(context.Context, *QuerySandboxEffectRequest) (*ExecuteSandboxResponse, error)
+	CleanupSandbox(context.Context, *CleanupSandboxRequest) (*CleanupSandboxResponse, error)
+	mustEmbedUnimplementedSandboxWorkerServer()
+}
+
+// UnimplementedSandboxWorkerServer must be embedded to have
+// forward compatible implementations.
+//
+// NOTE: this should be embedded by value instead of pointer to avoid a nil
+// pointer dereference when methods are called.
+type UnimplementedSandboxWorkerServer struct{}
+
+func (UnimplementedSandboxWorkerServer) ProbeSandbox(context.Context, *ProbeSandboxRequest) (*ProbeSandboxResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ProbeSandbox not implemented")
+}
+func (UnimplementedSandboxWorkerServer) ExecuteSandbox(context.Context, *ExecuteSandboxRequest) (*ExecuteSandboxResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ExecuteSandbox not implemented")
+}
+func (UnimplementedSandboxWorkerServer) CancelSandbox(context.Context, *CancelSandboxRequest) (*CancelSandboxResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CancelSandbox not implemented")
+}
+func (UnimplementedSandboxWorkerServer) QuerySandboxEffect(context.Context, *QuerySandboxEffectRequest) (*ExecuteSandboxResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method QuerySandboxEffect not implemented")
+}
+func (UnimplementedSandboxWorkerServer) CleanupSandbox(context.Context, *CleanupSandboxRequest) (*CleanupSandboxResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CleanupSandbox not implemented")
+}
+func (UnimplementedSandboxWorkerServer) mustEmbedUnimplementedSandboxWorkerServer() {}
+func (UnimplementedSandboxWorkerServer) testEmbeddedByValue()                       {}
+
+// UnsafeSandboxWorkerServer may be embedded to opt out of forward compatibility for this service.
+// Use of this interface is not recommended, as added methods to SandboxWorkerServer will
+// result in compilation errors.
+type UnsafeSandboxWorkerServer interface {
+	mustEmbedUnimplementedSandboxWorkerServer()
+}
+
+func RegisterSandboxWorkerServer(s grpc.ServiceRegistrar, srv SandboxWorkerServer) {
+	// If the following call panics, it indicates UnimplementedSandboxWorkerServer was
+	// embedded by pointer and is nil.  This will cause panics if an
+	// unimplemented method is ever invoked, so we test this at initialization
+	// time to prevent it from happening at runtime later due to I/O.
+	if t, ok := srv.(interface{ testEmbeddedByValue() }); ok {
+		t.testEmbeddedByValue()
+	}
+	s.RegisterService(&SandboxWorker_ServiceDesc, srv)
+}
+
+func _SandboxWorker_ProbeSandbox_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProbeSandboxRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SandboxWorkerServer).ProbeSandbox(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SandboxWorker_ProbeSandbox_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SandboxWorkerServer).ProbeSandbox(ctx, req.(*ProbeSandboxRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SandboxWorker_ExecuteSandbox_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ExecuteSandboxRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SandboxWorkerServer).ExecuteSandbox(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SandboxWorker_ExecuteSandbox_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SandboxWorkerServer).ExecuteSandbox(ctx, req.(*ExecuteSandboxRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SandboxWorker_CancelSandbox_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CancelSandboxRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SandboxWorkerServer).CancelSandbox(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SandboxWorker_CancelSandbox_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SandboxWorkerServer).CancelSandbox(ctx, req.(*CancelSandboxRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SandboxWorker_QuerySandboxEffect_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QuerySandboxEffectRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SandboxWorkerServer).QuerySandboxEffect(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SandboxWorker_QuerySandboxEffect_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SandboxWorkerServer).QuerySandboxEffect(ctx, req.(*QuerySandboxEffectRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _SandboxWorker_CleanupSandbox_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CleanupSandboxRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(SandboxWorkerServer).CleanupSandbox(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: SandboxWorker_CleanupSandbox_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(SandboxWorkerServer).CleanupSandbox(ctx, req.(*CleanupSandboxRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+// SandboxWorker_ServiceDesc is the grpc.ServiceDesc for SandboxWorker service.
+// It's only intended for direct use with grpc.RegisterService,
+// and not to be introspected or modified (even as a copy)
+var SandboxWorker_ServiceDesc = grpc.ServiceDesc{
+	ServiceName: "deepseek.action.v1.SandboxWorker",
+	HandlerType: (*SandboxWorkerServer)(nil),
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "ProbeSandbox",
+			Handler:    _SandboxWorker_ProbeSandbox_Handler,
+		},
+		{
+			MethodName: "ExecuteSandbox",
+			Handler:    _SandboxWorker_ExecuteSandbox_Handler,
+		},
+		{
+			MethodName: "CancelSandbox",
+			Handler:    _SandboxWorker_CancelSandbox_Handler,
+		},
+		{
+			MethodName: "QuerySandboxEffect",
+			Handler:    _SandboxWorker_QuerySandboxEffect_Handler,
+		},
+		{
+			MethodName: "CleanupSandbox",
+			Handler:    _SandboxWorker_CleanupSandbox_Handler,
+		},
+	},
+	Streams:  []grpc.StreamDesc{},
+	Metadata: "action/v1/action.proto",
+}

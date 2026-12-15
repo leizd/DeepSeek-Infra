@@ -1,4 +1,6 @@
+pub mod coding_agent;
 pub mod managed_profile;
+pub mod sandbox;
 use std::collections::{HashMap, HashSet};
 use std::env::VarError;
 

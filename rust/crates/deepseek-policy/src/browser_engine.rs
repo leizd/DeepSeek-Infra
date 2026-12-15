@@ -32,6 +32,7 @@
 //! must never advance an epoch because a caller sent a larger one, which is why this
 //! type is constructed from the request and never from the engine's answer.
 
+use crate::computer_use::{AxNode, SomElement};
 use serde_json::Value;
 
 /// The controller kind the engine reports when it is driving a real browser.
@@ -201,6 +202,33 @@ pub struct EngineStatus {
     pub engine_kind: String,
     pub chromium_revision: String,
     pub reason: String,
+    pub sandbox_mode: String,
+    pub sandbox_enforced: bool,
+    pub container_detected: bool,
+    pub userns_available: bool,
+    pub dev_shm_disabled: bool,
+}
+
+/// Result of `GetAccessibilityTree` across the browser engine boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AxTreeOutcome {
+    pub url: String,
+    pub title: String,
+    pub nodes: Vec<AxNode>,
+    pub truncated: bool,
+}
+
+/// Result of `CaptureAnnotatedView` across the browser engine boundary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AnnotatedViewOutcome {
+    pub url: String,
+    pub title: String,
+    pub mime_type: String,
+    pub screenshot_data: Vec<u8>,
+    pub viewport_width: i32,
+    pub viewport_height: i32,
+    pub elements: Vec<SomElement>,
+    pub ax_summary: Vec<AxNode>,
 }
 
 /// The engine, as the policy crate needs it.
@@ -214,6 +242,105 @@ pub trait BrowserEngine: Send + Sync {
         fence: &EngineFence,
         request: &EngineRequest,
     ) -> Result<EngineOutcome, EngineError>;
+
+    fn accessibility_tree(
+        &self,
+        _fence: &EngineFence,
+        _session_id: &str,
+        _max_nodes: u32,
+        _max_depth: u32,
+    ) -> Result<AxTreeOutcome, EngineError> {
+        Err(EngineError::new(
+            ENGINE_NOT_CONFIGURED,
+            "computer-use accessibility_tree is not implemented by this engine",
+        ))
+    }
+
+    fn capture_annotated_view(
+        &self,
+        _fence: &EngineFence,
+        _session_id: &str,
+        _include_overlay: bool,
+        _max_elements: u32,
+    ) -> Result<AnnotatedViewOutcome, EngineError> {
+        Err(EngineError::new(
+            ENGINE_NOT_CONFIGURED,
+            "computer-use capture_annotated_view is not implemented by this engine",
+        ))
+    }
+
+    fn click_ref(
+        &self,
+        _fence: &EngineFence,
+        _session_id: &str,
+        _ref_id: &str,
+    ) -> Result<EngineOutcome, EngineError> {
+        Err(EngineError::new(
+            ENGINE_NOT_CONFIGURED,
+            "computer-use click_ref is not implemented by this engine",
+        ))
+    }
+
+    fn type_ref(
+        &self,
+        _fence: &EngineFence,
+        _session_id: &str,
+        _ref_id: &str,
+        _text: &str,
+        _clear_first: bool,
+        _press_enter: bool,
+    ) -> Result<EngineOutcome, EngineError> {
+        Err(EngineError::new(
+            ENGINE_NOT_CONFIGURED,
+            "computer-use type_ref is not implemented by this engine",
+        ))
+    }
+
+    fn click_at(
+        &self,
+        _fence: &EngineFence,
+        _session_id: &str,
+        _x: i32,
+        _y: i32,
+        _button: &str,
+        _click_count: u32,
+    ) -> Result<EngineOutcome, EngineError> {
+        Err(EngineError::new(
+            ENGINE_NOT_CONFIGURED,
+            "computer-use click_at is not implemented by this engine",
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn press_key(
+        &self,
+        _fence: &EngineFence,
+        _session_id: &str,
+        _key: &str,
+        _ctrl: bool,
+        _alt: bool,
+        _shift: bool,
+        _meta: bool,
+    ) -> Result<EngineOutcome, EngineError> {
+        Err(EngineError::new(
+            ENGINE_NOT_CONFIGURED,
+            "computer-use press_key is not implemented by this engine",
+        ))
+    }
+
+    fn wait_for_selector(
+        &self,
+        _fence: &EngineFence,
+        _session_id: &str,
+        _selector: &str,
+        _timeout_ms: u32,
+        _visible: bool,
+    ) -> Result<EngineOutcome, EngineError> {
+        Err(EngineError::new(
+            ENGINE_NOT_CONFIGURED,
+            "computer-use wait_for_selector is not implemented by this engine",
+        ))
+    }
 }
 
 /// The `Status` answer as the `browser_status` envelope reports it.
@@ -224,6 +351,11 @@ pub fn status_envelope(status: &EngineStatus) -> Value {
         "engineKind": status.engine_kind,
         "chromiumRevision": status.chromium_revision,
         "reason": status.reason,
+        "sandboxMode": status.sandbox_mode,
+        "sandboxEnforced": status.sandbox_enforced,
+        "containerDetected": status.container_detected,
+        "usernsAvailable": status.userns_available,
+        "devShmDisabled": status.dev_shm_disabled,
     })
 }
 

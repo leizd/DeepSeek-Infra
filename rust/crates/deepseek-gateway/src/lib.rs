@@ -78,7 +78,9 @@ pub mod chat_ndjson;
 pub mod chat_stream;
 mod chat_telemetry;
 pub mod chat_tool_loop;
+pub mod coding_agent_routes;
 mod compress_context_route;
+pub mod computer_use_routes;
 mod control_proxy;
 pub mod control_rpc_client;
 mod conversation_search;
@@ -341,6 +343,8 @@ fn create_routes() -> Router {
         .merge(compress_context_route::router())
         .merge(share_target_routes::router())
         .merge(backup_capacity_routes::router())
+        .merge(coding_agent_routes::router())
+        .merge(computer_use_routes::router())
         .route("/api/*path", any(control_proxy::proxy_api_to_go))
         // Private control handlers must not fall through to either proxy or SPA.
         .route("/internal", any(|| async { StatusCode::NOT_FOUND }))

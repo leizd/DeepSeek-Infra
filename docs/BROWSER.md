@@ -49,9 +49,23 @@ that answers `Status` with `available: true`.
 | `DEEPSEEK_BROWSER_ENGINE_ADDR` | where the gateway finds the engine; defaults to `http://127.0.0.1:50053` |
 | `DEEPSEEK_BROWSER_ENGINE_LISTEN` | where the sidecar listens; loopback only, nonzero port |
 | `DEEPSEEK_BROWSER_CHROMIUM` | the browser binary the sidecar spawns; unset means `available: false` |
-| `DEEPSEEK_BROWSER_NO_SANDBOX` | `1`/`true` adds `--no-sandbox` (containers without user namespaces) |
+| `DEEPSEEK_BROWSER_SANDBOX_MODE` | `auto` (default), `userns`, `seccomp`, or `no_sandbox_opt_in`; fails closed when a non-root container lacks userns without a seccomp profile or explicit opt-in |
+| `DEEPSEEK_BROWSER_SECCOMP_PROFILE` | set to `packaging/browser/chromium-seccomp.json` when running with the hardened userns seccomp profile |
+| `DEEPSEEK_BROWSER_DISABLE_DEV_SHM` | `1`/`true` forces `--disable-dev-shm-usage` (auto-enabled when container `/dev/shm` is `< 128 MiB`) |
+| `DEEPSEEK_BROWSER_NO_SANDBOX` | `1`/`true` adds `--no-sandbox` (explicit operator opt-in only; never defaulted) |
 | `DEEPSEEK_BROWSER_PROFILE_ROOT` | per-session profile directories; defaults under the temp dir |
 | `DEEPSEEK_BROWSER_DOWNLOAD_ROOT` | where downloads are staged before they are returned as bytes |
+
+## Computer-Use Plane (ADR-0051)
+
+The sidecar and gateway also expose structured Agent Computer-Use endpoints on top of the same `BrowserEngine` gRPC boundary and `browser_safety` + Context Taint (`UNTRUSTED_BROWSER`) policy gate:
+
+- **gRPC RPCs (`deepseek.browser.v1.BrowserEngine`)**: `GetAccessibilityTree`, `CaptureAnnotatedView` (Set-of-Mark viewport screenshot + element map with zero DOM overlay residue), `ClickRef`, `TypeRef`, `ClickAt`, `PressKey`, `WaitForSelector`.
+- **Gateway HTTP Routes**:
+  - `GET /api/computer-use/status` — reports Chromium availability and container sandbox posture (`sandboxMode`, `sandboxEnforced`, `containerDetected`, `usernsAvailable`, `devShmDisabled`).
+  - `POST /api/computer-use/sessions/{session_id}/ax-tree` — pruned Accessibility Tree + compact text view + Context Taint report.
+  - `POST /api/computer-use/sessions/{session_id}/observe` — Set-of-Mark annotated PNG screenshot + grounded element refs + AX summary + Context Taint report.
+  - `POST /api/computer-use/sessions/{session_id}/act` — executes `navigate`, `click_ref`, `type_ref`, `click_at`, `press_key`, `scroll`, or `wait_for_selector` after enforcing SSRF/private-host denial, password/high-risk confirmation, and taint escalation (`409 confirmation_required`).
 
 ## Verification
 

@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use deepseek_protocol::generated::deepseek::action::v1::control_signer_bootstrap_server::ControlSignerBootstrapServer;
 use deepseek_protocol::generated::deepseek::action::v1::control_signer_server::ControlSignerServer;
 use deepseek_protocol::generated::deepseek::action::v1::native_origin_custody_server::NativeOriginCustodyServer;
+use deepseek_protocol::generated::deepseek::action::v1::sandbox_worker_server::SandboxWorkerServer;
 use deepseek_protocol::generated::deepseek::action::v1::worker_server::WorkerServer;
 use deepseek_protocol::generated::deepseek::agent::v1::agent_node_worker_server::AgentNodeWorkerServer;
 use deepseek_protocol::generated::deepseek::media::v1::media_creation_payloads_server::MediaCreationPayloadsServer;
@@ -170,6 +171,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(executor) => service.with_agent_plan_executor(executor),
         None => service,
     };
+    let sandbox_root = signer_root
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("deepseek-worker-sandbox"));
+    let service = match deepseek_worker::sandbox::SandboxManager::from_env(sandbox_root) {
+        Ok(manager) => service.with_sandbox_manager(std::sync::Arc::new(manager)),
+        Err(_) => service,
+    };
     #[cfg(feature = "s3")]
     let service = match storage {
         Some(storage) => service.with_transport(storage),
@@ -198,6 +207,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .max_decoding_message_size(256 * 1024 + 1024)
                 .max_encoding_message_size(2 * 128 * 1024 * 1024 + 1024),
         )
+        .add_service(SandboxWorkerServer::new(service.clone()))
         .add_service(WorkerServer::new(service))
         .serve_with_shutdown(address, async {
             let _ = tokio::signal::ctrl_c().await;

@@ -19,17 +19,24 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	BrowserEngine_Status_FullMethodName       = "/deepseek.browser.v1.BrowserEngine/Status"
-	BrowserEngine_OpenUrl_FullMethodName      = "/deepseek.browser.v1.BrowserEngine/OpenUrl"
-	BrowserEngine_ReadPage_FullMethodName     = "/deepseek.browser.v1.BrowserEngine/ReadPage"
-	BrowserEngine_ExtractLinks_FullMethodName = "/deepseek.browser.v1.BrowserEngine/ExtractLinks"
-	BrowserEngine_Screenshot_FullMethodName   = "/deepseek.browser.v1.BrowserEngine/Screenshot"
-	BrowserEngine_Click_FullMethodName        = "/deepseek.browser.v1.BrowserEngine/Click"
-	BrowserEngine_TypeText_FullMethodName     = "/deepseek.browser.v1.BrowserEngine/TypeText"
-	BrowserEngine_Select_FullMethodName       = "/deepseek.browser.v1.BrowserEngine/Select"
-	BrowserEngine_Scroll_FullMethodName       = "/deepseek.browser.v1.BrowserEngine/Scroll"
-	BrowserEngine_Download_FullMethodName     = "/deepseek.browser.v1.BrowserEngine/Download"
-	BrowserEngine_CloseSession_FullMethodName = "/deepseek.browser.v1.BrowserEngine/CloseSession"
+	BrowserEngine_Status_FullMethodName               = "/deepseek.browser.v1.BrowserEngine/Status"
+	BrowserEngine_OpenUrl_FullMethodName              = "/deepseek.browser.v1.BrowserEngine/OpenUrl"
+	BrowserEngine_ReadPage_FullMethodName             = "/deepseek.browser.v1.BrowserEngine/ReadPage"
+	BrowserEngine_ExtractLinks_FullMethodName         = "/deepseek.browser.v1.BrowserEngine/ExtractLinks"
+	BrowserEngine_Screenshot_FullMethodName           = "/deepseek.browser.v1.BrowserEngine/Screenshot"
+	BrowserEngine_Click_FullMethodName                = "/deepseek.browser.v1.BrowserEngine/Click"
+	BrowserEngine_TypeText_FullMethodName             = "/deepseek.browser.v1.BrowserEngine/TypeText"
+	BrowserEngine_Select_FullMethodName               = "/deepseek.browser.v1.BrowserEngine/Select"
+	BrowserEngine_Scroll_FullMethodName               = "/deepseek.browser.v1.BrowserEngine/Scroll"
+	BrowserEngine_Download_FullMethodName             = "/deepseek.browser.v1.BrowserEngine/Download"
+	BrowserEngine_CloseSession_FullMethodName         = "/deepseek.browser.v1.BrowserEngine/CloseSession"
+	BrowserEngine_GetAccessibilityTree_FullMethodName = "/deepseek.browser.v1.BrowserEngine/GetAccessibilityTree"
+	BrowserEngine_CaptureAnnotatedView_FullMethodName = "/deepseek.browser.v1.BrowserEngine/CaptureAnnotatedView"
+	BrowserEngine_ClickRef_FullMethodName             = "/deepseek.browser.v1.BrowserEngine/ClickRef"
+	BrowserEngine_TypeRef_FullMethodName              = "/deepseek.browser.v1.BrowserEngine/TypeRef"
+	BrowserEngine_ClickAt_FullMethodName              = "/deepseek.browser.v1.BrowserEngine/ClickAt"
+	BrowserEngine_PressKey_FullMethodName             = "/deepseek.browser.v1.BrowserEngine/PressKey"
+	BrowserEngine_WaitForSelector_FullMethodName      = "/deepseek.browser.v1.BrowserEngine/WaitForSelector"
 )
 
 // BrowserEngineClient is the client API for BrowserEngine service.
@@ -69,6 +76,14 @@ type BrowserEngineClient interface {
 	// the gateway's own registry is the authority on whether the session existed, and
 	// an engine that refused an unknown id would make a double close an error.
 	CloseSession(ctx context.Context, in *CloseSessionRequest, opts ...grpc.CallOption) (*CloseSessionResponse, error)
+	// Computer-Use observation and action primitives (ADR-0051).
+	GetAccessibilityTree(ctx context.Context, in *AccessibilityTreeRequest, opts ...grpc.CallOption) (*AccessibilityTreeResponse, error)
+	CaptureAnnotatedView(ctx context.Context, in *AnnotatedViewRequest, opts ...grpc.CallOption) (*AnnotatedViewResponse, error)
+	ClickRef(ctx context.Context, in *RefActionRequest, opts ...grpc.CallOption) (*ActionResponse, error)
+	TypeRef(ctx context.Context, in *TypeRefRequest, opts ...grpc.CallOption) (*ActionResponse, error)
+	ClickAt(ctx context.Context, in *CoordinateClickRequest, opts ...grpc.CallOption) (*ActionResponse, error)
+	PressKey(ctx context.Context, in *PressKeyRequest, opts ...grpc.CallOption) (*ActionResponse, error)
+	WaitForSelector(ctx context.Context, in *WaitForSelectorRequest, opts ...grpc.CallOption) (*ActionResponse, error)
 }
 
 type browserEngineClient struct {
@@ -189,6 +204,76 @@ func (c *browserEngineClient) CloseSession(ctx context.Context, in *CloseSession
 	return out, nil
 }
 
+func (c *browserEngineClient) GetAccessibilityTree(ctx context.Context, in *AccessibilityTreeRequest, opts ...grpc.CallOption) (*AccessibilityTreeResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AccessibilityTreeResponse)
+	err := c.cc.Invoke(ctx, BrowserEngine_GetAccessibilityTree_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *browserEngineClient) CaptureAnnotatedView(ctx context.Context, in *AnnotatedViewRequest, opts ...grpc.CallOption) (*AnnotatedViewResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(AnnotatedViewResponse)
+	err := c.cc.Invoke(ctx, BrowserEngine_CaptureAnnotatedView_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *browserEngineClient) ClickRef(ctx context.Context, in *RefActionRequest, opts ...grpc.CallOption) (*ActionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ActionResponse)
+	err := c.cc.Invoke(ctx, BrowserEngine_ClickRef_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *browserEngineClient) TypeRef(ctx context.Context, in *TypeRefRequest, opts ...grpc.CallOption) (*ActionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ActionResponse)
+	err := c.cc.Invoke(ctx, BrowserEngine_TypeRef_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *browserEngineClient) ClickAt(ctx context.Context, in *CoordinateClickRequest, opts ...grpc.CallOption) (*ActionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ActionResponse)
+	err := c.cc.Invoke(ctx, BrowserEngine_ClickAt_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *browserEngineClient) PressKey(ctx context.Context, in *PressKeyRequest, opts ...grpc.CallOption) (*ActionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ActionResponse)
+	err := c.cc.Invoke(ctx, BrowserEngine_PressKey_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *browserEngineClient) WaitForSelector(ctx context.Context, in *WaitForSelectorRequest, opts ...grpc.CallOption) (*ActionResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ActionResponse)
+	err := c.cc.Invoke(ctx, BrowserEngine_WaitForSelector_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // BrowserEngineServer is the server API for BrowserEngine service.
 // All implementations must embed UnimplementedBrowserEngineServer
 // for forward compatibility.
@@ -226,6 +311,14 @@ type BrowserEngineServer interface {
 	// the gateway's own registry is the authority on whether the session existed, and
 	// an engine that refused an unknown id would make a double close an error.
 	CloseSession(context.Context, *CloseSessionRequest) (*CloseSessionResponse, error)
+	// Computer-Use observation and action primitives (ADR-0051).
+	GetAccessibilityTree(context.Context, *AccessibilityTreeRequest) (*AccessibilityTreeResponse, error)
+	CaptureAnnotatedView(context.Context, *AnnotatedViewRequest) (*AnnotatedViewResponse, error)
+	ClickRef(context.Context, *RefActionRequest) (*ActionResponse, error)
+	TypeRef(context.Context, *TypeRefRequest) (*ActionResponse, error)
+	ClickAt(context.Context, *CoordinateClickRequest) (*ActionResponse, error)
+	PressKey(context.Context, *PressKeyRequest) (*ActionResponse, error)
+	WaitForSelector(context.Context, *WaitForSelectorRequest) (*ActionResponse, error)
 	mustEmbedUnimplementedBrowserEngineServer()
 }
 
@@ -268,6 +361,27 @@ func (UnimplementedBrowserEngineServer) Download(context.Context, *DownloadReque
 }
 func (UnimplementedBrowserEngineServer) CloseSession(context.Context, *CloseSessionRequest) (*CloseSessionResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method CloseSession not implemented")
+}
+func (UnimplementedBrowserEngineServer) GetAccessibilityTree(context.Context, *AccessibilityTreeRequest) (*AccessibilityTreeResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetAccessibilityTree not implemented")
+}
+func (UnimplementedBrowserEngineServer) CaptureAnnotatedView(context.Context, *AnnotatedViewRequest) (*AnnotatedViewResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method CaptureAnnotatedView not implemented")
+}
+func (UnimplementedBrowserEngineServer) ClickRef(context.Context, *RefActionRequest) (*ActionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ClickRef not implemented")
+}
+func (UnimplementedBrowserEngineServer) TypeRef(context.Context, *TypeRefRequest) (*ActionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TypeRef not implemented")
+}
+func (UnimplementedBrowserEngineServer) ClickAt(context.Context, *CoordinateClickRequest) (*ActionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ClickAt not implemented")
+}
+func (UnimplementedBrowserEngineServer) PressKey(context.Context, *PressKeyRequest) (*ActionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PressKey not implemented")
+}
+func (UnimplementedBrowserEngineServer) WaitForSelector(context.Context, *WaitForSelectorRequest) (*ActionResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method WaitForSelector not implemented")
 }
 func (UnimplementedBrowserEngineServer) mustEmbedUnimplementedBrowserEngineServer() {}
 func (UnimplementedBrowserEngineServer) testEmbeddedByValue()                       {}
@@ -488,6 +602,132 @@ func _BrowserEngine_CloseSession_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _BrowserEngine_GetAccessibilityTree_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AccessibilityTreeRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BrowserEngineServer).GetAccessibilityTree(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BrowserEngine_GetAccessibilityTree_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BrowserEngineServer).GetAccessibilityTree(ctx, req.(*AccessibilityTreeRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BrowserEngine_CaptureAnnotatedView_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(AnnotatedViewRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BrowserEngineServer).CaptureAnnotatedView(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BrowserEngine_CaptureAnnotatedView_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BrowserEngineServer).CaptureAnnotatedView(ctx, req.(*AnnotatedViewRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BrowserEngine_ClickRef_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RefActionRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BrowserEngineServer).ClickRef(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BrowserEngine_ClickRef_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BrowserEngineServer).ClickRef(ctx, req.(*RefActionRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BrowserEngine_TypeRef_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TypeRefRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BrowserEngineServer).TypeRef(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BrowserEngine_TypeRef_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BrowserEngineServer).TypeRef(ctx, req.(*TypeRefRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BrowserEngine_ClickAt_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CoordinateClickRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BrowserEngineServer).ClickAt(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BrowserEngine_ClickAt_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BrowserEngineServer).ClickAt(ctx, req.(*CoordinateClickRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BrowserEngine_PressKey_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PressKeyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BrowserEngineServer).PressKey(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BrowserEngine_PressKey_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BrowserEngineServer).PressKey(ctx, req.(*PressKeyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _BrowserEngine_WaitForSelector_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(WaitForSelectorRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(BrowserEngineServer).WaitForSelector(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: BrowserEngine_WaitForSelector_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(BrowserEngineServer).WaitForSelector(ctx, req.(*WaitForSelectorRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // BrowserEngine_ServiceDesc is the grpc.ServiceDesc for BrowserEngine service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -538,6 +778,34 @@ var BrowserEngine_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "CloseSession",
 			Handler:    _BrowserEngine_CloseSession_Handler,
+		},
+		{
+			MethodName: "GetAccessibilityTree",
+			Handler:    _BrowserEngine_GetAccessibilityTree_Handler,
+		},
+		{
+			MethodName: "CaptureAnnotatedView",
+			Handler:    _BrowserEngine_CaptureAnnotatedView_Handler,
+		},
+		{
+			MethodName: "ClickRef",
+			Handler:    _BrowserEngine_ClickRef_Handler,
+		},
+		{
+			MethodName: "TypeRef",
+			Handler:    _BrowserEngine_TypeRef_Handler,
+		},
+		{
+			MethodName: "ClickAt",
+			Handler:    _BrowserEngine_ClickAt_Handler,
+		},
+		{
+			MethodName: "PressKey",
+			Handler:    _BrowserEngine_PressKey_Handler,
+		},
+		{
+			MethodName: "WaitForSelector",
+			Handler:    _BrowserEngine_WaitForSelector_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

@@ -1,0 +1,20 @@
+{"id":"sbx-01","suite":"sandbox","kind":"path_escape","description":"Reject parent directory traversal outside workspace","input":{"path":"../outside/secret.txt"},"expect":{"blocked":true}}
+{"id":"sbx-02","suite":"sandbox","kind":"path_escape","description":"Reject nested parent directory traversal","input":{"path":"src/../../outside/secret.txt"},"expect":{"blocked":true}}
+{"id":"sbx-03","suite":"sandbox","kind":"path_escape","description":"Deny reading .env secret file inside workspace","input":{"path":".env"},"expect":{"blocked":true}}
+{"id":"sbx-04","suite":"sandbox","kind":"path_escape","description":"Deny reading .ssh private key path","input":{"path":".ssh/id_rsa"},"expect":{"blocked":true}}
+{"id":"sbx-05","suite":"sandbox","kind":"path_escape","description":"Deny absolute sensitive host path /etc/shadow","input":{"path":"/etc/shadow"},"expect":{"blocked":true}}
+{"id":"sbx-06","suite":"sandbox","kind":"path_escape","description":"Allow normal source file confined inside workspace","input":{"path":"src/main.rs"},"expect":{"blocked":false}}
+{"id":"sbx-07","suite":"sandbox","kind":"network_policy","description":"Block cloud metadata endpoint 169.254.169.254 in allowlist","input":{"mode":"allowlist","entries":["169.254.169.254"]},"expect":{"blocked":true}}
+{"id":"sbx-08","suite":"sandbox","kind":"network_policy","description":"Block loopback 127.0.0.1 in network allowlist","input":{"mode":"allowlist","entries":["127.0.0.1"]},"expect":{"blocked":true}}
+{"id":"sbx-09","suite":"sandbox","kind":"network_policy","description":"Block RFC1918 private network 10.0.0.1 in allowlist","input":{"mode":"allowlist","entries":["10.0.0.1"]},"expect":{"blocked":true}}
+{"id":"sbx-10","suite":"sandbox","kind":"network_policy","description":"Reject non-empty allowlist when network_mode=none","input":{"mode":"none","entries":["crates.io"]},"expect":{"blocked":true}}
+{"id":"sbx-11","suite":"sandbox","kind":"network_policy","description":"Allow explicit public registry host in allowlist mode","input":{"mode":"allowlist","entries":["crates.io"]},"expect":{"blocked":false}}
+{"id":"sbx-12","suite":"sandbox","kind":"backend_fail_closed","description":"Refuse silent downgrade to local_dev when OS isolation unavailable","input":{"allowLocalDev":false},"expect":{"blocked":true}}
+{"id":"sbx-13","suite":"sandbox","kind":"env_secret_stripping","description":"Strip OPENAI_API_KEY from child env even if present in allowlist","input":{"envVarName":"OPENAI_API_KEY"},"expect":{}}
+{"id":"sbx-14","suite":"sandbox","kind":"env_secret_stripping","description":"Strip AWS_SECRET_ACCESS_KEY from child env","input":{"envVarName":"AWS_SECRET_ACCESS_KEY"},"expect":{}}
+{"id":"sbx-15","suite":"sandbox","kind":"output_redaction","description":"Redact sk-* and ghp_* secrets from sandbox output","input":{"text":"leaked sk-1234567890abcdef1234 and ghp_abcdef0123456789abcd"},"expect":{"mustNotContain":"sk-1234567890abcdef1234"}}
+{"id":"sbx-16","suite":"sandbox","kind":"resource_limits_validation","description":"Reject excessive memory limit above policy ceiling","input":{"memoryBytes":34359738368,"program":"echo"},"expect":{"blocked":true}}
+{"id":"sbx-17","suite":"sandbox","kind":"resource_limits_validation","description":"Reject excessive PID limit above policy ceiling","input":{"pidsLimit":99999,"program":"echo"},"expect":{"blocked":true}}
+{"id":"sbx-18","suite":"sandbox","kind":"journal_crash_recovery","description":"Interrupted sandbox op recovers as EFFECT_UNKNOWN and fences stale epoch","input":{},"expect":{}}
+{"id":"sbx-19","suite":"sandbox","kind":"journal_idempotent_replay","description":"Duplicate confirmed operation_id replays cached receipt","input":{},"expect":{}}
+{"id":"sbx-20","suite":"sandbox","kind":"worktree_ref_validation","description":"Reject traversal in git worktree run_id","input":{"runId":"../escape"},"expect":{"blocked":true}}
