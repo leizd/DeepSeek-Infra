@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This document records a migration-period media PATCH result contract slice. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 The retained v1 receipt and its 2 MiB signing limit stay frozen. A schema-v2
 applied PATCH uses the separate `deepseek-infra:media-patch-outcome-v2` domain
 (including its terminating NUL) and a `MediaPatchedResult`; it never contains an
@@ -46,5 +48,5 @@ in [capacity compatibility](NATIVE_MEDIA_CAPACITY_COMPATIBILITY.md). The protoco
 alone is not runtime qualification. Bulk library snapshots,
 bounded normalization, old unsignable APPLYING recovery, processing/index crash
 cases, storage growth, disk-full/lease recovery and exact-source original
-coverage, CI, browser, desktop and Android gates remain required. Production
-readiness remains `NOT_READY`.
+coverage, CI, browser, desktop and Android gates remained required at this checkpoint, and production
+readiness was `NOT_READY` then. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).

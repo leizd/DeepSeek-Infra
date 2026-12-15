@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This document records migration-period macOS modal cancellation work. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 Source `597f9f9a` independently passes the actual Intel/Apple-silicon five-program
 application, raw public file/reader responses, original React HTML and graceful
 whole-app restart workload. Those observations contain no active native dialog.
@@ -53,6 +55,6 @@ are unchanged. No native compilation or UI execution occurs locally.
 Until this repair's exact-source actual execution succeeds, modal cancellation
 remains unqualified. Passing these cases does not qualify every chooser, download, user
 close, real-product DOM flow, upgrade/backup/supported OS or remaining product
-capability. Full migration remains **NOT_READY**, including the retained MCP
+capability. At this checkpoint the full migration remained **NOT_READY**, including the retained MCP
 test engine and all original ownership/recovery/zero-Python/server-TypeScript,
 security/performance and complete CI/Evidence requirements.

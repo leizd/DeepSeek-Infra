@@ -25,17 +25,17 @@
 <details>
 <summary>早期兼容性矩阵和命令</summary>
 
-适用版本：v4.8.0。
+适用版本：v5.0.0。
 
-这页只记录已经可复现的互操作结果，不把“协议上应该兼容”写成“实机已验证”。历史 GUI、外部 MCP、A2A 和 SDK 证据继续保留；v4.4.2 保持官方 TypeScript SDK 无状态 MCP 路径，并增加标准 age v1 文件互操作与版本化 JSONL 外部状态边界。五工具专用目录与默认 Python Hub 的 17 工具目录仍是两个明确的兼容性表面。
+这页只记录已经可复现的互操作结果，不把“协议上应该兼容”写成“实机已验证”。历史 GUI、外部 MCP、A2A 和 SDK 证据继续保留；v4.4.2 保持官方 TypeScript SDK 无状态 MCP 路径，并增加标准 age v1 文件互操作与版本化 JSONL 外部状态边界。五工具专用目录与默认 Hub 的 17 工具目录仍是两个明确的兼容性表面。
 
 ## Compatibility Smoke Pack / 兼容性冒烟测试包
 
-先启动本地服务。开发机上最少可用：
+先启动本地原生服务（已安装原生发行包时；也可用 `docker compose up -d`）。开发机上最少可用：
 
 ```powershell
 $env:AUTH_DISABLED="1"
-python app.py
+deepseek-launch --server
 ```
 
 如果启用了本地鉴权，请把 `.auth-token` 里的值传给 `--token`，或设置 `DEEPSEEK_INFRA_TOKEN` / `AUTH_TOKEN`。
@@ -63,10 +63,10 @@ python scripts/smoke_mcp_compat.py --token <local-token> --external-server-url h
 | MCP local smoke | ✅ Runner 已添加 | `python scripts/smoke_mcp_compat.py` | `/healthz`、`initialize`、`tools/list`、`tools/call`、policy gate、`/api/mcp/external/tools` |
 | MCP real external server smoke | 🟡 入口就绪 | `python scripts/smoke_mcp_compat.py --external-server-url <url>` | 第三方 server 的 `initialize` / `tools/list`；本仓库未记录实机通过 |
 | Stateless MCP failover | ✅ CI 已测试 | `npm run smoke:failover --prefix stateless-mcp` | 双实例轮询、终止 owner、客户端重试、租约接管和幂等键收敛；旧 owner fencing 由单元测试固定 |
-| age v1 encrypted backup | ✅ contract 已测试 | `pytest tests/test_backup_crypto.py` + `cargo test --locked --manifest-path rust/Cargo.toml -p backup-crypto` | 密码与 X25519 recipient 两种标准 age v1 模式；Manifest 完全位于密文内；helper 缺失时拒绝加密，不做明文降级。 |
-| FastCDC v2/v3 incremental chain | ✅ contract 已测试 | `pytest tests/test_backup_4410_contracts.py` + `cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-backup` | 新写入使用 v3，v2 保持解码兼容；协议升级强制 Full；Python/Rust Boundary 与摘要完全一致，Native 缺失安全回退。 |
-| Incremental container v2-v5 | ✅ contract + real HTTP S3 gate | `pytest tests/test_backup_packed_delta_contracts.py tests/test_backup_448_contracts.py` + dedicated MinIO CI | v2-v4 永久恢复兼容；v5 只改变 Child Payload 的 Pack 布局，不改变 FastCDC v3，也不要求从 v4 Parent 强制 Full。 |
-| Plaintext backup v1 | ✅ 保持兼容 | `pytest tests/test_workspace_backups.py` | 既有 `.dsibackup` 可继续 inspect/restore；加密是显式可选保护层。 |
+| age v1 encrypted backup | ✅ native contract 已测试 | `cargo test --locked --manifest-path rust/Cargo.toml -p backup-crypto` | 密码与 X25519 recipient 两种标准 age v1 模式；Manifest 完全位于密文内；5.0 生产由原生 Rust 运行，历史 Python 测试见 [archive 说明](../scripts/archive/README.md)。 |
+| FastCDC v2/v3 incremental chain | ✅ contract 已测试 | `cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-backup` | 新写入使用 v3，v2 保持解码兼容；协议升级强制 Full；冻结兼容向量与摘要一致，5.0 生产无 Python fallback。 |
+| Incremental container v2-v5 | ✅ contract + real HTTP S3 gate | `cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-storage -p deepseek-transfer` + dedicated MinIO CI | v2-v4 永久恢复兼容；v5 只改变 Child Payload 的 Pack 布局，不改变 FastCDC v3，也不要求从 v4 Parent 强制 Full。历史 Python 测试随 archive 保存。 |
+| Plaintext backup v1 | ✅ 保持兼容 | 历史 Python 测试随 [archive/python-oracle-v5.0.0](../scripts/archive/README.md) 保存 | 既有 `.dsibackup` 可继续 inspect/restore；加密是显式可选保护层。 |
 | Stateless MCP logical JSONL v1 | ✅ contract 已测试 | `npm run check --prefix stateless-mcp` | generation fence、部署 Secret 排除、queued/running→interrupted、确定性冲突重映射及重试收敛。 |
 | A2A live smoke | ✅ Runner 已添加 | `python scripts/smoke_a2a_compat.py` | Agent Card、agents list、`message/send`、`message/stream`、`tasks/resubscribe`、`tasks/cancel` |
 | A2A external peer smoke | ✅ 已测试 | `python scripts/smoke_a2a_external_peer.py` + [integrations/a2a-external-peer.md](integrations/a2a-external-peer.md) | 独立进程 external peer：Agent Card + send + stream + get + cancel + list + artifact chunks + SSE final event。 |
@@ -78,7 +78,7 @@ python scripts/smoke_mcp_compat.py --token <local-token> --external-server-url h
 | 症状 | 首选检查 | 可能的修复 |
 | --- | --- | --- |
 | `401 / unauthorized` | `cat .auth-token` 或环境变量 token | 传递 `--token`，设置 `DEEPSEEK_INFRA_TOKEN`，或以 `AUTH_DISABLED=1` 运行纯本地模式 |
-| `connection refused` | `curl http://127.0.0.1:8000/healthz` | 启动 `python app.py`；验证 `DEFAULT_PORT` |
+| `connection refused` | `curl http://127.0.0.1:8000/healthz` | 启动原生服务（`deepseek-launch --server` 或 `docker compose up -d`）；验证 `PORT` |
 | MCP 工具调用失败但 initialize 正常 | 冒烟输出中的 `mcp.policy_gate` / `structuredContent` | 检查 `MCP_CAPABILITY`、Tool Policy 拒绝或工具参数 |
 | A2A stream 无 artifact chunk | 冒烟输出中的最终状态 | 配置 `DEEPSEEK_API_KEY`，或仅视为端点冒烟并依赖 contract 测试 |
 | 真实外部 MCP server 工具列表为空 | 第三方 server 日志 | 确认 server 使用 Streamable HTTP JSON-RPC 且支持 `tools/list` |
@@ -136,7 +136,7 @@ v2.2.1 起，外部 MCP server 的工具会以 `mcp__<server>__<tool>` 桥接进
 | 旧 owner 迟到完成 | ✅ 单元测试 | owner 与 fencing token 不匹配时完成转换失败。 |
 | OpenTelemetry | ✅ 单元测试 + Compose | tool span 与 duration/failure metrics 发往 Collector；固定属性不含工具参数或任务日志正文，异常 span 可含错误摘要。 |
 
-这里的“已测试”表示仓库 CI 与可复现 Compose smoke 已通过，不等于 Claude Desktop、Cursor、Continue.dev 已对这组五工具目录逐一做 GUI 验证；它们的既有 GUI 证据仍只适用于默认 Python `/mcp`。
+这里的“已测试”表示仓库 CI 与可复现 Compose smoke 已通过，不等于 Claude Desktop、Cursor、Continue.dev 已对这组五工具目录逐一做 GUI 验证；它们的既有 GUI 证据仍只适用于默认 `/mcp`。
 
 ## Health API
 

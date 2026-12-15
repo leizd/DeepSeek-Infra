@@ -4,7 +4,9 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
-适用版本：v4.8.0。
+适用版本：v5.0.0。
+
+> **5.0.0 scope note:** The detailed checks below document the retained 4.x Python reference release/evidence tooling. Legacy Python backup, federation and typed-proof engines are archived in [`archive/python-oracle-v5.0.0`](../scripts/archive/README.md); their tests are not part of the current tree. The production 5.0.0 release gate is the native Rust/Go cloud CI plus fail-closed Evidence Assembly; see [AGENTS.md](../AGENTS.md), [5.0.0 release notes](releases/5.0.0.md), and [NATIVE_CLOUD_VERIFICATION.md](NATIVE_CLOUD_VERIFICATION.md).
 
 适用版本：v5.0.0。
 
@@ -633,12 +635,12 @@ python scripts/preflight_release.py --version 4.4.13
 
 ## Encrypted backup and external portability gate（v4.4.2+）
 
-以下合同自加密备份起保留为硬边界：
+> **5.0.0 status:** The Python backup/restore engine and its `tests/test_backup_crypto.py` / `tests/test_workspace_backups.py` suites were archived in Wave 2. Current native coverage is provided by `cargo test --locked --manifest-path rust/Cargo.toml -p backup-crypto -p deepseek-backup` plus the `native-s3-transport` CI job. The historical Python commands remain reproducible from [`archive/python-oracle-v5.0.0`](../scripts/archive/README.md).
 
 ```powershell
-pytest tests/test_backup_crypto.py tests/test_workspace_backups.py tests/test_web_workspace_routes.py
-npm run check --prefix stateless-mcp
+# current native contract
 cargo test --locked --manifest-path rust/Cargo.toml -p backup-crypto -p deepseek-backup
+npm run check --prefix stateless-mcp
 ```
 
 - 密码或 X25519 Identity 只经单独继承的匿名 pipe/handle 进入 Rust helper；命令行、环境变量、Session JSON、Journal 和日志均不得出现 Secret。
@@ -652,13 +654,10 @@ Rust helper 的本地构建需要可用的 Rust native linker；缺失 linker �
 
 ## Fenced backup commits and replica lineage gate（v4.4.5）
 
+> **5.0.0 status:** This gate was implemented by the retired Python backup engine and its `tests/test_backup_*_contracts.py` suites. The contracts remain frozen; current native coverage is `cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-storage -p deepseek-transfer` and the `native-s3-transport` CI job. Historical reproduction: [`archive/python-oracle-v5.0.0`](../scripts/archive/README.md).
+
 ```powershell
-pytest tests/test_backup_fenced_commit_contracts.py tests/test_backup_governance_contracts.py `
-  tests/test_backup_lease_guard.py tests/test_backup_commit_markers.py `
-  tests/test_backup_writer_lease.py tests/test_backup_reconcile.py `
-  tests/test_backup_catalog_projection.py tests/test_backup_target_lineage.py `
-  tests/test_backup_retention_cas.py tests/test_backup_mirror_generation.py `
-  tests/test_backup_mirror_variants.py
+cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-storage -p deepseek-transfer
 npm run check --prefix frontend
 ```
 
@@ -671,9 +670,10 @@ npm run check --prefix frontend
 
 ## Effective snapshot dedup and cross-file restore gate（v4.4.11）
 
+> **5.0.0 status:** The Python contract suites (`tests/test_backup_4411_contracts.py`, `tests/test_backup_4410_contracts.py`) are archived. Current native coverage: `cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-backup -p deepseek-transfer` and the `native-s3-transport` CI job; historical reproduction from [`archive/python-oracle-v5.0.0`](../scripts/archive/README.md).
+
 ```powershell
-pytest tests/test_backup_4411_contracts.py tests/test_backup_4410_contracts.py
-cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-backup
+cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-backup -p deepseek-transfer
 ```
 
 - 未变化大文件的 Chunk Map 必须通过 Snapshot Ref 跨任意 Incremental 继承，Map 内容只存一份；Files/Maps/Refs/Lineage 必须单事务提交，损坏只允许强制 Full。
@@ -685,11 +685,10 @@ cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-backup
 
 ## Packed Delta and persistent snapshot state gate（v4.4.12）
 
+> **5.0.0 status:** The Python packed-delta contract suites and `scripts/run_packed_delta_s3_e2e.py` were archived in Wave 2 (the dedicated MinIO job was retired). Current native coverage is `cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-backup -p deepseek-storage -p deepseek-transfer` and the `native-s3-transport` CI job. Historical reproduction: [`archive/python-oracle-v5.0.0`](../scripts/archive/README.md).
+
 ```powershell
-pytest tests/test_backup_packed_delta_contracts.py tests/test_backup_448_contracts.py `
-  tests/test_backup_4411_contracts.py tests/test_backup_4410_contracts.py
-python scripts/run_packed_delta_s3_e2e.py `
-  --out docs/evidence/packed-delta-s3-v4.4.13.json
+cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-backup -p deepseek-storage -p deepseek-transfer
 ```
 
 - Full 必须写完整 `snapshot_file_ops` Checkpoint，Incremental 只写 changed/deleted PUT/DELETE；`current_effective_files` 与单行 `current_effective_heads` 必须在同一个 `BEGIN IMMEDIATE` 事务中收敛。
@@ -702,11 +701,10 @@ python scripts/run_packed_delta_s3_e2e.py `
 
 ## Projected Recovery and production remote restore gate（v4.4.13）
 
+> **5.0.0 status:** The Python projection/remote-restore test suites and `scripts/run_packed_delta_s3_e2e.py` were archived in Wave 2. Current native coverage is `cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-storage -p deepseek-transfer` plus the `native-s3-transport` CI job. Historical reproduction: [`archive/python-oracle-v5.0.0`](../scripts/archive/README.md).
+
 ```powershell
-pytest tests/test_backup_projection.py tests/test_backup_projected_materialize.py `
-  tests/test_backup_remote_restore_projection.py tests/test_backup_remote_restore_projection_e2e.py
-python scripts/run_packed_delta_s3_e2e.py `
-  --out docs/evidence/packed-delta-s3-v4.4.13.json
+cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-storage -p deepseek-transfer
 ```
 
 - 创建 Restore Session 时必须冻结 `selection` 并持久化 `selectionDigest`；Retry 改选必须返回 `409 restore-selection-mismatch`，选择一旦冻结不可改变。

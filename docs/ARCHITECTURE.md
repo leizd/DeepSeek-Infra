@@ -405,7 +405,7 @@ flowchart LR
 
 长任务由实例持有短租约并定期续租。实例退出后租约到期，另一个实例可原子认领；完成写入同时校验 owner 与 fencing token，旧实例即使迟到也不能覆盖接管后的结果。非幂等的 `start_test_run` 要求幂等键，相同键与相同参数收敛到同一任务，不同参数则拒绝。
 
-这一服务只暴露 `server_info`、`code_search`、`start_test_run`、`get_task` 与 `query_logs`。现有 Python `/mcp` 的 17 工具、resources、prompts、Tool Policy 和第三方客户端兼容性继续保留；两者是并行部署边界，不应把专用服务描述为完整 Hub 的无缝替代。
+这一服务只暴露 `server_info`、`code_search`、`start_test_run`、`get_task` 与 `query_logs`。默认 `/mcp` 的 17 工具、resources、prompts、Tool Policy 和第三方客户端兼容性继续保留；两者是并行部署边界，不应把专用服务描述为完整 Hub 的无缝替代。
 
 ## 加密备份与外部状态边界（v4.4.2）
 
@@ -602,6 +602,8 @@ flowchart LR
 ```
 
 ## 分层架构
+
+> 以下各节（分层、模块表、聊天流程、数据层等）保留 v4.x 离线参考实现说明；`app.py`、`launch.py`、`launcher/`、`android_entry.py`、`desktop_app.py` 等 Python 生产入口已在 5.0.0 移除。生产实现位于 `rust/` 与 `go/`，历史实现与测试见 [scripts/archive/README.md](../scripts/archive/README.md)。
 
 [v4.x 架构总览图（历史版本）](https://github.com/leizd/DeepSeek-Infra/blob/04e96057796cf390ab9816251b1d7f4cf0bea0da/docs/assets/architecture.svg)
 

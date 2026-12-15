@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This document records a migration-period media DELETE lifecycle slice. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 
 The native HTTP controller accepts `DELETE /api/media/{media_id}` only with the
 original host/authentication checks, authoritative Go mode and
@@ -67,6 +69,6 @@ cross-kind admission and original-claim binding. They do not establish whole
 product readiness or replace actual authenticated launcher HTTP, crash and
 restart probes, all original coverage floors, complete source CI, platform
 checks, optional configured backends, backup/restore interaction, physical
-power-loss, migration or release evidence. The full product remains
-`NOT_READY`. Rust/Go compilation, tests, containers and caches remain in the
+power-loss, migration or release evidence. At this checkpoint the full product remained
+`NOT_READY`; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`). Rust/Go compilation, tests, containers and caches remain in the
 cloud; only reports return to the disk-constrained Windows host.

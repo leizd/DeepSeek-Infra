@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This document records a migration-period control RPC transport slice. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 Launch options and local authentication are applied to the actual isolated child
 environments as well as the shared plan. Updates retain child-specific entries
 and reapply the existing role restrictions, including Rust custody isolation and
@@ -94,9 +96,9 @@ Client-certificate refusal during the later RPC phase may map to custody denial
 rather than connection unavailability; either result must retain the stronger
 no-handler/no-fallback guarantees. No production status mapping is changed.
 
-Android worker/bootstrap integration, API 24 SQLite compatibility, both device
+At this migration checkpoint Android worker/bootstrap integration, API 24 SQLite compatibility, both device
 API levels, ARM64 execution, full product workloads and original CI/Evidence
-gates remain incomplete. Overall **NOT_READY**.
+gates remained incomplete, and overall readiness was **NOT_READY**. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
 
 
 The default managed bootstrap under implementation is described in

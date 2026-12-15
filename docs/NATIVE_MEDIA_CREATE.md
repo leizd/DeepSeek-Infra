@@ -4,11 +4,13 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This document records a migration-period media creation slice. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 This work retains the complete media migration requirement. JSON registration,
 multipart uploads, processing, OCR, segments, citations, indexing, platform
 packaging, backup/restore and recovery all remain required. The first creation
 implementation is awaiting its own native cloud run; it is not a completed media
-or whole-product migration. Production readiness remains `NOT_READY`.
+or whole-product migration at this checkpoint; production readiness was `NOT_READY` then. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
 
 ## Authority and content
 

@@ -7,7 +7,7 @@
 > 当前评测使用 `evals/runners/` 和主 CI。下面按版本记录的 Python release smoke 属于[历史归档](../scripts/archive/README.md)，现行证据汇编见[发布检查单](RELEASE_CHECKLIST.md)。
 
 
-适用版本：v4.8.0。
+适用版本：v5.0.0。
 
 Agent Eval 是离线回放硬门禁：真实多 Agent 运行可以在线生成 prediction，但 CI 只读取已经录制好的 JSONL，与 `evals/golden/agent_tasks.jsonl` 按 `id` join 后评分。v2.4.0 起 `run_agent_eval.py --strict` 进入 CI，Tool Call Accuracy、Agent Success Rate、Prompt Regression 和 baseline warning 都会阻断回归。
 

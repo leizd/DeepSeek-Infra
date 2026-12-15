@@ -192,7 +192,8 @@ $proofPath = [string]$report.proofArtifact.path
 $actualSha = (Get-FileHash -LiteralPath $proofPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($actualSha -ne [string]$report.proofArtifact.sha256) { throw 'autonomous proof SHA-256 mismatch' }
 if ((Get-Item -LiteralPath $proofPath).Length -ne [long]$report.proofArtifact.bytes) { throw 'autonomous proof size mismatch' }
-python scripts/validate_evidence_proof.py --proof $proofPath --scenario real-three-minio-autonomous-remediation
+# Archived Python proof CLI (replay from archive/python-oracle-v5.0.0):
+# python scripts/validate_evidence_proof.py --proof $proofPath --scenario real-three-minio-autonomous-remediation
 ```
 
 Do not accept a report-only PASS, a proof copied from a different revision, or
@@ -213,11 +214,13 @@ path/SHA/size/scenario and semantic checks and rejects a missing proof.
 
 ## 4. Verification Checkpoints
 
-- **Immutable Journal**: `tests/test_backup_472_crash_recovery_leases.py`
-- **Coordination Graph & Safety Budgets**: `tests/test_backup_472_resilience_coordination.py`
-- **Outcome Contracts & Scoped Reduction**: `tests/test_backup_472_outcome_verification.py`
-- **Three-MinIO Remediation**: `tests/test_backup_472_real_three_minio_remediation_e2e.py`
-- **Persistent Risk/Fairness**: `tests/test_backup_474_risk_fairness.py`
-- **Waves/Budget/Preemption/Blast**: `tests/test_backup_474_scheduler_correctness.py`
-- **Fleet SLO/Maintenance/Readiness**: `tests/test_backup_474_slo_readiness.py`
-- **Proof/Assembly Closure**: `tests/test_backup_474_evidence_closure.py`, `tests/test_evidence_assembly.py`
+> **5.0.0 status:** The Python verification suites named below were retired in Wave 2 and are replayable from [`archive/python-oracle-v5.0.0`](../../scripts/archive/README.md). Current native coverage is `cargo test --locked --manifest-path rust/Cargo.toml -p deepseek-storage -p deepseek-transfer -p deepseek-proof` plus the `native-s3-transport` CI job. `tests/test_evidence_assembly.py` remains in the current tree.
+
+- **Immutable Journal**: archived `tests/test_backup_472_crash_recovery_leases.py`
+- **Coordination Graph & Safety Budgets**: archived `tests/test_backup_472_resilience_coordination.py`
+- **Outcome Contracts & Scoped Reduction**: archived `tests/test_backup_472_outcome_verification.py`
+- **Three-MinIO Remediation**: archived `tests/test_backup_472_real_three_minio_remediation_e2e.py`
+- **Persistent Risk/Fairness**: archived `tests/test_backup_474_risk_fairness.py`
+- **Waves/Budget/Preemption/Blast**: archived `tests/test_backup_474_scheduler_correctness.py`
+- **Fleet SLO/Maintenance/Readiness**: archived `tests/test_backup_474_slo_readiness.py`
+- **Proof/Assembly Closure**: archived `tests/test_backup_474_evidence_closure.py`, `tests/test_evidence_assembly.py`

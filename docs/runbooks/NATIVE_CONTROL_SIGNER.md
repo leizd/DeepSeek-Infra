@@ -4,6 +4,8 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This runbook records a migration-period signer-custody slice. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](../releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 
 The authority-configured Rust worker now owns an independent Ed25519 control
 signer. Authoritative Go storage execution obtains an epoch document and a
@@ -11,9 +13,9 @@ placement-bound PUT grant through the typed `action.v1.ControlSigner` gRPC
 service, after recording its durable claim. Go receives public metadata and
 signed documents; it does not read the encrypted bundle or passphrase.
 
-This is a locally qualified native storage path. It does not promote a domain,
+This is a locally qualified native storage path. At this migration checkpoint it did not promote a domain,
 transfer existing Python stores, implement Fleet online signer provisioning, or
-complete the 5.0 product/platform migration. Readiness remains `NOT_READY`.
+complete the 5.0 product/platform migration, and readiness was `NOT_READY`. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](../releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
 
 ## Provisioning and startup
 

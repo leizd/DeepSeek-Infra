@@ -13,7 +13,7 @@
 | Primary checkout | `D:/deepseek` |
 | GA Release & Tag | [`v5.0.0`](https://github.com/leizd/DeepSeek-Infra/releases/tag/v5.0.0) @ `ebd3b5be296cc03719e2e28da290c56c6242f5e1` (merged to `main` via [PR #203](https://github.com/leizd/DeepSeek-Infra/pull/203)) |
 | Post-GA closure branch | `chore/5.0-ga-closure-debloat` (checked-in `DELIVERED` evidence, PR latency gate fix, 11 obsolete workflows removed, unified docs, Python de-bloating plan) |
-| Preserved workspace items | `.local/`, `ai-digest-2026-10-17.md`, `.secrets.baseline`, `tasks/native-runtime/CONTINUATION-PROMPT.md`, and `stash@{0}` on `a7ca1ce0` — **do not touch** |
+| Preserved workspace items | `.local/`, `ai-digest-2026-10-17.md`, `.secrets.baseline`, and `stash@{0}` on `a7ca1ce0` — **do not touch** |
 | Evidence artifacts rule | Keep large downloaded CI trees outside tracked directories (only the 17 small pure JSON GA proof files totaling 111.5 KiB are committed under `release/native-runtime-evidence-5.0/ga-v5.0.0/`) |
 
 ## 2. Verified 5.0.0 GA baseline (`v5.0.0` @ `ebd3b5be`)

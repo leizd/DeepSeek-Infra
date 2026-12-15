@@ -2764,7 +2764,7 @@ local device/browser workloads. Clean commit `71b05a62` now has a freshly
 qualified source-bound APK; exact-head CI remains open. Online Skill, Android
 formula/media and ARM64 qualification remain open. Full proof scope, source hashes,
 unchanged thresholds and retained pre-integration APK are in
-[`continuation.md`](continuation.md#integration-preview--2026-10-07).
+[`continuation.md`](continuation.md#retained-integration-preview--2026-10-07).
 
 The preceding comparisons qualify the retained pre-merge review source. Local
 integration is now applied in the isolated Git worktree; the clean `D:/deepseek`

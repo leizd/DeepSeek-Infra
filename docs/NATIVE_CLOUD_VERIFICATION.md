@@ -7,6 +7,8 @@
 本任务在 GitHub Actions 上编译、测试 Rust/Go，以及构建、启动 Docker 验证容器。
 本机保留源码、已安装的工具和小型报告。日常源码修改、格式和类型检查仍可在本机完成。
 
+> **状态说明（v5.0.0 GA）：** 本文记录 5.0 迁移与平台验收过程，部分章节保留了当时的迁移期判断（如“NOT_READY”）。最终 5.0.0 GA 交付状态以 `release/native_runtime_5_0_evidence_v1.json`（`DELIVERED`）与 [5.0.0 发布说明](releases/5.0.0.md) 为准。
+
 Go 与 Docker 使用已有的 `.github/workflows/ci.yml`。它包含 Go 格式、vet、测试、
 race、默认与 Android 变体的原有 95% 覆盖率门槛，以及实际 Go/Rust 进程边界。
 Docker 作业验证原生发行包、Compose、实际容器和零 Python 全栈。`native-s3-transport` 单独运行真实 MinIO，并为当前提交保留实际通过的用例清单。
@@ -86,7 +88,7 @@ Docker 已恢复关闭状态。详见 `artifacts/native-20261011-go-docker-cloud
 
 执行位置与原始证据记录在
 `artifacts/native-20261011-go-docker-cloud/{policy.json,dispatch.json}`。
-全项目迁移继续保留 `NOT_READY`，直到实际工作负载、恢复、平台和发布证据全部满足要求。
+全项目迁移在该时点继续保留 `NOT_READY`，直到实际工作负载、恢复、平台和发布证据全部满足要求；最终 5.0.0 GA 交付状态见 [5.0.0 发布说明](releases/5.0.0.md) 与 `release/native_runtime_5_0_evidence_v1.json`（`DELIVERED`）。
 
 依据：[GitHub Go 验证文档](https://docs.github.com/en/actions/tutorials/build-and-test-code/go)，
 [GitHub 依赖缓存文档](https://docs.github.com/en/actions/concepts/workflows-and-actions/dependency-caching)，
@@ -188,9 +190,9 @@ restricted to the test APK and never open SQLite or read/write database bytes.
 References: [pinned VFS locking contract](https://github.com/ncruces/go-sqlite3/blob/091633ebb62b0c78988d3e079149333b36337599/vfs/README.md),
 [Java file-lock descriptor lifetime](https://docs.oracle.com/javase/8/docs/api/java/nio/channels/FileLock.html),
 [Android Auto Backup lifecycle](https://developer.android.com/identity/data/autobackup).
-This repair does not qualify Rust worker availability, Go production ownership,
-ARM64 device execution or the complete zero-Python product. Keep `NOT_READY`
-until their original evidence gates pass.
+This repair does not by itself qualify Rust worker availability, Go production ownership,
+ARM64 device execution or the complete zero-Python product; at this checkpoint `NOT_READY`
+remained until their original evidence gates passed. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
 
 For managed native Android control, Go must own the legacy SQLite exclusion;
 the JVM lock used by the shadow APK cannot authorize native database creation.
@@ -238,5 +240,5 @@ TMPDIR; the ML Kit bridge address/credential reaches only the Rust gateway.
 
 Real API24/API34 and ARM64 managed startup, JVM SIGKILL with native descendants,
 intermediate API/seccomp behavior, all retained features, long-lived credential
-renewal, complete recovery and release Evidence remain unqualified. Keep
-`NOT_READY` until their original platform and whole-product gates pass.
+renewal, complete recovery and release Evidence were unqualified at this checkpoint; `NOT_READY`
+remained until their original platform and whole-product gates passed. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).

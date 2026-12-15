@@ -5,7 +5,7 @@
 <!-- docs-language-switcher:end -->
 
 
-适用版本：v4.8.0。
+适用版本：v5.0.0。
 
 这页是 DeepSeek Infra 安全能力的**最小可复现命令集**：任何人克隆仓库后，无需 API Key、无需联网，都能在本地验证 Tool Policy、Context Taint 防火墙与 Prompt Injection 评测门禁是否工作。先跑通这套冒烟，再去看 [THREAT_MODEL.md](THREAT_MODEL.md) 的威胁分类与 [SECURITY.md](SECURITY.md) 的数据驻留口径。
 
@@ -93,11 +93,11 @@ python evals/runners/run_security_corpus.py --strict --out evals/reports/securit
 
 ## 6. 运行时防火墙状态（需要本地服务）
 
-按[部署指南](DEPLOYMENT.md) 启动本机原生网关后（默认 `127.0.0.1:8000`），可以核对 Context Taint 防火墙的实时配置：
+按[部署指南](DEPLOYMENT.md) 启动本机原生网关（`deepseek-launch --server` 或 `docker compose up -d`，默认 `127.0.0.1:8000`）后，可以核对 Context Taint 防火墙的实时配置：
 
 ```bash
-# 需要 .env 里的 API_TOKEN（或 DEEPSEEK_API_TOKEN）
-TOKEN=$(grep -E '^(API_TOKEN|DEEPSEEK_API_TOKEN)=' .env | head -1 | cut -d= -f2)
+# 需要本地访问 token（AUTH_TOKEN / DEEPSEEK_INFRA_TOKEN 或数据目录下的 .auth-token）
+TOKEN=$(grep -E '^(AUTH_TOKEN|DEEPSEEK_INFRA_TOKEN)=' .env | head -1 | cut -d= -f2)
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8000/api/taint | python -m json.tool
 ```
 

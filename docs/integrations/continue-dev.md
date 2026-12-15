@@ -17,11 +17,11 @@
 <details>
 <summary>查看历史配置与结果</summary>
 
-适用版本：DeepSeek Infra v4.8.0。
+适用版本：DeepSeek Infra v5.0.0。
 
 本页是可复现配置说明 + GUI 实机验证操作手册。DeepSeek Infra 端的 MCP endpoint 已由本地 client、CI mock server、policy gate、trace diagnostics 覆盖。v2.4.5 已完成 Continue.dev MCP 实机验证，证据见下方证据模板。
 
-本页配置和既有 GUI 证据针对默认 Python MCP Tool Hub（17 工具 + resources/prompts）。无状态五工具执行平面使用独立 `:8010/mcp`、`MCP_AUTH_TOKEN` 和 Redis；v4.4.2 增加逻辑备份但没有扩展本页的 Continue.dev GUI 证据，部署见 [../STATELESS_MCP.md](../STATELESS_MCP.md)。
+本页配置和既有 GUI 证据针对默认 MCP Tool Hub（17 工具 + resources/prompts）。无状态五工具执行平面使用独立 `:8010/mcp`、`MCP_AUTH_TOKEN` 和 Redis；v4.4.2 增加逻辑备份但没有扩展本页的 Continue.dev GUI 证据，部署见 [../STATELESS_MCP.md](../STATELESS_MCP.md)。
 
 ## 1. 启动 DeepSeek Infra
 
@@ -29,13 +29,13 @@
 
 ```powershell
 $env:AUTH_DISABLED="1"
-python app.py
+deepseek-launch --server
 ```
 
 更接近真实使用的方式是保留鉴权，然后从启动日志或 `.auth-token` 取 token：
 
 ```powershell
-python app.py
+deepseek-launch --server
 Get-Content .auth-token
 ```
 
@@ -194,7 +194,7 @@ python examples/mcp_tool_demo.py --base-url http://127.0.0.1:8000/mcp --token <Y
 | 401 / unauthorized | 使用 `.auth-token` 中的 token，或本地测试时以 `AUTH_DISABLED=1` 启动。确认配置中的 `Authorization: Bearer` header。 |
 | 工具列表为空 | 检查 Continue.dev 的 MCP 配置中 `transport.type` 是否与你的传输方式匹配（例如 `streamable-http`）。 |
 | 工具调用被拒 | Tool Policy gate 正在生效。高风险工具需传入显式审批元数据，或先使用安全工具。 |
-| connection refused | 确认 `python app.py` 正在监听 8000 端口。执行 `curl http://127.0.0.1:8000/healthz`。 |
+| connection refused | 确认原生服务（`deepseek-launch --server` 或 `docker compose up -d`）正在监听 8000 端口。执行 `curl http://127.0.0.1:8000/healthz`。 |
 | 外部桥接工具缺失 | 检查 `MCP_CLIENT_ENABLED=1`、`MCP_CLIENT_SERVERS`，然后访问 `GET /api/mcp/external/tools`。 |
 
 参考文档：

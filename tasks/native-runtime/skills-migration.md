@@ -47,7 +47,7 @@ Online provider exchange and `media_example` ingestion remain missing. These
 reports do not prove all-action/corpus/platform acceptance or production ownership.
 The preview has no actual Git root and its receipts remain `releaseQualified=false`.
 Full check provenance and remaining whole-product gates are in
-[`continuation.md`](continuation.md#integration-preview--2026-10-07).
+[`continuation.md`](continuation.md#retained-integration-preview--2026-10-07).
 No branch has been merged or released; the checkpoint below is historical.
 
 ## Pre-integration task checkpoint — 2026-10-06

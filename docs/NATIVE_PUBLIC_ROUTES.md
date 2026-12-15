@@ -459,8 +459,8 @@ and the same extractor as `/api/file-text`. The file cache is
 | Unsupported file | `415 unsupported_file`, `project.json` unchanged |
 | Missing token | `401` |
 
-The route does not write `.local-rag`. Other project mutations stay
-`501 NATIVE_PROJECTS_MUTATIONS_NOT_READY`.
+The route does not write `.local-rag`. At the time of this route slice, other project mutations stayed
+`501 NATIVE_PROJECTS_MUTATIONS_NOT_READY`; the current gateway serves project metadata, conversation, saved-item and artifact mutations through `project_routes` behind the `project_metadata_store` writer gate (only with `DEEPSEEK_RUNTIME_MODE=python_disabled`; otherwise `409 NATIVE_PROJECT_METADATA_WRITE_NOT_OWNED`).
 
 ### Verification
 

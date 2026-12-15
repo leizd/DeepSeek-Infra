@@ -4,7 +4,7 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
-> This is the original migration acceptance contract. Current media evidence is collected in the [native workflows](../NATIVE_CLOUD_VERIFICATION.md), with the earlier Python caller available in the [pinned archive](../../scripts/archive/README.md).
+> This is the original migration acceptance contract. Current media evidence is collected in the [native workflows](../NATIVE_CLOUD_VERIFICATION.md), with the earlier Python caller available in the [pinned archive](../../scripts/archive/README.md). The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](../releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
 
 This is an implementation acceptance slice of
 [ADR-0049](../adr/ADR-0049-native-runtime-ownership-inversion.md) and the
@@ -139,8 +139,7 @@ processing/indexing and all retained server, desktop, Android, background,
 provider, Fleet, recovery, upgrade, sandbox, resource, environment, path-race,
 packaging and release requirements remain mandatory. Original arbitrary pytest
 and zero production Python remain required together; `start_test_run` remains
-unfinished per the human decision. Keep `NOT_READY` until the full objective is
-proved. Standing reviewed-upload authorization applies; PR work occurs only at
+unfinished per the human decision. At this checkpoint the full migration remained `NOT_READY` until the full objective was proved; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](../releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`). Standing reviewed-upload authorization applies; PR work occurs only at
 the scheduled once-daily 09:00 Asia/Shanghai run, with no automatic main merge,
 release or real-data operation.
 
@@ -184,7 +183,7 @@ Native compilation, Go tests and verification containers remain in GitHub Action
 only reports return locally. Keep primary checkout bytes/index/dirty files intact.
 No PR outside the daily 09:00 Asia/Shanghai batch, no main merge, release or real
 user/provider-data operation. Full server/desktop/Android/background migration
-stays NOT_READY. The original arbitrary pytest engine requirement remains held
+was `NOT_READY` at that checkpoint. The original arbitrary pytest engine requirement remained held
 unfinished per the human decision; no Python exception or feature reduction.
 
 ## Workspace generation and interrupted publication
@@ -270,7 +269,7 @@ SQL limits, immutability, rollback and retirement denial. The unchanged actual
 maximum-array HTTP probe must still succeed, advance generation and retain the
 original Rust APPLIED claim across whole-launcher restart. Offline SQL checks
 and partial Go success cannot replace that workload or original full-suite and
-platform qualification. Whole-product readiness remains NOT_READY.
+platform qualification. At this checkpoint whole-product readiness remained `NOT_READY`; the final 5.0.0 GA status is recorded in the [5.0.0 release notes](../releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
 
 ### Real process-crash and autonomous original-operation recovery
 
