@@ -240,12 +240,18 @@ impl CodingPlanner for OpenAiCompatiblePlanner {
             }
         ]);
         let url = format!("{}/v1/chat/completions", self.base_url);
-        let mut req = self.client.post(&url).json(&json!({
+        let payload = serde_json::to_string(&json!({
             "model": self.model,
             "messages": messages,
             "tools": tools,
             "temperature": 0,
-        }));
+        }))
+        .map_err(|err| format!("planner JSON encode failed: {err}"))?;
+        let mut req = self
+            .client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(payload);
         if let Some(key) = &self.api_key {
             req = req.bearer_auth(key);
         }
@@ -259,9 +265,11 @@ impl CodingPlanner for OpenAiCompatiblePlanner {
                 resp.status().as_u16()
             ));
         }
-        let body: Value = resp
-            .json()
+        let raw = resp
+            .text()
             .await
+            .map_err(|err| format!("planner response read failed: {err}"))?;
+        let body: Value = serde_json::from_str(&raw)
             .map_err(|err| format!("planner JSON decode failed: {err}"))?;
         let message = body
             .pointer("/choices/0/message")

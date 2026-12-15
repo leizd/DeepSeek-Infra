@@ -55,7 +55,6 @@ pub fn render_seatbelt_profile(spec: &ValidatedSandboxSpec, run_tmp: &Path) -> S
 #[cfg(target_os = "macos")]
 pub mod runtime {
     use std::collections::BTreeMap;
-    use std::os::unix::process::CommandExt;
     use std::path::Path;
 
     use deepseek_policy::sandbox_policy::{

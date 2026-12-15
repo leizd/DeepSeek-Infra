@@ -132,18 +132,14 @@ impl SandboxManager {
     /// Probes all sandbox backends on the current host without falling back silently.
     pub fn probe(&self) -> SandboxProbeReport {
         let mut backends = Vec::new();
-        let mut landlock_abi = 0u32;
-        let mut seccomp_available = false;
-        let mut userns_available = false;
-
         #[cfg(target_os = "linux")]
-        {
+        let (landlock_abi, seccomp_available, userns_available) = {
             let (abi, seccomp, userns, linux_caps) = linux::probe_linux_capabilities();
-            landlock_abi = abi;
-            seccomp_available = seccomp;
-            userns_available = userns;
             backends.extend(linux_caps);
-        }
+            (abi, seccomp, userns)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (landlock_abi, seccomp_available, userns_available) = (0u32, false, false);
 
         #[cfg(target_os = "windows")]
         {
@@ -766,7 +762,6 @@ fn build_local_dev_command(
     }
     #[cfg(not(target_os = "windows"))]
     {
-        use std::os::unix::process::CommandExt;
         let mut cmd = Command::new(program);
         cmd.args(args)
             .current_dir(&spec.canonical_working_dir)

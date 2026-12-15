@@ -26,7 +26,7 @@ use deepseek_policy::computer_use::{
     evaluate_computer_use_action, format_compact_ax_tree, scan_computer_use_observation,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::browser_engine_client::browser_engine_from_env;
 use crate::route_support::app_error_response;
@@ -544,6 +544,7 @@ mod tests {
     use axum::http::Request;
     use deepseek_policy::browser_engine::{AnnotatedViewOutcome, AxTreeOutcome, EngineOutcome};
     use deepseek_policy::computer_use::{AxNode, SomElement, ViewportBox};
+    use serde_json::Value;
     use tower::ServiceExt;
 
     struct MockComputerUseEngine {
