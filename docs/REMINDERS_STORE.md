@@ -7,7 +7,7 @@
 > The 5.0 Rust gateway serves reminders. The status below records the pre-wiring store port. [Native data routes](DATA_ROUTES.md) · [Ownership](../release/native_runtime_ownership_v1.json)
 
 
-Status: **ported and byte-verified; not wired.**
+Status at this porting checkpoint: **ported and byte-verified; not yet wired.**
 
 The smallest data-layer domain: one JSON file, no retrieval, no RAG. It is the
 first slice that exercises the mutation gate from slice A1, and it is where the

@@ -106,7 +106,7 @@ v1.8.0 新增的 `.request-queue/queue.sqlite3` 用于 API 网关韧性：云端
 
 ## 本地工具调用与 URL 精读
 
-v0.7.2 起 function calling 只开放固定白名单工具，模型不能自定义任意命令。`python_eval` 在隔离 Python 子进程中运行，只允许数学表达式 AST、受控函数、无导入、无文件和网络访问，并设置 2 秒超时；它适合做阶乘、组合数、简单数值检查，不是通用代码执行环境。
+v0.7.2 起 function calling 只开放固定白名单工具，模型不能自定义任意命令。5.0 的 `python_eval` 由 Rust `deepseek-policy` 在进程内按 AST 白名单解释执行，只允许数学表达式与受控函数，不支持 import、文件或网络访问；它不启动 Python 子进程，也不是通用代码执行环境。
 
 `search_files` 只读取本地 `.local-rag`、`.file-cache` 和 `.projects` 索引。它不会扫描任意磁盘路径，也不会把文件原文发给第三方嵌入服务；检索结果仍然会随 DeepSeek 请求发送给模型，因此项目文档和附件应视为会进入本轮模型上下文。
 
@@ -156,7 +156,7 @@ v2.1.0 起，上面这些零散的工具安全约束被收敛进一个统一的 
 
 ## 无状态 MCP 安全边界
 
-`stateless-mcp/` 是与默认 `/mcp` 分离的专用执行服务：
+`stateless-mcp/` 是与默认 `/mcp` 分离的专用执行服务；5.0 生产进程是 Rust `deepseek-stateless-mcp`，TypeScript 实现仅保留用于行为对照和故障演练：
 
 - **入口**：`/mcp` 要求独立的 `MCP_AUTH_TOKEN` Bearer token；`MCP_ALLOWED_HOSTS` 限制 Host 头，生产入口还需要 TLS。实例直连端口和 Redis 默认只应对本机或 Compose 网络开放。
 - **代码搜索**：查询使用固定字符串模式，目标路径必须落在 `MCP_WORKSPACE_ROOT` 内，并限制匹配文件数、输出行数和字节数。

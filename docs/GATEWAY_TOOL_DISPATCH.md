@@ -7,7 +7,7 @@
 > The seam tests below are native porting measurements. Production enforcement and verification are recorded in the [current security model](THREAT_MODEL.md) and [evidence index](EVIDENCE_INDEX.md).
 
 
-Status: **seam ported and byte-verified; all 18 branches now run.**
+Status at this porting checkpoint: **the seam was ported and byte-verified; all 18 branches ran.**
 `browser_*` is the safety gate + static HTML controller (see
 [`BROWSER.md`](BROWSER.md)). This document is the seam's original record;
 later branch slices have their own docs.

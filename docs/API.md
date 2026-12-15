@@ -5,7 +5,7 @@
 <!-- docs-language-switcher:end -->
 
 
-适用版本：v4.8.0。
+适用版本：v5.0.0。
 
 默认情况下，所有 `/api/*` 路由都需要本地 token 鉴权。客户端可以发送 `Authorization: Bearer <token>`，也可以使用打开 `/?token=<token>` 后写入的 `auth_token` Cookie。未设置 `AUTH_TOKEN` 时，服务端会把自动生成的 token 保存到本地 `.auth-token`，重启后继续复用。
 
@@ -46,9 +46,9 @@
 字段包括：
 
 - `enabled`：是否启用本地 RAG。
-- `backend`：当前后端，默认 `sqlite_vec`；没有 sqlite-vec 依赖时会回退到 SQLite 表 + Python 本地相似度。
+- `backend`：当前本地 RAG 后端配置，默认 `sqlite_vec`；5.0 生产由 Rust 网关在进程内处理本地 RAG，不再回退到 Python。
 - `databasePath`：本地 `.local-rag/rag.sqlite3` 路径。
-- `sqliteVecAvailable` / `vectorTableAvailable`：Python 包和 `vec0` 虚表是否可用。
+- `sqliteVecAvailable`：当前 Rust 网关返回 `false`；`vectorTableAvailable`：本地 RAG SQLite 索引的向量表是否就绪。
 - `embeddingProvider` / `embeddingProviderRequested`：实际使用和请求的 embedding provider。
 - `indexedItems` / `indexedFiles` / `indexedMemories`：当前索引统计。
 
@@ -915,7 +915,7 @@ POST /api/skills/{skill_id}/run
 
 PPT 生成由 `/api/chat` 的 function calling 链路触发：用户要求“做 PPT / 幻灯片 / 演示文稿”时，后端会强制 `tool_choice=create_pptx`；如果上游模型只输出大纲没有工具调用，后端会基于最终文本兜底生成 `.pptx`，并在回复中追加 Markdown 下载链接。`create_pptx` 支持每页 `layout` 提示，生成器会自动加入目录页并在卡片、流程、对比、观点和总结版式间切换。
 
-Word / PDF 生成由 `create_document` 工具完成：用户要求做 Word / PDF / 报告 / 方案 / 说明书等成文文件时，模型用 `format` 选择 `docx` 或 `pdf`，并把内容组织成带 `heading`、正文段落 `body`、要点 `bullets` 和可选 `table` 的章节；后端用 `python-docx` / `reportlab`（内置中文 CID 字体）渲染成带标题块、分章节、页码与配色主题的精排文件，并返回 Markdown 下载链接。与 PPT 不同，文档没有“漏调工具时从文本兜底”的链路，完全依赖模型主动调用工具。
+Word / PDF 生成由 `create_document` 工具完成：用户要求做 Word / PDF / 报告 / 方案 / 说明书等成文文件时，模型用 `format` 选择 `docx` 或 `pdf`，并把内容组织成带 `heading`、正文段落 `body`、要点 `bullets` 和可选 `table` 的章节；后端由 Rust `deepseek-policy` 原生生成 OOXML / PDF（包含标题、分节、要点、表格、配色主题与中文字体），并返回 Markdown 下载链接。与 PPT 不同，文档没有“漏调工具时从文本兜底”的链路，完全依赖模型主动调用工具。
 
 思维导图生成由 `create_mindmap` 工具完成：用户要求画思维导图、脑图或 mind map 时，后端会强制 `tool_choice=create_mindmap`；模型只需要输出 `title`、可选 `subtitle` 和树状 `nodes`，后端会渲染为 `.svg` 并返回 Markdown 图片块。前端只对本地 `/api/download?id=<32 hex>` 图片块做内嵌预览，并在图下保留下载链接。
 

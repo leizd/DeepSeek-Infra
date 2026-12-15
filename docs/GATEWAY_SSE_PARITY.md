@@ -7,11 +7,11 @@
 > These are the original SSE parity measurements. Production streaming is served by the Rust gateway in 5.0. [Architecture](ARCHITECTURE.md) · [Current evidence](EVIDENCE_INDEX.md)
 
 
-Status: **locally verified byte-identical**. Not yet exercised by exact-head CI.
+Status at this porting checkpoint: **locally verified byte-identical**. Exact-head CI had not yet exercised it.
 
 This document records what the native Rust gateway reproduces of the Python
 gateway's streaming `POST /v1/chat/completions` surface, how that was measured,
-and what deliberately remains on the Python path.
+and what deliberately remained on the Python path at that checkpoint.
 
 ## The two contracts
 

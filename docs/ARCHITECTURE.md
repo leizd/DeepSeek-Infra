@@ -383,7 +383,7 @@ Sidecar **不实现**：网关流式、上游 HTTP、MCP 传输、真实工具�
 
 ### 版本说明
 
-- **Current candidate version:** `4.8.0`（本地实现与真实双 Fleet/四逻辑 MinIO Evidence 已完成；只有最终 PR-head/merge SHA 的 exact artifacts、Evidence Assembly 与全部 release gates 通过后才 release-ready）。默认运行时仍由 Python 拥有；`backup-crypto` 负责 age 流式密码边界，`deepseek-backup` 负责可验证的持久批量 Chunk 扫描。Python 拥有 Persistent Snapshot Index、Pack/Delta Manifest、Projection Planner、Bloom/Exact Lookup、备份事务、持久化 Risk/Scheduler/SLO/Federation Ledgers、租约围栏提交、Contributor 编排和恢复状态机；可选无状态 MCP 是独立部署面。Federation 在冻结的 `object-set-v1`、Receipt v4、Commit v4 与投影语义之上增加签名 trust、Receiver-controlled ingress、异地 custody 与 DR Evidence，不迁移或重写 storage wire。
+- **Candidate version at this checkpoint:** `4.8.0`（本地实现与真实双 Fleet/四逻辑 MinIO Evidence 已完成；只有最终 PR-head/merge SHA 的 exact artifacts、Evidence Assembly 与全部 release gates 通过后才 release-ready）。默认运行时仍由 Python 拥有；`backup-crypto` 负责 age 流式密码边界，`deepseek-backup` 负责可验证的持久批量 Chunk 扫描。Python 拥有 Persistent Snapshot Index、Pack/Delta Manifest、Projection Planner、Bloom/Exact Lookup、备份事务、持久化 Risk/Scheduler/SLO/Federation Ledgers、租约围栏提交、Contributor 编排和恢复状态机；可选无状态 MCP 是独立部署面。Federation 在冻结的 `object-set-v1`、Receipt v4、Commit v4 与投影语义之上增加签名 trust、Receiver-controlled ingress、异地 custody 与 DR Evidence，不迁移或重写 storage wire。
 - **Historical qualification:** `v4.0.0-rc.1` 已被 rc.2 supersede，只保留为历史架构预览；stable `4.0.0` 从已验证的 rc.2 提升。
 - **Patch boundary:** Python-first 所有权、默认关闭的 Rust delegates 和冻结协议均不改变。
 

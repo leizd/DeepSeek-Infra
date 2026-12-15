@@ -7,8 +7,8 @@
 **5.0 runtime.** Rust owns workspace memory persistence in production. The porting checkpoints and Python oracle observations below predate the ownership cutover. [Ownership inventory](../release/native_runtime_ownership_v1.json)
 
 
-Status: **the store, the three branches and the turn-state half are ported and
-byte-verified; not wired.** The vector-bonus gap is now **measured, not assumed** —
+Status at this porting checkpoint: **the store, the three branches and the turn-state half were ported and
+byte-verified; not yet wired.** The vector-bonus gap was **measured, not assumed** —
 see below.
 
 `memory.rs` mirrors `infra/data/memory.py` plus the `suggest_memory` /
@@ -131,7 +131,7 @@ a deployment that installed the optional `sqlite-vec` extra can reach it.
 
 The read is **read-only**: it opens `.local-rag/rag.sqlite3` with
 `SQLITE_OPEN_READ_ONLY` and never creates the directory, the schema or the `rag_meta`
-rows the oracle's `db_ready()` would. Python remains the writer (`sync_memories` from
+rows the oracle's `db_ready()` would. At this porting checkpoint Python remained the writer (`sync_memories` from
 `save_memories`), so `one_table_one_authoritative_writer` holds by construction — there
 is no second writer to fence. A missing database is therefore `None` rather than an
 empty index: the oracle's `[]` on a missing database comes from `db_ready()` *creating*

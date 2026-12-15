@@ -6,8 +6,8 @@
 
 In the 5.0 topology, the Rust gateway owns the public listener. Its Go control
 client forwards applicable requests to `deepseekd`. Go owns the durable control
-domains under `go-control/`. The route notes below include earlier shadow and
-cutover fixtures. [Architecture](ARCHITECTURE.md) · [Ownership](../release/native_runtime_ownership_v1.json)
+domains under `go-control/`. **The route notes and historical gaps below are the
+migration cutover-checkpoint record, not current 5.0 behavior.** [Architecture](ARCHITECTURE.md) · [Ownership](../release/native_runtime_ownership_v1.json)
 
 ## What Go serves
 
@@ -15,7 +15,7 @@ cutover fixtures. [Architecture](ARCHITECTURE.md) · [Ownership](../release/nati
 | --- | --- | --- |
 | `/healthz` | any | Shadow status (`ok`, `mode`, `mutationAuthority`, `productionMutation`, `shadowStore`) |
 | `/api/control/status` | GET | Same JSON as `/healthz` |
-| `/api/config` | GET | Go-owned subset: `owner=go`, version, runtime, `hasServerKey`/`hasSearch` booleans, default model, searchModes, mcp/a2a hub flags. **Not** Python's OCR/RAG/budget/toolPolicy blob. Never echoes tokens. |
+| `/api/config` | GET | Go-owned subset: `owner=go`, version, runtime, `hasServerKey`/`hasSearch` booleans, default model, searchModes, mcp/a2a hub flags. **Not** the full OCR/RAG/budget/toolPolicy payload. Never echoes tokens. |
 | `/api/mcp` | GET | Native hub flags (`protocolVersion` 2025-06-18, `externalBridge: false`) |
 | `/api/a2a` | GET | Native hub flags (`protocolVersion` 0.3.0, `streaming: true`); restart-safe tasks require the separate mTLS A2A control configuration described in `A2A_HUB.md` |
 | `/api/cutover/status` | GET | Cutover record for `?domain=`; `domain` required |
@@ -57,7 +57,7 @@ head read, cutover status and transition, and production mutation apply. It is
 
 | Route | Method | Behavior |
 | --- | --- | --- |
-| `/internal/shadow/evaluate` | POST | Persist a shadow evaluation only for domains Python still owns; writes to a promoted domain are refused by the durable cutover check. |
+| `/internal/shadow/evaluate` | POST | Persist a shadow evaluation only for reference domains at this checkpoint; writes to a promoted domain were refused by the durable cutover check. |
 | `/internal/shadow/snapshot` | GET | The fenced control snapshot. |
 | `/internal/action/execute` | any | Always `403 MUTATION_DENIED`: the unauthenticated in-process mutation path stays mechanically denied. |
 | `/internal/action/dispatch` | POST | Plan a native action dispatch (`FENCE_MISMATCH` unless the durable epoch matches). |
@@ -133,16 +133,21 @@ record — or with a larger epoch — is refused with `CUTOVER_NOT_AUTHORIZED`
 coordinator that does not claim production authority keeps the unchanged
 non-authoritative qualification path.
 
-## Honest gaps
+## Historical cutover gaps
 
-- Python still owns production `/api/*` (full config, chat, tools, …).
-- Native gateway without `GO_CONTROL_ADDR` still answers
+> These gaps were recorded during the migration cutover. Current 5.0 production
+authority is the Rust gateway plus Go-owned durable control state; see the
+[ownership matrix](../release/native_runtime_ownership_v1.json) and
+[5.0.0 GA assessment](../release/native_runtime_5_0_evidence_v1.json).
+
+- At this checkpoint Python still owned production `/api/*` (full config, chat, tools, …).
+- At this checkpoint the native gateway without `GO_CONTROL_ADDR` answered
   `GO_CONTROL_PROXY_NOT_READY`.
 - Unimplemented public paths are 501, not a fake success.
 - The policy list has local tests for a nonempty Python-fenced inventory import,
   an attested empty import followed by a signed Go write, shadow refusal,
   authentication and cron/DST/jitter projection against a frozen Python oracle.
-  Python's current list also adopts legacy `.backup-policies/*.json` projections
+  Python's list at this checkpoint also adopted legacy `.backup-policies/*.json` projections
   into its control table. The offline exporter refuses an unadopted projection
   before fencing SQLite, then binds the projection directory's exact state into
   the export manifest (`legacyProjection`: the file count plus a canonical digest
@@ -158,7 +163,7 @@ non-authoritative qualification path.
   the first signed promotion. Upgraded unpromoted v11/v12 imports have no
   invented binding and cannot promote until handed back and reexported; an
   already promoted older import blocks the upgrade. The external directory
-  can still race the final check, so production ownership transfer is unproven.
+  could still race the final check, so production ownership transfer was unproven at this checkpoint.
   A source outside `.backup-control` now requires an explicit absolute
   projection directory in both the Python exporter and Go attester.
   The `native_integration` Go test applies a signed mutation to an isolated Go
@@ -166,8 +171,8 @@ non-authoritative qualification path.
   The policy remains visible through the Rust HTTP edge after the Go process
   restart, while foreign Host and missing token requests are refused. This is
   a local binary process test, not installer or browser qualification.
-  The public write,
-  run, continuity and scheduler paths remain Python-owned.
+  The public write, run, continuity and scheduler paths remained Python-owned
+  at this checkpoint.
 - **Production mutation application is implemented, proven and reachable.** The approved
   `control-mutation-request-v2` (`apply-mutation`) is verified with full three-language parity
   (Python oracle, Go, Rust; 34 frozen cases) and applied atomically by `Control.ApplyMutation`
@@ -178,6 +183,8 @@ non-authoritative qualification path.
   revision/epoch/fencing token, and a record revision that is not the next one.
 - The frozen `control-mutation-request-v1` still cannot authorize a production mutation, and
   it is not reinterpreted to do so.
-- The signed promotion request is locally integrated; independent export/import,
-  ownership fencing, rollback and provider-backed cutover evidence remain open.
-- No provider-backed process-kill/takeover reconciliation evidence.
+- At this checkpoint the signed promotion request was locally integrated;
+  independent export/import, ownership fencing, rollback and provider-backed
+  cutover evidence remained open.
+- At this checkpoint there was no provider-backed process-kill/takeover
+  reconciliation evidence.

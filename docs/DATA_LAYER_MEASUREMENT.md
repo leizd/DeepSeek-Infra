@@ -4,6 +4,7 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> Historical migration measurement. The source counts and gaps below were captured before the 5.0 native ownership cutover and are retained as engineering provenance. [Current architecture](ARCHITECTURE.md) · [Evidence index](EVIDENCE_INDEX.md)
 
 Scope: the seven dispatch branches that read or write local data —
 `suggest_memory`, `recall_memory`, `forget_memory`, `create_reminder`,

@@ -86,8 +86,10 @@ Configure the Rust edge with `DEEPSEEK_A2A_CONTROL_URL` (HTTPS),
 `DEEPSEEK_A2A_TLS_CERT`, and `DEEPSEEK_A2A_TLS_KEY`. The transport requires mTLS;
 there is no plaintext or local-task fallback on connection/configuration errors.
 In `python_disabled` mode, an absent control configuration returns HTTP 503
-`NATIVE_A2A_CONTROL_NOT_CONFIGURED`. The old process-local hub remains available
-for qualification while Python still owns the default production entry.
+`NATIVE_A2A_CONTROL_NOT_CONFIGURED`. At this migration checkpoint the old
+process-local hub remained available for qualification while Python still owned
+the default production entry; the [5.0.0 GA assessment](../release/native_runtime_5_0_evidence_v1.json)
+records the subsequent Rust gateway and Go control-plane ownership.
 
 Go installs epoch 1 for an immutable submission identity. A claim issues an
 execution token, persists only its digest, and starts a 45-second lease. The
@@ -105,16 +107,20 @@ the declared `a2a_task_lifecycle` domain are mechanically denied under
 `go_authoritative` and `python_disabled`, before submission, cancellation,
 in-memory updates, or persistence.
 
-## Remaining gaps
+## Remaining gaps at the porting checkpoint
 
-The default service/desktop/Android entry still needs native cutover. Migration
+> Historical porting checkpoint: these gaps were recorded before the 5.0.0
+ownership promotion. Current authority is in the [ownership matrix](../release/native_runtime_ownership_v1.json)
+and [5.0.0 GA assessment](../release/native_runtime_5_0_evidence_v1.json).
+
+The default service/desktop/Android entry still needed native cutover. Migration
 of existing Python task files, peer-client calls, full coercion/error parity,
 A2A trace/disconnect metrics, retention/eviction policy, and broader acceptance
-remain. The optional Go service is isolated qualification inside the current
-shadow daemon, not a completed production control-plane cutover. Whole-Go
-statement coverage is **95.003059% (4658/4903)**, just above the unchanged
-**95.0%** local gate; exact-head CI remains outstanding. The gate reads raw
-profile counts, so rounded Go output cannot admit a result below the threshold.
+remained. The optional Go service was isolated qualification inside the shadow
+daemon, not yet a completed production control-plane cutover. Whole-Go statement
+coverage was **95.003059% (4658/4903)**, just above the unchanged **95.0%** local
+gate, and exact-head CI remained outstanding. The gate read raw profile counts,
+so rounded Go output could not admit a result below the threshold.
 
 ## Verification
 

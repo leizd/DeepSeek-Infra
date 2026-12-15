@@ -6,17 +6,18 @@
 
 > The 5.0 tool dispatch is native. The status below records the initial SVG port and its fixtures. [Architecture](ARCHITECTURE.md) · [Current evidence](EVIDENCE_INDEX.md)
 
-Status: **ported, wired into the tool loop, SVG byte-verified locally.**
-Exact-head CI has not run against this slice.
+Status at this porting checkpoint: **ported, wired into the tool loop, SVG byte-verified locally.**
+Exact-head CI had not yet run against this slice.
 
 `deepseek-policy::mindmaps` mirrors `infra/tool_runtime/mindmaps.py`. Layout,
 tokenization, wrapping and SVG rendering are pure. Persistence goes through
 `generated_files`, which writes `<root>/.generated/{id}.svg` and returns
 `/api/download?id=…`.
 
-This is the first media tool that can be proven native without python-docx,
-python-pptx or reportlab. Those two remaining generators still need Office/PDF
-libraries.
+This is the first media tool that could be proven native without python-docx,
+python-pptx or reportlab. At that checkpoint the other two generators were
+still pending; `deepseek-policy::documents` and `deepseek-policy::presentations`
+now provide those native generators.
 
 ## Generated files are unique-id creates
 

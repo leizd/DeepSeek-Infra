@@ -6,8 +6,8 @@
 
 > The 5.0 tool named `python_eval` runs its supported expression language in the Rust policy crate. The parity measurements below are from the initial port. [Native implementation](../rust/crates/deepseek-policy/) · [Security](SECURITY.md)
 
-Status: **ported, wired into the tool loop, sandbox probe-verified locally.**
-Exact-head CI has not run against this slice.
+Status at this porting checkpoint: **ported, wired into the tool loop, sandbox probe-verified locally.**
+Exact-head CI had not yet run against this slice.
 
 `deepseek-policy::python_eval` mirrors `tools.python_eval` + `PYTHON_EVAL_RUNNER`.
 The oracle shells out to `sys.executable -I -c …`. This port **does not**: it

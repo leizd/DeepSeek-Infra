@@ -7,12 +7,12 @@
 > This records the original tool-round parity checkpoint. The 5.0 request path is described in the [architecture](ARCHITECTURE.md), with current results in the [evidence index](EVIDENCE_INDEX.md).
 
 
-Status: **layer 1 implemented and byte-verified; the non-streaming route now runs
-the tool loop (`chat_tool_loop`, see `GATEWAY_TOOL_DISPATCH.md`); streaming stays
+Status at this porting checkpoint: **layer 1 was implemented and byte-verified; the non-streaming route ran
+the tool loop (`chat_tool_loop`, see `GATEWAY_TOOL_DISPATCH.md`); streaming remained
 fail-closed.**
 
 This document records how the Rust gateway's tool-round *bookkeeping* is proven
-equivalent to the Python oracle, what is deliberately **not** implemented yet,
+equivalent to the Python oracle, what was deliberately **not** yet implemented at that checkpoint,
 and why the route refused tool-calling turns while the executor did not exist.
 
 ## Scope

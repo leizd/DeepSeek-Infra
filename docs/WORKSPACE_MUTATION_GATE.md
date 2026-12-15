@@ -7,7 +7,7 @@
 > The 5.0 gateway uses the native mutation gate for workspace state. Go has a separate control store. The status below came from the initial porting checkpoint. [Current architecture](ARCHITECTURE.md)
 
 
-Status: **ported and byte-verified; not wired.**
+Status at this porting checkpoint: **ported and byte-verified; not yet wired.**
 
 This is the prerequisite the data-layer measurement identified. It came before any
 memory/reminder branch because every write to those domains is wrapped in it.

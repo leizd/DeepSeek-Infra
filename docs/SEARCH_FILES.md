@@ -6,8 +6,8 @@
 
 > This records the initial Rust `search_files` port and its fixtures. Current functionality and ownership are summarized in [Implementation status](IMPLEMENTATION_STATUS.md).
 
-Status: **ported, wired into the tool loop, json_hybrid probe-verified locally.**
-Exact-head CI has not run against this slice.
+Status at this porting checkpoint: **ported, wired into the tool loop, json_hybrid probe-verified locally.**
+Exact-head CI had not yet run against this slice.
 
 `deepseek-policy::search_files` mirrors `tools.search_files` in
 [the Rust policy crate](../rust/crates/deepseek-policy/src/search_files.rs). Two retrieval paths are merged by
@@ -23,7 +23,7 @@ Exact-head CI has not run against this slice.
 ## Ownership: this module does not write RAG
 
 The oracle calls `index_file_payload` first, which **writes** `rag_items`.
-Python remains that writer. A native search that indexed would be a second
+At this porting checkpoint Python remained that writer. A native search that indexed would have been a second
 writer of one table. json_hybrid still finds anything sitting in the cache JSON,
 which is the source `index_file_payload` itself reads. A missing sqlite file
 degrades to json_hybrid only.

@@ -8,8 +8,6 @@
 
 > **5.0.0 scope note:** The detailed checks below document the retained 4.x Python reference release/evidence tooling. Legacy Python backup, federation and typed-proof engines are archived in [`archive/python-oracle-v5.0.0`](../scripts/archive/README.md); their tests are not part of the current tree. The production 5.0.0 release gate is the native Rust/Go cloud CI plus fail-closed Evidence Assembly; see [AGENTS.md](../AGENTS.md), [5.0.0 release notes](releases/5.0.0.md), and [NATIVE_CLOUD_VERIFICATION.md](NATIVE_CLOUD_VERIFICATION.md).
 
-适用版本：v5.0.0。
-
 5.0.0 的发布验收已交付，报告绑定 `v5.0.0` 的发布提交。后续候选按自己的提交汇编并校验报告。[5.0.0 交付证据](../release/native_runtime_5_0_evidence_v1.json)
 
 ## 当前原生候选验证

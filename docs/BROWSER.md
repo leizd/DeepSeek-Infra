@@ -4,11 +4,13 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
-Status: **ported into the tool loop, and the browser engine behind it now exists.**
-The safety gate and the static controller are green through CI on the PR that carried
+> The 5.0 browser tool dispatch is native. The status and measurements below record the initial browser port and its fixtures. [Architecture](ARCHITECTURE.md) · [Current evidence](EVIDENCE_INDEX.md)
+
+Status at this porting checkpoint: **the safety gate, static controller, and browser engine were ported into the tool loop.**
+The safety gate and the static controller were green through CI on the PR that carried
 them (35/35 jobs, head `bd1602e3`, merged as `5648329f`). The CDP engine and the
-gateway seam that reaches it are probe-verified locally and are **not** yet on an
-exact-head CI run or in any image.
+gateway seam that reaches it were probe-verified locally and had **not** yet run on
+exact-head CI or shipped in any image.
 
 `deepseek-policy::browser_safety` mirrors `infra/browser/safety.py`.
 `deepseek-policy::browser` mirrors `execute_browser_action` with the oracle's
@@ -39,7 +41,7 @@ that answers `Status` with `available: true`.
   static controller answers and HTTP fetch is refused
   (`static browser controller only reads approved file:// fixtures`). A deployment with
   no Chromium is **degraded, not broken**.
-- Media/RAG snapshot **writes** stay Python-owned (`indexed: false`,
+- At this porting checkpoint, Media/RAG snapshot **writes** stayed Python-owned (`indexed: false`,
   `snapshot.persisted: false`)
 
 ## Configuration

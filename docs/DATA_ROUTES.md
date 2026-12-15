@@ -6,9 +6,9 @@
 
 > In 5.0 the Rust gateway owns the published memory and reminders routes. Earlier opt-in conditions and measurements below describe the migration checkpoint. [Ownership](../release/native_runtime_ownership_v1.json) · [Current API](API.md)
 
-Status: **`/api/reminders`, `/api/reminders/due` and the `/api/memory` family are
-wired on the native edge.** Reads are served; mutations are gated on their store's
-cutover. Exact-head CI has not run.
+Status at this porting checkpoint: **`/api/reminders`, `/api/reminders/due` and the `/api/memory` family were
+wired on the native edge.** Reads were served; mutations were gated on their store's
+cutover. Exact-head CI had not yet run.
 
 `deepseek-gateway::data_routes` serves the data-plane HTTP surfaces the browser
 frontend calls, registered **ahead of** the Go `/api/*` catch-all in
@@ -163,8 +163,8 @@ cd rust; cargo run -p deepseek-policy --example memory_schema_parity_probe > ../
 ## Gaps recorded at the porting checkpoint
 
 - The other `/api` data surfaces the frontend calls — projects/files, media, skills,
-  traces — are still Python or a Go `501`.
-- `memory_store` and `reminders_store` are declared (python → rust, cutover 4.9.4)
-  but not yet cut over, so every mutation above still refuses. That is the intended
-  state until the cutover lands on both sides at once.
+  traces — were still Python or a Go `501` at this checkpoint.
+- `memory_store` and `reminders_store` were declared (python → rust, cutover 4.9.4)
+  but had not yet been cut over, so every mutation above still refused. That was the
+  intended state until the cutover landed on both sides at once.
 - This checkpoint preceded the Rust gateway's production ownership promotion.

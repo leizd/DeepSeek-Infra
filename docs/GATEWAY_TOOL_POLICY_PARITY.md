@@ -7,12 +7,12 @@
 > This describes the porting checkpoint and its frozen policy cases. Use the [Rust policy crate](../rust/crates/deepseek-policy/) and [offline security checks](SECURITY_SMOKE.md) for current behavior.
 
 
-Status: **guards, engine, and audit layer ported and byte-verified; tool execution
-still refuses.**
+Status at this porting checkpoint: **guards, engine, and audit layer ported and byte-verified; tool execution
+still refused.**
 
 This document records how the Rust port of the oracle's tool policy is proven
-equivalent to `deepseek_infra/infra/tool_runtime/tool_policy.py`, what is
-deliberately **not** ported yet, and where the crate's pre-existing generic
+equivalent to `deepseek_infra/infra/tool_runtime/tool_policy.py`, what was
+deliberately **not** yet ported at that checkpoint, and where the crate's pre-existing generic
 guards diverge from the oracle.
 
 ## Why this slice comes before tool execution

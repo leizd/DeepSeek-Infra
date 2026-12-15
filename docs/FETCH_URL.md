@@ -6,8 +6,8 @@
 
 > This records parity work for the native `fetch_url` tool. Current controls and production verification are described in the [security model](THREAT_MODEL.md).
 
-Status: **ported, wired into the tool loop, probe-verified locally.** Exact-head
-CI has not run against this slice.
+Status at this porting checkpoint: **ported, wired into the tool loop, probe-verified locally.** Exact-head
+CI had not yet run against this slice.
 
 `deepseek-policy::fetch_url` mirrors `tools.fetch_url` /
 `resolve_public_url` / `fetch_public_url` in

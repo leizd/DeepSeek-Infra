@@ -6,8 +6,8 @@
 
 > The 5.0 tool dispatch is native. The status below records the initial document-tool port and its fixtures. [Architecture](ARCHITECTURE.md) · [Current evidence](EVIDENCE_INDEX.md)
 
-Status: **ported, wired into the tool loop, content-model probe-verified locally.**
-Exact-head CI has not run against this slice.
+Status at this porting checkpoint: **ported, wired into the tool loop, content-model probe-verified locally.**
+Exact-head CI had not yet run against this slice.
 
 `deepseek-policy::documents` mirrors `infra/tool_runtime/documents.py`. The
 **content model** is the oracle's: format aliases (`word`/`doc`/`docx`/`pdf`),

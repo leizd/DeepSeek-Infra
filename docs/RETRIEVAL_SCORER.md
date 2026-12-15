@@ -7,7 +7,7 @@
 > This document records the original scoring port, with compatibility fixtures kept offline. See the maintained [Rust RAG crate](../rust/crates/deepseek-rag/) and [offline retrieval evaluation](../evals/README.md).
 
 
-Status: **ported and byte-verified; not wired.**
+Status at this porting checkpoint: **ported and byte-verified; not yet wired.**
 
 The Rust `core_utils.rs` implementation preserves the four scoring contracts from the [archived Python oracle](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/deepseek_infra/core/utils.py):
 `query_tokens`, `score_chunk`, `utc_now_iso` and `latest_user_query`. They are used
