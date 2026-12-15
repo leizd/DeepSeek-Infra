@@ -150,9 +150,9 @@ pub fn parse_cdp_ax_tree(
         let role = ax_string(raw_node.get("role"));
         let name = ax_string(raw_node.get("name"));
         let value = ax_string(raw_node.get("value"));
-        let keep = !ignored
-            && (is_meaningful_role(&role) || !name.is_empty() || !value.is_empty())
-            && !(role == "StaticText" && name.is_empty());
+        let has_content = is_meaningful_role(&role) || !name.is_empty() || !value.is_empty();
+        let empty_static_text = role == "StaticText" && name.is_empty();
+        let keep = !ignored && has_content && !empty_static_text;
 
         let next_depth = if keep {
             if ordered_nodes.len() < cap_nodes {

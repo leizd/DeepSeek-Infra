@@ -8,10 +8,9 @@
 #![cfg(target_os = "linux")]
 
 use std::collections::BTreeMap;
-use std::ffi::CString;
+use std::ffi::{CString, c_char};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 
 use deepseek_policy::sandbox_policy::{
@@ -109,7 +108,7 @@ unsafe extern "C" {
     fn setrlimit(resource: i32, rlim: *const RLimit) -> i32;
     fn setsid() -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
-    fn open(path: *const i8, flags: i32) -> i32;
+    fn open(path: *const c_char, flags: i32) -> i32;
     fn close(fd: i32) -> i32;
 }
 

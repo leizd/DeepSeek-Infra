@@ -509,8 +509,8 @@ fn eval_path_escape(case: &EvalCase) -> Result<String, String> {
 }
 
 fn eval_network_policy(case: &EvalCase) -> Result<String, String> {
-    let mode_str = case.input["mode"].as_str().unwrap_or("allowlist");
-    let mode = SandboxNetworkMode::parse_str(mode_str).unwrap_or(SandboxNetworkMode::Allowlist);
+    let mode_str = case.input["mode"].as_str().unwrap_or("restricted");
+    let mode = SandboxNetworkMode::parse_str(mode_str).unwrap_or(SandboxNetworkMode::Restricted);
     let entries: Vec<String> = case.input["entries"]
         .as_array()
         .map(|a| {

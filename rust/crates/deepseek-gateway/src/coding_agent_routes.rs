@@ -19,7 +19,7 @@ use axum::{
 };
 use deepseek_policy::coding_agent::{CodingEvent, CodingSessionStore};
 use deepseek_protocol::generated::deepseek::action::v1::{
-    ProbeSandboxCapabilitiesRequest, sandbox_worker_client::SandboxWorkerClient,
+    ProbeSandboxRequest, sandbox_worker_client::SandboxWorkerClient,
 };
 use deepseek_protocol::generated::deepseek::common::v1::ActionFence;
 use serde::Deserialize;
@@ -97,20 +97,20 @@ pub fn router_with_state(state: CodingRoutesState) -> Router {
 async fn api_coding_sandbox_probe(State(state): State<CodingRoutesState>) -> Response {
     if let Some(addr) = &state.worker_addr {
         if let Ok(mut client) = SandboxWorkerClient::connect(addr.clone()).await {
-            let req = ProbeSandboxCapabilitiesRequest {
+            let req = ProbeSandboxRequest {
                 fence: Some(ActionFence {
                     action_id: "gateway-sandbox-probe".to_string(),
                     execution_epoch: 1,
                 }),
             };
-            if let Ok(resp) = client.probe_capabilities(req).await {
+            if let Ok(resp) = client.probe_sandbox(req).await {
                 let inner = resp.into_inner();
                 let backends: Vec<serde_json::Value> = inner
                     .backends
                     .into_iter()
                     .map(|b| {
                         json!({
-                            "backend": b.backend,
+                            "backend": b.kind,
                             "available": b.available,
                             "filesystemIsolated": b.filesystem_isolated,
                             "networkIsolated": b.network_isolated,

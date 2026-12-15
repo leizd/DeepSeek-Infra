@@ -818,7 +818,8 @@ impl CodingSessionStore {
         } else {
             CodingRunState::empty(run_id, &events[0].session_id)
         };
-        for event in events.iter().filter(|ev| ev.seq > state.last_seq) {
+        let start_seq = state.last_seq;
+        for event in events.iter().filter(|ev| ev.seq > start_seq) {
             state.apply_event(event)?;
         }
         Ok(state)
