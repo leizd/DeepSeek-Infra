@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This document records a migration-period online Skill execution slice. The checkpoint statements below (including "NOT_READY") describe the state at that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 The retained contract is all 52 Skill actions and the path-based run endpoint.
 An authenticated, legal online run with an available provider credential must
 actually execute, preserve provider content/model/usage/diagnostics, apply its
@@ -55,7 +57,7 @@ or Rust results never qualify this changed source.
 This case is not all-Skill parity or full-product readiness. Full original
 ownership/recovery/cutover, every retained capability and platform, zero production
 Python/server TypeScript, original MCP test engine, complete exact-source
-CI/Evidence, coverage, security and performance remain required. **NOT_READY**.
+CI/Evidence, coverage, security and performance were still required at this checkpoint; the full migration was **NOT_READY** at that time. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
 
 
 ## Strict lint follow-up
@@ -67,7 +69,7 @@ with no lint allowance, changed error value or weakened gate. Native feature
 success remains unqualified until this source's original all-feature tests,
 coverage and additional actual Skill/oracle case complete. Full CI and real
 platform gates run on this same frozen source after the bounded Rust gate;
-they remain required. **NOT_READY**.
+they remained required at this checkpoint and the full migration was **NOT_READY** then. See the [5.0.0 release notes](releases/5.0.0.md) for the final GA status.
 
 
 ## Failure trace contract follow-up
@@ -79,5 +81,5 @@ offline comparisons and owner/recovery/restart guards also pass. The new probe
 incorrectly required trace status `failed`. Both the original Python exception
 path and unchanged Rust writer require `error`; the follow-up corrects only
 that assertion and keeps the separate failed-run assertion. No production
-behavior, accepted state set or gate is changed. This source still requires
-its own complete Rust workflow, full CI and platform qualification. **NOT_READY**.
+behavior, accepted state set or gate is changed. At this checkpoint this source still required
+its own complete Rust workflow, full CI and platform qualification, and the full migration was **NOT_READY**. See the [5.0.0 release notes](releases/5.0.0.md) for the final GA status.

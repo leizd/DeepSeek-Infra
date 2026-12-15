@@ -15,7 +15,7 @@ Rust 网关公开 Agent Card 和 `/a2a`，Go 控制面持有耐久任务状态�
 <details>
 <summary>查看历史步骤和结果</summary>
 
-适用版本：DeepSeek Infra v4.8.0。
+适用版本：DeepSeek Infra v5.0.0。
 
 本页记录 DeepSeek Infra 的 `A2AClient` 与一个**独立进程 A2A peer** 的互操作验证结果。
 

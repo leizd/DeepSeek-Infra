@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This document records migration-period macOS product verification. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 The existing [Mac window/profile workflow](../.github/workflows/native-windows-cloud.yml)
 now accepts an additional explicit `verify_macos_product` input. Its original
 Windows job, 15-minute controlled window job and original source/platform bounds
@@ -70,4 +72,4 @@ default browser, binary upgrades, legacy profiles, backup restoration, all
 supported macOS versions, complete dynamic dependency closure, physical power
 loss, all recovery phases or every product feature. Zero-Python workload and
 complete desktop/product readiness flags remain false. These require their own
-successful evidence; full migration remains **NOT_READY**.
+successful evidence at this checkpoint, and the full migration remained **NOT_READY** then. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).

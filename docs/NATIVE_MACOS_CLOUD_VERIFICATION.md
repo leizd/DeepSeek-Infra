@@ -4,7 +4,9 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
-The full Rust/Go migration remains **NOT_READY**. The production Go UI now has
+> **Status (v5.0.0 GA):** This document records migration-period macOS window verification. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
+At this migration checkpoint the full Rust/Go migration remained **NOT_READY**; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`). The production Go UI now has
 an AppKit/WKWebView host using the existing pinned purego package and CGO disabled.
 Its real Intel/Apple-silicon window fixtures pass at source475124e in
 [run41284368750](https://github.com/leizd/DeepSeek-Infra/actions/runs/41284368750).

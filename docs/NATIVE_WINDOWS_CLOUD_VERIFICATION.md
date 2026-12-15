@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This document records migration-period Windows platform verification. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 `native-windows-cloud.yml` runs for matching Windows-input pushes on the reviewed
 `codex/rust-cloud/control-rpc-mtls-*` branch or an explicit manual dispatch. It is
 a disposable GitHub-hosted Windows2025 platform gate and builds the checksum-pinned Go control/launcher/WebView2 host,
@@ -44,5 +46,5 @@ This gate can fail at Windows compilation, WebView2 availability, native startup
 window behavior or recovery. An uploaded report or compiled executable alone is
 insufficient. The controlled gate does not qualify every desktop feature, the
 user's Windows11 machine, real provider effects, Android, power loss, credential
-renewal or full migration. Original complete CI and95/80coverage floors remain;
-product readiness stays `NOT_READY` until every retained requirement is proved.
+renewal or full migration. At this checkpoint original complete CI and 95/80 coverage floors remained, and
+product readiness stayed `NOT_READY` until every retained requirement was proved. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).

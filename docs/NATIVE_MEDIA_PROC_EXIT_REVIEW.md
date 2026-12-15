@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This document records a migration-period media recovery review. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 The exact-source media recovery [run 41288289654](https://github.com/leizd/DeepSeek-Infra/actions/runs/41288289654)
 for `df16f98329d604a79fe12e2d612315a1455c0e74` fails the original vector
 DELETE crash case. The other eight original cases pass. All seven recorded
@@ -44,4 +46,4 @@ This change is confined to offline verification. Production Go/Rust code and
 protocols are unchanged. Full product migration, every retained feature,
 ownership/cutover/recovery, zero production Python/server TypeScript, full
 desktop/Android/package compatibility, security, performance and exact-source
-CI/Evidence remain required. Readiness remains **NOT_READY**.
+CI/Evidence remained required at this checkpoint, and readiness was **NOT_READY** then. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).

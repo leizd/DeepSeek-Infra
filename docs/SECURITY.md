@@ -5,7 +5,7 @@
 <!-- docs-language-switcher:end -->
 
 
-适用版本：v4.8.0（开发中，尚未 release-ready）。
+适用版本：v5.0.0。
 
 ## 威胁模型
 
@@ -156,7 +156,7 @@ v2.1.0 起，上面这些零散的工具安全约束被收敛进一个统一的 
 
 ## 无状态 MCP 安全边界
 
-`stateless-mcp/` 是与默认 Python `/mcp` 分离的专用执行服务：
+`stateless-mcp/` 是与默认 `/mcp` 分离的专用执行服务：
 
 - **入口**：`/mcp` 要求独立的 `MCP_AUTH_TOKEN` Bearer token；`MCP_ALLOWED_HOSTS` 限制 Host 头，生产入口还需要 TLS。实例直连端口和 Redis 默认只应对本机或 Compose 网络开放。
 - **代码搜索**：查询使用固定字符串模式，目标路径必须落在 `MCP_WORKSPACE_ROOT` 内，并限制匹配文件数、输出行数和字节数。

@@ -25,6 +25,7 @@
 
 定位与信任假设见 [docs/SECURITY.md](SECURITY.md)：个人、本地优先的运行时，运行后端的机器可信，默认只监听 `127.0.0.1`。这一页回答更尖锐的问题：**当模型上下文里混入攻击者可控的内容（网页、文件、工具结果），或本机服务被局域网内他人触达时，每一类威胁由哪段代码挡住、由哪个测试钉住、还剩什么残余风险。**
 
+
 每条缓解都是仓库里真实存在的实现；想亲手验证，离线跑 `python evals/runners/run_tool_eval.py`（26 个攻防用例，错判即退出码 1）和 `python evals/runners/run_security_corpus.py --strict`（v2.4 版本化攻击 / 良性语料）。
 
 ## 威胁清单
@@ -121,7 +122,7 @@
   - age 完整认证成功前不解析 ZIP，认证后仍执行路径、展开大小、摘要和 Schema 验证；
   - `strict`/`best-effort` Coverage Manifest 区分可用、遗漏和排除的外部永久数据源；
   - Redis 只导出版本化逻辑 JSONL；generation fence 阻止新任务/认领、允许既有幂等请求安全重试，并以一小时 TTL 防止备份进程崩溃后永久封锁；恢复清空 Lease 并将 queued/running 转为 interrupted。
-- **测试**：[test_backup_crypto.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_crypto.py) 覆盖 Secret 生命周期、加密往返、错误 Secret、明文元数据隐藏和覆盖策略；[stateless-mcp/test/task-store.test.ts](../stateless-mcp/test/task-store.test.ts) 覆盖 generation fence、不重放和冲突重映射；Rust helper 单测覆盖密码/X25519 往返与密文篡改拒绝。
+- **测试**：历史 Python 覆盖（Secret 生命周期、加密往返、错误 Secret、明文元数据隐藏和覆盖策略）随 [archive/python-oracle-v5.0.0](../scripts/archive/README.md) 归档；当前原语由 [backup-crypto](../rust/crates/backup-crypto/) 与 [deepseek-storage](../rust/crates/deepseek-storage/) 的 Rust 测试覆盖；[stateless-mcp/test/task-store.test.ts](../stateless-mcp/test/task-store.test.ts) 覆盖 generation fence、不重放和冲突重映射。
 - **残余风险**：已解锁 staging 在可信本机上短期为明文；低熵密码仍可能被离线猜测；物理介质安全擦除、Recovery Key 备份和端点外围 TLS/权限由部署者负责。
 
 ### T10 · 增量恢复资源耗尽、协议混淆与旧 Writer 迟到提交（v4.4.10）
@@ -130,10 +131,10 @@
 - **缓解**：
   - Parent Range 与 Payload Chunk 只用最大 1 MiB 缓冲复制；ZIP/age、Chunk、File 与 Merkle 边界逐层验证，正式 Workspace 只接收完整 Verified Tree；
   - Snapshot 显式记录 `fastcdc-gear-v3`，v2 仅作兼容解码；协议升级强制 Full，未知/未来协议 Fail Closed；
-  - Python/Rust Engine 输出逐项校验，Native 缺失或异常回退 Python；Worker 数与 `maxInFlightBytes` 同时限流，所有长循环执行取消/租约检查；
+  - 原生 Engine 输出逐项校验（5.0.0 生产路径无 Python fallback）；Worker 数与 `maxInFlightBytes` 同时限流，所有长循环执行取消/租约检查；
   - Multipart 每 Part 耐久记录，恢复先用 `ListParts` 对账，并在 Submit/Complete 前验证 Writer Fence，失租 Writer 不能完成上传；
   - 遥测只记录耗时、引擎、计数与字节规模，不记录 Chunk SHA、文件路径/正文、密码、Identity 或云凭证。
-- **测试**：[test_backup_4410_contracts.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_4410_contracts.py) 覆盖有界流式读取、v2/v3 升级、Python/Rust parity、并发预算、计划冻结和 Multipart 恢复/围栏。
+- **测试**：历史 Python 合同测试（有界流式读取、v2/v3 升级、并发预算、计划冻结和 Multipart 恢复/围栏）随归档保存；当前原生覆盖见 [deepseek-transfer](../rust/crates/deepseek-transfer/) 的 `multipart_checkpoint_v21`、`writer_lease_v25` 与 `recovery_authenticate_v26` 测试。
 - **残余风险**：已认证并展开的恢复 Tree 在可信本机 Staging 中仍是明文；实际磁盘吞吐和云端限流依赖部署环境。跨文件/跨备份云端 Chunk CAS 与 Convergent Encryption 不在本版本范围。
 
 ### T11 · 去重索引投毒、概率误判与跨文件引用竞态（v4.4.11）
@@ -145,7 +146,7 @@
   - Bloom 只排除确定 Miss，任何 Positive 必须继续执行 Immediate Parent 范围内的批量 SQLite `(SHA-256, length)` 精确查询；Bloom、路径和 Hash 均不上传；
   - `incremental-v4` Parent Range 逐段验证，所有 PUT 先从未修改 Parent Tree 写入 Prepared Tree 并校验最终文件摘要，然后才执行 Tombstone 和 Atomic Replace；
   - Multipart 冲突只有目标 Metadata SHA-256 与 Expected Size 同时匹配才收敛；Metadata 缺失或不同返回 `object-integrity-unproven`，Capability Probe 将该 Provider 标为 Scheduled Not Ready。
-- **测试**：[test_backup_4411_contracts.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_4411_contracts.py) 覆盖 Effective Ref 继承、Map 单份存储、原子回滚/强制 Full、Immediate Parent 精确查询、Bloom 损坏、文件交换/Parent 删除、Range Restore、Batch Fallback、Legacy Migration/GC 与 Multipart Fail Closed；[test_backup_448_contracts.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_448_contracts.py) 保留 v2/v3 Chain 兼容和真实 Delta Restore 合同。
+- **测试**：历史 Python 测试（Effective Ref 继承、Map 单份存储、原子回滚 / 强制 Full、Immediate Parent 精确查询、Bloom 损坏、文件交换 / Parent 删除、Range Restore、Batch Fallback、Legacy Migration / GC 与 Multipart Fail Closed）随归档保存；当前 Rust 覆盖见 [deepseek-transfer](../rust/crates/deepseek-transfer/) 与 [deepseek-storage](../rust/crates/deepseek-storage/) 的恢复 / 传输测试。
 - **残余风险**：本地 Chunk Index 仍会泄露同一可信工作区内部的内容相等性，必须与 Workspace 数据同级保护；索引损坏会降低复用率或触发 Full，从而增加本地 IO/存储，但不能降低恢复正确性。Convergent Encryption、云端明文 Hash Index、独立 Chunk Objects、跨 Target/Policy 或超越 Immediate Parent 的历史去重仍明确不在范围内。
 
 ### T12 · Pack Range 越界、索引膨胀与维护竞态（v4.4.12）
@@ -155,9 +156,9 @@
   - Pack Index 只接受 `payload/packs/*.pack` 相对路径、Schema v1、严格整数、8 字节对齐、声明 Pack 范围内且互不重叠的 Entry；Pack SHA、Blob SHA、File SHA 与 Merkle Root 逐层 Fail Closed；
   - Pack 只包含当前 Snapshot 的新 Payload，不允许引用其他 Snapshot、Target 或 Policy；Index 和所有明文 Hash 只存在于 Age 认证密文与可信本地缓存；
   - Index v3 以不可变 File Version、Full Checkpoint 和 Incremental PUT/DELETE 表达历史；单份 Current View 与单行 Head 在 `BEGIN IMMEDIATE` 中提交，Head/Root 不一致耐久标 stale 并 Force Full；
-  - Restore 最多保留四个只读 Pack Handle，Range Copy 使用 1 MiB Buffer；Native Scanner Worker 由预计工作集预算约束，单项失败回退 Python；
+  - Restore 最多保留四个只读 Pack Handle，Range Copy 使用 1 MiB Buffer；Native Scanner Worker 由预计工作集预算约束，单项失败按原生错误处理（5.0.0 无 Python fallback）；
   - GC 只在 Retention 已物理删除 Snapshot 后清理无引用 Version/Map；Maintenance 仅在 DB 超过 256 MiB 且空闲页超过 30% 时执行有界 `incremental_vacuum`，不在 Commit 路径完整 VACUUM。
-- **测试**：[test_backup_packed_delta_contracts.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_packed_delta_contracts.py) 覆盖 Pack 对齐/滚动、Pack/Blob 篡改、四句柄 LRU、File Version 共享、Head 不一致、GC/Compaction 和 10 万文件增长；[test_backup_s3_http_e2e.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_s3_http_e2e.py) 在真实 HTTP S3-compatible 服务上覆盖 Multipart 中断恢复、Range GET 与 Full + v5 字节级恢复。
+- **测试**：历史 Python 测试（Pack 对齐 / 滚动、Pack / Blob 篡改、四句柄 LRU、File Version 共享、Head 不一致、GC / Compaction 和 10 万文件增长，以及真实 HTTP S3-compatible 服务上的 Multipart 中断恢复、Range GET 与 Full + v5 字节级恢复）随归档保存；当前覆盖见 [deepseek-transfer](../rust/crates/deepseek-transfer/) 与 [deepseek-storage](../rust/crates/deepseek-storage/)。
 - **残余风险**：Pack 与 Index 仍消耗可信本机磁盘，极端 Workspace 的首次 Full 仍与总数据量成正比；本地数据库和解密 staging 应与 Workspace 同级保护。跨 Snapshot Pack、云端 Chunk CAS、Convergent Encryption、WAL 增量与 WebDAV 不在本版本范围。
 
 ### T13 · 投影选择篡改、依赖闭包泄漏与远端 Hold 生命周期（v4.4.13）
@@ -169,14 +170,14 @@
   - Metadata Plane 只提取 `manifest.json` / `operations.json` / Pack Index，并只解压所选 Full 条目、所需 Pack 与 Standalone；未使用 Pack 首次使用前才做 Size/SHA 校验；
   - Whole-Age Object 模型下 API/UI 如实上报 `networkSelective: false`，不把选择性物化宣传成网络级 Selective Fetch；
   - 远端祖先 Hold 在 Complete / Abort / Federated 交易前失败时释放，`recovery-required` 时保留；TTL 仍是最终兜底。
-- **测试**：[test_backup_projection.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_projection.py) 覆盖选择冻结/依赖闭包/Support 分离/完整逻辑链；[test_backup_remote_restore_projection_e2e.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_remote_restore_projection_e2e.py) 覆盖投影 Round-Trip、Rollback 范围、Hold 生命周期与 Preview；[test_backup_production_remote_restore_e2e.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_production_remote_restore_e2e.py) 在真实 MinIO + 真实 Age Helper 上覆盖生产全链路。
+- **测试**：历史 Python 投影恢复测试（选择冻结 / 依赖闭包 / Support 分离 / 完整逻辑链、投影 Round-Trip、Rollback 范围、Hold 生命周期与 Preview，以及真实 MinIO + Age Helper 生产全链路）随归档保存；当前原生覆盖见 [backup_restore_data_path.rs](../rust/crates/deepseek-storage/tests/backup_restore_data_path.rs)、[s3_provider.rs](../rust/crates/deepseek-storage/tests/s3_provider.rs) 与 [deepseek-proof](../rust/crates/deepseek-proof/)。
 - **残余风险**：网络层仍须下载整条 Whole-Age 密文链（选择性物化不减少下载量）；网络级 Selective Fetch 需要独立加密 Pack 协议，推迟到 4.4.14 及以后。
 
 ### T14 · Object Set 元数据泄漏、外来组件与集合 GC（v4.4.14）
 
 - **路径**：对象集让远端观察到 Component 数量/大小；被篡改 Control 可能引用 Receipt 外对象；缺少任一已提交成员会产生不完整恢复；失败 Publisher 的孤儿组件或 Retention 误删共享/Held 成员会破坏可恢复性。
 - **缓解**：Receipt/Commit v4 绑定 role-blind ciphertext digest/size 集合、Control digest 与 Receipt digest；Control 内部映射只能解析到该集合，缺失/外来/大小不符全部 Fail Closed。每个 Component 使用 fresh Age randomness，Key 只用 ciphertext SHA-256。Restore Hold 列出每个成员；Retention 标记所有 live、trash-grace 与 active-hold 对象；旧未提交事务只在 orphan grace 后回收。
-- **测试**：[test_backup_object_set_contracts.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_object_set_contracts.py) 覆盖独立随机加密、Receipt/Commit v4、Control-first、精确 GET、外来/缺失组件、真实进程退出恢复、Hold 与 Orphan GC；[test_backup_production_remote_restore_e2e.py](https://github.com/leizd/DeepSeek-Infra/blob/ebd3b5be296cc03719e2e28da290c56c6242f5e1/tests/test_backup_production_remote_restore_e2e.py) 在真实 MinIO/Age/三进程链路统计 Payload GET。
+- **测试**：历史 Python Object Set 合同测试（独立随机加密、Receipt/Commit v4、Control-first、精确 GET、外来 / 缺失组件、真实进程退出恢复、Hold 与 Orphan GC，以及真实 MinIO / Age / 三进程链路 Payload GET）随归档保存；当前原生覆盖见 [deepseek-proof](../rust/crates/deepseek-proof/) 与 [deepseek-federation](../rust/crates/deepseek-federation/)。
 - **残余风险**：远端仍能看到 Component count 与 coarse ciphertext size；本版不加 Padding。约 64 MiB 粒度可能把同一恢复边界的无关文件放进同一 Required Component，但不会允许非 Required Component GET，也不会泄露其明文身份。
 
 ## 非目标（明确不在防护范围内）

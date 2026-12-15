@@ -7,7 +7,7 @@
 > 当前评测使用 `evals/runners/` 和主 CI。下面按版本记录的 Python release smoke 属于[历史归档](../scripts/archive/README.md)，现行证据汇编见[发布检查单](RELEASE_CHECKLIST.md)。
 
 
-适用版本：v4.8.0。
+适用版本：v5.0.0。
 
 v2.2.7 把 RAG、Tool Policy 和 Prompt Injection adversarial eval 从分散 CLI 输出升级为一份可归档、可比较、可上传到 CI artifact 的离线评测报告。v2.4.0 把 Agent Eval、baseline compare 和版本化 security corpus 全部纳入硬门禁：每次 PR 都能看到当前分数、版本信息、数据集规模、阈值和退化判断，且退化会阻断 CI。
 

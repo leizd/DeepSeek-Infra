@@ -17,11 +17,11 @@
 <details>
 <summary>查看历史配置与结果</summary>
 
-适用版本：DeepSeek Infra v4.8.0。
+适用版本：DeepSeek Infra v5.0.0。
 
 本页是可复现配置说明 + GUI 实机验证操作手册。DeepSeek Infra 端已验证的 MCP endpoint 是 `POST /mcp`（Streamable HTTP / JSON-RPC 2.0），本地鉴权默认需要 Bearer token。v2.4.2 已完成 Claude Desktop GUI 实机验证，证据见下方证据模板。
 
-本页配置和既有 GUI 证据针对默认 Python MCP Tool Hub（17 工具 + resources/prompts）。无状态五工具执行平面使用独立 `:8010/mcp`、`MCP_AUTH_TOKEN` 和 Redis；v4.4.2 增加逻辑备份但没有扩展本页的 Claude Desktop GUI 证据，部署见 [../STATELESS_MCP.md](../STATELESS_MCP.md)。
+本页配置和既有 GUI 证据针对默认 MCP Tool Hub（17 工具 + resources/prompts）。无状态五工具执行平面使用独立 `:8010/mcp`、`MCP_AUTH_TOKEN` 和 Redis；v4.4.2 增加逻辑备份但没有扩展本页的 Claude Desktop GUI 证据，部署见 [../STATELESS_MCP.md](../STATELESS_MCP.md)。
 
 ## 1. 启动 DeepSeek Infra
 
@@ -29,13 +29,13 @@
 
 ```powershell
 $env:AUTH_DISABLED="1"
-python app.py
+deepseek-launch --server
 ```
 
 更接近真实使用的方式是保留鉴权，然后从启动日志或 `.auth-token` 取 token：
 
 ```powershell
-python app.py
+deepseek-launch --server
 Get-Content .auth-token
 ```
 

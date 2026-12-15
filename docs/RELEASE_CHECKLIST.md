@@ -65,8 +65,9 @@ The following addendum records the pre-5.0 qualification process. Replay retired
     an Age identity provisioned outside Federation. Require exact transfer/backup/
     object-set/Receipt/Commit/workspace binding and successful cleanup; confirm no
     Age private identity crosses config, HTTP, journal, or proof boundaries.
-11. Download and independently validate the exact CI artifacts with
-    `scripts/validate_evidence_proof.py`:
+11. Download and independently validate the exact CI artifacts with the archived
+    `scripts/validate_evidence_proof.py` (replay from the
+    [pinned archive](../scripts/archive/README.md)):
     `federation-trust-proof-v${RELEASE_VERSION}.json`,
     `federated-replica-proof-v${RELEASE_VERSION}.json`, and
     `federated-dr-proof-v${RELEASE_VERSION}.json`. Match each report path,

@@ -82,6 +82,8 @@ measured pre/post digests and exact storage inventories to match.
 
 ## Evidence verification
 
+> **5.0.0 status:** This runbook documents the 4.7.6 Python producer/runner contract. The Python 5-MinIO runner and its proof artifacts were archived in Wave 2; current native S3 evidence is produced by `scripts/run_native_s3_e2e.py` (`native-s3-transport` CI job); the historical proof CLI is archived, while current-tree typed-proof validation lives in `deepseek_infra/infra/diagnostics/evidence_proof.py` and `typed_proof_contracts.py`. Historical reproduction: [`archive/python-oracle-v5.0.0`](../../scripts/archive/README.md).
+
 The exact-merge producer must emit all three artifacts:
 
 - `storage-control-plane-minio-v4.7.6.json`
@@ -89,7 +91,7 @@ The exact-merge producer must emit all three artifacts:
 - `storage-control-plane-predictive-proof-v4.7.6.json`
 
 The predictive artifact uses the unchanged `evidence-proof-v2` envelope and carries
-`predictive-planning-proof-v1` typed payloads. Validate downloaded CI bytes with:
+`predictive-planning-proof-v1` typed payloads. The historical archived validation command is:
 
 ```powershell
 python scripts/validate_evidence_proof.py `

@@ -4,6 +4,8 @@
 [中文](../README.md) / [English](../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This document records a migration-period media capacity compatibility slice. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 ## Original behavior and measured failures
 
 The original `library._load_store` reads regular JSON without a byte cutoff;
@@ -109,4 +111,4 @@ All server/desktop/Android/background functionality, unique writers, admission,
 epoch fencing, complete recovery/cutover, Fleet/proofs, zero production Python
 and server TypeScript, security/performance/upgrade and release evidence remain
 required. Original MCP arbitrary pytest execution remains explicitly unfinished
-without a Python production exception. Full readiness remains **NOT_READY**.
+without a Python production exception. At this checkpoint full readiness remained **NOT_READY**; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).

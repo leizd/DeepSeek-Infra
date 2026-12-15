@@ -8,9 +8,12 @@
 
 
 Status: **E1/E2 reads are wired into native tool dispatch; Workspace project
-reads are also wired into the native public HTTP router.** Project mutation
-ownership, upload and deletion cleanup are not cut over. This is local
-qualification, not whole-migration or release acceptance.
+reads are also wired into the native public HTTP router.** This document records
+the read-path migration slices (2026-09-20). At the time of those slices,
+project mutation ownership, upload and deletion cleanup had not yet been cut
+over; later 5.0.0 work wired project metadata writes into the native router
+behind the `project_metadata_store` writer gate (see the 5.0.0 release notes
+and `release/native_runtime_5_0_evidence_v1.json`).
 
 This is the last data-layer domain, and it is split in two because the measurement
 showed the two halves have very different dependencies.
@@ -221,13 +224,22 @@ apart, faithful to `msvcrt.LK_LOCK`, but it means the gate *errors* under sustai
 contention where a plain blocking lock would wait) — in which case the fix belongs in
 the test, not in the lock semantics.
 
-## What is left
+## What is left (migration-period record)
 
-Project writes remain a separate unfinished migration step. The native routes
-return `501 NATIVE_PROJECTS_MUTATIONS_NOT_READY` for create/rename/delete and
-child creation, including in `python_disabled` mode. Existing low-level Rust
-write helpers are not sufficient to open these routes: project metadata needs
-an explicit writer domain and mechanical Python denial, serialized/fenced
-read-modify-write, and deletion must handle RAG/media cleanup. Upload/extraction,
-artifact preview/download and the remaining workspace APIs are also unfinished.
-The frozen ownership declaration and release `NOT_READY` assessment are unchanged.
+At the time of the E1/E2/E3 read slices, project writes remained a separate
+unfinished migration step: the native routes then returned
+`501 NATIVE_PROJECTS_MUTATIONS_NOT_READY` for create/rename/delete and child
+creation, including in `python_disabled` mode. Existing low-level Rust write
+helpers were not sufficient to open those routes: project metadata needed an
+explicit writer domain and mechanical Python denial, serialized/fenced
+read-modify-write, and deletion had to handle RAG/media cleanup. Upload/extraction,
+artifact preview/download and the remaining workspace APIs were also unfinished
+at that checkpoint.
+
+Current tree: `deepseek-gateway::project_routes` serves project metadata writes
+(`POST /api/workspace/projects`, `PATCH`/`DELETE /api/workspace/projects/{id}`,
+conversations, saved-items, artifacts) only when `project_metadata_store` is
+declared and `DEEPSEEK_RUNTIME_MODE=python_disabled`; every other mode returns
+`409 NATIVE_PROJECT_METADATA_WRITE_NOT_OWNED`. The 5.0.0 GA assessment in
+`release/native_runtime_5_0_evidence_v1.json` is `DELIVERED` (15/15 gates, 7/7
+zero-Python measurements, 0 blockers); see the [5.0.0 release notes](releases/5.0.0.md).

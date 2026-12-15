@@ -6,9 +6,7 @@
 
 > The 5.0 release is delivered on the revision recorded in the [GA assessment](../release/native_runtime_5_0_evidence_v1.json). Use [Deployment](DEPLOYMENT.md) for current setup. The evidence and gaps documented below refer to their individual development revisions.
 
-Status at the development checkpoint: implementation in progress, NOT_READY. This is part of the complete
-Rust/Go product migration in ADR-0049, including server, desktop, Android,
-background recovery and all retained features. It does not qualify that migration.
+Status: migration-period implementation record; the full Rust/Go product migration was subsequently delivered in 5.0.0 GA（`v5.0.0` @ `ebd3b5be296cc03719e2e28da290c56c6242f5e1`，`release/native_runtime_5_0_evidence_v1.json` 为 `DELIVERED`）. This document records the managed-bootstrap slice of ADR-0049, including server, desktop, Android, background recovery and retained features; it does not itself qualify that migration. See the [5.0.0 release notes](releases/5.0.0.md) for the final GA status.
 
 ## Default entry and trust
 
@@ -67,8 +65,8 @@ Separating resources does not admit legacy or foreign data. A nonempty data root
 without valid native provenance still fails closed and requires the existing
 signed migration path. Actual packaged device tests must prove resource reads,
 custom Skill persistence and unchanged golden bytes across restart; host tests
-and an APK build alone do not qualify Android. The full migration remains
-`NOT_READY`, including all original coverage floors and platform requirements.
+and an APK build alone do not qualify Android. At this migration checkpoint the full migration was
+`NOT_READY`, including all original coverage floors and platform requirements; 5.0.0 GA later closed these gates (see the [5.0.0 release notes](releases/5.0.0.md)).
 
 ## Recovery boundaries
 
@@ -98,9 +96,9 @@ The existing Python-source migration attestation and per-domain signed cutover
 requirements remain enforced. In particular, an empty inventory does not create
 fake Python provenance. Current default public Agent mutations can therefore
 still return a domain-authority refusal after transport and custody initialize.
-A separate native-origin proof path, complete recovery of initialization failures,
-credential renewal and exact-source desktop/Android/background acceptance remain
-necessary before product readiness can change from NOT_READY.
+At this checkpoint a separate native-origin proof path, complete recovery of initialization failures,
+credential renewal and exact-source desktop/Android/background acceptance were still necessary
+before product readiness could change from `NOT_READY`; the final 5.0.0 GA status is recorded in the [5.0.0 release notes](releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
 
 All native compilation and execution remain on GitHub Actions for this host.
 Collect source-matched reports only, preserve original 80% Rust / 95% Go and
@@ -168,7 +166,7 @@ regular-file compatibility, relative-layout restoration, and original signed
 intent prediction. A deliberate old hard-link implementation must fail the
 positive kernel regression. These host results do not qualify packaged Android:
 all original API 24/26/28/30/34 device gates and original coverage floors still
-apply. Product readiness remains NOT_READY.
+apply. At this checkpoint product readiness remained `NOT_READY`; see the [5.0.0 release notes](releases/5.0.0.md) for the final delivered status.
 
 The exclusion and durability rules follow the Linux
 [symlinkat contract](https://man7.org/linux/man-pages/man2/symlink.2.html)
@@ -213,8 +211,8 @@ boundary; packaged definitions never seed the native user-data root.
 These source changes still require an actual image startup, authenticated built-in
 catalog and golden-case reads, custom-value writes and a retained-volume restart
 at their exact cloud revision. A successful image build alone is insufficient.
-The original Windows, Android, full coverage and evidence gates remain required;
-product readiness remains NOT_READY.
+At this checkpoint the original Windows, Android, full coverage and evidence gates remained required;
+product readiness remained `NOT_READY`. See the [5.0.0 release notes](releases/5.0.0.md) for the final delivered status.
 
 The pure-Go x86_64 Android payload uses `GOOS=linux`; Go 1.27.1 otherwise
 requires external/cgo linking for `android/amd64`. On API 26/28 its optional

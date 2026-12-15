@@ -6,12 +6,15 @@
 
 The typed-proof CLI examples below run in the archived verifier checkout. Current provider and federation evidence comes from the same-revision [native S3 workflow](../NATIVE_S3_TRANSPORT.md). Run retired Python proof commands from the [pinned archive](../../scripts/archive/README.md).
 
-适用版本：v4.8.0 候选实现。
+适用版本：v5.0.0。
 
 本手册覆盖 Fleet federation root、在线 signer、Peer Trust、Receiver ingress、
-transfer reconcile 与 production federated DR drill。4.8.0 的本地实现和真实
-MinIO 验证已完成；正式 release PASS 仍要求最终 PR head/merge SHA 的 CI producer、
-三个 exact proof artifacts 与全局 Evidence Assembly 全部成功。
+transfer reconcile 与 production federated DR drill。该流程最初在 4.8.0 完成本地实现与真实
+MinIO 验证，随后纳入 5.0.0 原生 Rust 实现（`deepseek-federation` / `deepseek-proof`）与 GA Evidence。
+> **5.0.0 现状：** 文中的 Python 模块、`deepseek_infra.federation_app` 命令、4.8.0 证明路径与
+> Python 运维 API 属于迁移期记录；Python 联邦引擎与脚本已在 Wave 2 归档，当前生产实现位于
+> `rust/crates/deepseek-federation`、`deepseek-proof` 与 `deepseek-worker`。历史复现请使用
+> [`archive/python-oracle-v5.0.0`](../../scripts/archive/README.md)。
 
 ## 不可破坏的边界
 
@@ -33,6 +36,10 @@ MinIO 验证已完成；正式 release PASS 仍要求最终 PR head/merge SHA �
   proof 中。`RECOVERY_CAPABLE` 节点只从独立安全渠道预配置 recovery identity。
 
 ## 1. 身份与 signer 预配置
+
+> 历史 Python 流程：以下步骤描述 4.8.0 迁移期的 Python operator 模块
+> `deepseek_infra.infra.workspace.federation_identity`（已随归档保存）。当前 Rust 实现请以
+> `rust/crates/deepseek-federation/src/identity.rs`、`custody.rs` 与相关 Rust 测试为准。
 
 在隔离的 operator 环境调用
 `deepseek_infra.infra.workspace.federation_identity`：
@@ -97,14 +104,10 @@ Fleet ID 对应不同 root 会返回 `FEDERATION_FLEET_IDENTITY_COLLISION`。不
 - `DEEPSEEK_FEDERATION_OPERATOR_TOKEN`：至少 16 characters；
 - `DEEPSEEK_FEDERATION_SIGNER_PASSPHRASE`：在线 signer bundle passphrase。
 
-启动示例：
-
-```powershell
-python -m deepseek_infra.federation_app `
-  --config D:\fleet-b\federation-node.json `
-  --host 127.0.0.1 `
-  --port 8448
-```
+> **5.0.0 status:** `deepseek_infra.federation_app` was retired in Wave 1 and archived; the current
+> federation node is the Rust `deepseek-federation-node` binary supervised by `deepseek-launch`.
+> The historical Python startup command is preserved only in
+> [`archive/python-oracle-v5.0.0`](../../scripts/archive/README.md).
 
 非 loopback bind 必须显式添加 `--allow-non-loopback`。生产网络同时必须配置
 `--ssl-certfile` 与 `--ssl-keyfile`，并由网络 ACL 只允许 pinned peers。Operator
@@ -226,25 +229,31 @@ Peer `REVOKED` 是 terminal。不要把 incident recovery 实现成自动 reacti
 
 ## 10. Evidence 验证
 
-最终 CI producer 必须上传以下 exact `evidence-proof-v2` artifacts：
+> **5.0.0 status:** The 4.8.0 proof artifacts and their Python CLI were archived; the 5.0.0 GA artifacts live under
+> `release/native-runtime-evidence-5.0/ga-v5.0.0/` and the archived `release-evidence-v5.0.0` bundle.
+> Current-tree proof validation lives in `deepseek_infra/infra/diagnostics/evidence_proof.py` and
+> `typed_proof_contracts.py`; replay the historical full semantic validator and the archived
+> `scripts/validate_evidence_proof.py` from [`archive/python-oracle-v5.0.0`](../../scripts/archive/README.md).
 
-- `docs/evidence/federation-trust-proof-v4.8.0.json`
-- `docs/evidence/federated-replica-proof-v4.8.0.json`
-- `docs/evidence/federated-dr-proof-v4.8.0.json`
+5.0.0 GA 的 exact `evidence-proof-v2` artifacts：
 
-下载 artifact 后逐个重新验证：
+- `docs/evidence/federation-trust-proof-v5.0.0.json`
+- `docs/evidence/federated-replica-proof-v5.0.0.json`
+- `docs/evidence/federated-dr-proof-v5.0.0.json`
+
+使用归档 checkout 中的 CLI 逐个重新验证（当前树请用上述 typed proof contracts）：
 
 ```powershell
 python scripts/validate_evidence_proof.py `
-  --proof docs/evidence/federation-trust-proof-v4.8.0.json `
+  --proof <downloaded>/docs/evidence/federation-trust-proof-v5.0.0.json `
   --scenario real-two-fleet-four-minio-signed-federation-trust
 
 python scripts/validate_evidence_proof.py `
-  --proof docs/evidence/federated-replica-proof-v4.8.0.json `
+  --proof <downloaded>/docs/evidence/federated-replica-proof-v5.0.0.json `
   --scenario real-two-fleet-four-minio-signed-federation-replica
 
 python scripts/validate_evidence_proof.py `
-  --proof docs/evidence/federated-dr-proof-v4.8.0.json `
+  --proof <downloaded>/docs/evidence/federated-dr-proof-v5.0.0.json `
   --scenario real-two-fleet-four-minio-signed-federation-dr
 ```
 

@@ -4,6 +4,8 @@
 [中文](../../README.md) / [English](../../README.en.md)
 <!-- docs-language-switcher:end -->
 
+> **Status (v5.0.0 GA):** This specification records the migration-period native profile initialization path. Checkpoint statements below describe that time; the final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](../releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).
+
 
 This implements the new-profile path of ADR-0049. Existing Python or Go stores
 retain the signed export/import/promotion procedure, including attestation of an
@@ -96,4 +98,4 @@ launcher restart at the awaiting-plan boundary, writer takeover, lost-response
 recovery, and refusal of existing/foreign/lost state. This path is not release
 qualification: full exact-source CI, original coverage floors, retained product
 features, desktop/Android/background acceptance and Evidence Assembly remain
-required. Readiness remains `NOT_READY` until the full migration is proved.
+required at this checkpoint, and readiness remained `NOT_READY` until the full migration was proved. The final 5.0.0 GA delivery is recorded in the [5.0.0 release notes](../releases/5.0.0.md) and `release/native_runtime_5_0_evidence_v1.json` (`DELIVERED`).

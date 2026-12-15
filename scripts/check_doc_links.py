@@ -1,62 +1,65 @@
-"""Check that relative markdown links in README.md and docs/ point to existing files.
-
-Offline CI job — no HTTP requests, repo-root-relative path resolution only.
-Exits with non-zero if any broken relative links are found.
-"""
-
-from __future__ import annotations
+"""Check that relative Markdown links in tracked Markdown files resolve to existing paths."""
 
 import re
+import subprocess
 import sys
 from pathlib import Path
-
+from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
-DOC_GLOB = list(ROOT.glob("docs/*.md")) + [ROOT / "README.md"]
-# Relative links: [text](path) or [text](path#anchor) or <path>
-LINK_PAT = re.compile(r"\]\(([^)]+)\)")
+CODE = re.compile(r"`[^`\n]*`")
+LINK = re.compile(r"\]\(([^)]+)\)")
 
+def _strip_code(text: str) -> str:
+    kept: list[str] = []
+    fence: str | None = None
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if fence is not None:
+            if stripped.startswith(fence):
+                fence = None
+            continue
+        if stripped.startswith(("```", "~~~")):
+            fence = stripped[:3]
+            continue
+        kept.append(line)
+    return CODE.sub("", "\n".join(kept))
 
 def link_target(start_dir: Path, raw: str) -> Path | None:
-    """Resolve a markdown link target that is relative to the file it appears in."""
-    # Strip anchor
-    if "#" in raw:
-        raw = raw[: raw.index("#")]
-    if not raw:
-        return None  # pure anchor
-    # Absolute URL
-    if raw.startswith(("http://", "https://")):
+    raw = raw.strip()
+    parsed = urlsplit(raw)
+    if not raw or raw.startswith(("#", "//")) or parsed.scheme or parsed.netloc:
         return None
-    # Resolve relative to the file's directory
-    candidate = (start_dir / raw).resolve()
-    if candidate.exists():
-        return candidate
-    return None
+    path = unquote(parsed.path)
+    if not path or path.startswith("/"):
+        return None
+    return (start_dir / path).resolve()
 
-
-def check_files() -> list[str]:
+def check_files(root: Path = ROOT, markdown_files: list[Path] | None = None) -> list[str]:
     errors: list[str] = []
-    for doc in DOC_GLOB:
-        directory = doc.parent
-        for m in LINK_PAT.finditer(doc.read_text(encoding="utf-8")):
-            raw = m.group(1)
-            target = link_target(directory, raw)
-            if target is None:
-                continue  # external URL, anchor-only, or not a file
-            if not target.exists():
-                errors.append(f"{doc.relative_to(ROOT)}: broken link → {raw}  (resolved: {target})")
+    files = markdown_files
+    if files is None:
+        result = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--", "*.md"], capture_output=True)
+        if result.returncode == 0:
+            files = [root / item for item in result.stdout.decode("utf-8").split("\0") if item and (root / item).is_file()]
+        else:
+            files = list(root.rglob("*.md"))
+    for doc in files:
+        for match in LINK.finditer(_strip_code(doc.read_text(encoding="utf-8"))):
+            raw = match.group(1).strip()
+            target = link_target(doc.parent, raw)
+            if target is not None and not target.exists():
+                errors.append(f"{doc.relative_to(root).as_posix()}: broken link → {raw}  (resolved: {target})")
     return errors
-
 
 def main() -> None:
     errors = check_files()
     if errors:
         print(f"Broken doc links ({len(errors)}):")
-        for e in errors:
-            print(f"  {e}")
+        for error in errors:
+            print(f"  {error}")
         sys.exit(1)
     print("All doc links OK")
     sys.exit(0)
-
 
 if __name__ == "__main__":
     main()

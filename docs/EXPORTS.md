@@ -5,7 +5,7 @@
 <!-- docs-language-switcher:end -->
 
 
-Applicable version: v4.8.0.
+Applicable version: v5.0.0.
 
 Workspace exports turn local project objects into portable Markdown, HTML, JSON or ZIP bundles. The native gateway serves [workspace export routes](../rust/crates/deepseek-gateway/src/workspace_export_routes.rs).
 

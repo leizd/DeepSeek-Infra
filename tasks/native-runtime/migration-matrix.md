@@ -3502,7 +3502,7 @@ create/edit/disable/reload pass. The current Android Java code compiles, while i
 new APK/device workload and exact-head CI remain unqualified. Online Skill and
 Android product OCR/media paths remain open. Full proof scope, source hashes,
 unchanged thresholds and retained pre-integration APK are in
-[`continuation.md`](continuation.md#integration-preview--2026-10-07).
+[`continuation.md`](continuation.md#retained-integration-preview--2026-10-07).
 
 The preceding comparisons qualify the retained pre-merge review source. The
 clean `D:/deepseek` checkout remains at `707a0528`; the isolated worktree holds
