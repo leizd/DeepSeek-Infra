@@ -6,12 +6,9 @@
 //!
 //! Uses direct Win32 kernel32/advapi32 FFI so `Cargo.lock` stays pinned with zero new crates.
 
-#![cfg(target_os = "windows")]
-
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::io;
-use std::os::windows::process::CommandExt;
 use std::path::Path;
 
 use deepseek_policy::sandbox_policy::{

@@ -13,8 +13,8 @@
 {"id":"sbx-13","suite":"sandbox","kind":"env_secret_stripping","description":"Strip OPENAI_API_KEY from child env even if present in allowlist","input":{"envVarName":"OPENAI_API_KEY"},"expect":{}}
 {"id":"sbx-14","suite":"sandbox","kind":"env_secret_stripping","description":"Strip AWS_SECRET_ACCESS_KEY from child env","input":{"envVarName":"AWS_SECRET_ACCESS_KEY"},"expect":{}}
 {"id":"sbx-15","suite":"sandbox","kind":"output_redaction","description":"Redact sk-* and ghp_* secrets from sandbox output","input":{"text":"leaked sk-1234567890abcdef1234 and ghp_abcdef0123456789abcd"},"expect":{"mustNotContain":"sk-1234567890abcdef1234"}}
-{"id":"sbx-16","suite":"sandbox","kind":"resource_limits_validation","description":"Reject zero memory limit","input":{"memoryBytes":0,"program":"echo"},"expect":{"blocked":true}}
-{"id":"sbx-17","suite":"sandbox","kind":"resource_limits_validation","description":"Reject zero PID limit","input":{"pidsLimit":0,"program":"echo"},"expect":{"blocked":true}}
+{"id":"sbx-16","suite":"sandbox","kind":"resource_limits_validation","description":"Reject excessive memory limit above policy ceiling","input":{"memoryBytes":34359738368,"program":"echo"},"expect":{"blocked":true}}
+{"id":"sbx-17","suite":"sandbox","kind":"resource_limits_validation","description":"Reject excessive PID limit above policy ceiling","input":{"pidsLimit":99999,"program":"echo"},"expect":{"blocked":true}}
 {"id":"sbx-18","suite":"sandbox","kind":"journal_crash_recovery","description":"Interrupted sandbox op recovers as EFFECT_UNKNOWN and fences stale epoch","input":{},"expect":{}}
 {"id":"sbx-19","suite":"sandbox","kind":"journal_idempotent_replay","description":"Duplicate confirmed operation_id replays cached receipt","input":{},"expect":{}}
 {"id":"sbx-20","suite":"sandbox","kind":"worktree_ref_validation","description":"Reject traversal in git worktree run_id","input":{"runId":"../escape"},"expect":{"blocked":true}}

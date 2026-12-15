@@ -5,8 +5,6 @@
 //! Uses direct Linux syscall FFI so `Cargo.lock` remains pinned with zero new crates.
 //! Note: this file intentionally contains no references to forbidden interpreter names.
 
-#![cfg(target_os = "linux")]
-
 use std::collections::BTreeMap;
 use std::ffi::{CString, c_char};
 use std::io;
@@ -25,7 +23,6 @@ const SECCOMP_MODE_FILTER: usize = 2;
 
 const RLIMIT_CPU: i32 = 0;
 const RLIMIT_FSIZE: i32 = 1;
-const RLIMIT_NPROC: i32 = 6;
 const RLIMIT_NOFILE: i32 = 7;
 const RLIMIT_AS: i32 = 9;
 
@@ -108,7 +105,7 @@ unsafe extern "C" {
     fn setrlimit(resource: i32, rlim: *const RLimit) -> i32;
     fn setsid() -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
-    fn open(path: *const c_char, flags: i32) -> i32;
+    fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn close(fd: i32) -> i32;
 }
 
@@ -455,7 +452,6 @@ pub fn build_landlock_command(
     let rw_c = cstring_paths(&rw_list);
     let cpu_secs = u64::from(spec.timeout_seconds.saturating_add(5));
     let mem_bytes = spec.memory_bytes;
-    let pids_limit = u64::from(spec.pids_limit);
     let fsize_bytes = spec.max_output_bytes.max(64 * 1024 * 1024);
 
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
@@ -493,11 +489,10 @@ pub fn build_landlock_command(
             set_lim(RLIMIT_FSIZE, fsize_bytes);
             set_lim(RLIMIT_NOFILE, 256);
             // Apply RLIMIT_AS only when generous enough not to break glibc/rust virtual arenas.
+            // Note: Linux RLIMIT_NPROC is per-UID across all host threads rather than per-sandbox,
+            // so per-sandbox PID limits are enforced by bwrap/container namespaces rather than here.
             if mem_bytes >= 256 * 1024 * 1024 {
                 set_lim(RLIMIT_AS, mem_bytes.saturating_mul(2));
-            }
-            if pids_limit > 0 {
-                set_lim(RLIMIT_NPROC, pids_limit);
             }
             if prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(io::Error::last_os_error());
