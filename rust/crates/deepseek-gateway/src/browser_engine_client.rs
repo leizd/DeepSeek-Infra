@@ -34,12 +34,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use deepseek_policy::browser_engine::{
-    BrowserEngine, EngineAction, EngineDownload, EngineError, EngineFence, EngineLink,
-    EngineOutcome, EngineRequest, EngineStatus,
+    AnnotatedViewOutcome, AxTreeOutcome, BrowserEngine, EngineAction, EngineDownload, EngineError,
+    EngineFence, EngineLink, EngineOutcome, EngineRequest, EngineStatus,
 };
+use deepseek_policy::computer_use::{AxNode, SomElement, ViewportBox};
 use deepseek_protocol::generated::deepseek::browser::v1::{
-    CloseSessionRequest, DownloadRequest, OpenUrlRequest, ReadPageRequest, ScreenshotRequest,
-    ScrollRequest, SelectRequest, SelectorRequest, SessionRequest, StatusRequest, TypeTextRequest,
+    AccessibilityNode as ProtoAxNode, AccessibilityTreeRequest,
+    AnnotatedElement as ProtoSomElement, AnnotatedViewRequest, CloseSessionRequest,
+    CoordinateClickRequest, DownloadRequest, MouseButton, OpenUrlRequest, PressKeyRequest,
+    ReadPageRequest, RefActionRequest, ScreenshotRequest, ScrollRequest, SelectRequest,
+    SelectorRequest, SessionRequest, StatusRequest, TypeRefRequest, TypeTextRequest,
+    ViewportBox as ProtoViewportBox, WaitForSelectorRequest,
     browser_engine_client::BrowserEngineClient,
 };
 use deepseek_protocol::generated::deepseek::common::v1::ActionFence;
@@ -50,15 +55,10 @@ pub const DEFAULT_ENGINE_ADDR: &str = "http://127.0.0.1:50053";
 /// Where a deployment points the gateway at its engine.
 pub const ENGINE_ADDR_ENV: &str = "DEEPSEEK_BROWSER_ENGINE_ADDR";
 
-/// The answer a worker job produces.
-type Reply = oneshot::Sender<Result<EngineOutcome, EngineError>>;
-/// One job for the worker thread: it runs on the worker's own runtime and returns
-/// the engine's answer.
+/// One job for the worker thread: it runs on the worker's own runtime and delivers
+/// its answer over its own typed oneshot channel.
 type Job = Box<
-    dyn FnOnce(
-            &mut BrowserEngineClient<tonic::transport::Channel>,
-            &mut tokio::runtime::Runtime,
-        ) -> Result<EngineOutcome, EngineError>
+    dyn FnOnce(&mut BrowserEngineClient<tonic::transport::Channel>, &mut tokio::runtime::Runtime)
         + Send,
 >;
 
@@ -117,6 +117,11 @@ impl GrpcBrowserEngine {
                             engine_kind: response.engine_kind,
                             chromium_revision: response.chromium_revision,
                             reason: response.reason,
+                            sandbox_mode: response.sandbox_mode,
+                            sandbox_enforced: response.sandbox_enforced,
+                            container_detected: response.container_detected,
+                            userns_available: response.userns_available,
+                            dev_shm_disabled: response.dev_shm_disabled,
                         }
                     }
                     Ok(Err(status)) => EngineStatus {
@@ -134,10 +139,7 @@ impl GrpcBrowserEngine {
                 // The receiver ends when the sender is dropped, which is when this
                 // process stops holding the engine.
                 while let Ok(job) = receiver.recv() {
-                    // The answer already went back through the job's reply channel;
-                    // this result is only here so a panic in one job cannot silently
-                    // become a success for the caller.
-                    let _ = job(&mut client, &mut runtime);
+                    job(&mut client, &mut runtime);
                 }
             })
             .ok()?;
@@ -163,12 +165,18 @@ impl GrpcBrowserEngine {
         Self::connect(&addr)
     }
 
-    /// Run one job on the worker thread and block for its answer.
-    fn dispatch<F>(&self, build: F) -> Result<EngineOutcome, EngineError>
+    /// Run one typed job on the worker thread and block for its answer.
+    fn dispatch_typed<T, F>(&self, work: F) -> Result<T, EngineError>
     where
-        F: FnOnce() -> Job,
+        T: Send + 'static,
+        F: FnOnce(
+                &mut BrowserEngineClient<tonic::transport::Channel>,
+                &mut tokio::runtime::Runtime,
+            ) -> Result<T, EngineError>
+            + Send
+            + 'static,
     {
-        let (reply, receiver) = oneshot::channel::<Result<EngineOutcome, EngineError>>();
+        let (reply, receiver) = oneshot::channel::<Result<T, EngineError>>();
         {
             let guard = self
                 .jobs
@@ -180,10 +188,11 @@ impl GrpcBrowserEngine {
                     "the browser engine worker is not running",
                 ));
             };
-            let job = build();
-            // If the worker has stopped, `send` fails and the job is dropped, which
-            // drops the reply sender and settles the receiver as an error.
-            if jobs.send(wrap_job(job, reply)).is_err() {
+            let boxed: Job = Box::new(move |client, runtime| {
+                let outcome = work(client, runtime);
+                let _ = reply.send(outcome);
+            });
+            if jobs.send(boxed).is_err() {
                 return Err(EngineError::new(
                     deepseek_policy::browser_engine::ENGINE_NOT_CONFIGURED,
                     "the browser engine worker stopped",
@@ -217,25 +226,51 @@ fn proto_fence(fence: &EngineFence) -> ActionFence {
     }
 }
 
-/// Wrap a job so its answer is sent back to the caller.
-///
-/// A named function rather than an inline closure: the coercion from a concrete
-/// closure to the boxed `Job` trait object needs the parameter's type, which an
-/// inline `Box::new(|..| ..)` does not provide.
-fn wrap_job(job: Job, reply: Reply) -> Job {
-    Box::new(move |client, runtime| {
-        let outcome = job(client, runtime);
-        match outcome {
-            Ok(value) => {
-                let _ = reply.send(Ok(value.clone()));
-                Ok(value)
-            }
-            Err(error) => {
-                let _ = reply.send(Err(error.clone()));
-                Err(error)
-            }
-        }
+fn proto_viewport_box(value: Option<ProtoViewportBox>) -> Option<ViewportBox> {
+    value.map(|b| ViewportBox {
+        x: b.x,
+        y: b.y,
+        width: b.width,
+        height: b.height,
     })
+}
+
+fn ax_nodes_from(nodes: Vec<ProtoAxNode>) -> Vec<AxNode> {
+    nodes
+        .into_iter()
+        .map(|node| AxNode {
+            ref_id: node.ref_id,
+            role: node.role,
+            name: node.name,
+            value: node.value,
+            description: node.description,
+            backend_dom_node_id: node.backend_dom_node_id,
+            focusable: node.focusable,
+            focused: node.focused,
+            disabled: node.disabled,
+            bounds: proto_viewport_box(node.bounds),
+            child_refs: node.child_refs,
+            depth: node.depth,
+        })
+        .collect()
+}
+
+fn som_elements_from(elements: Vec<ProtoSomElement>) -> Vec<SomElement> {
+    elements
+        .into_iter()
+        .map(|el| SomElement {
+            mark_id: el.mark_id,
+            ref_id: el.ref_id,
+            tag: el.tag,
+            role: el.role,
+            name: el.name,
+            selector: el.selector,
+            href: el.href,
+            input_type: el.input_type,
+            bounds: proto_viewport_box(el.bounds).unwrap_or_default(),
+            interactive: el.interactive,
+        })
+        .collect()
 }
 
 /// Map a tonic status onto the policy crate's engine error, keeping the code the
@@ -309,226 +344,476 @@ impl BrowserEngine for GrpcBrowserEngine {
     ) -> Result<EngineOutcome, EngineError> {
         let engine_fence = fence.clone();
         let request = request.clone();
-        self.dispatch(move || {
-            Box::new(move |client, runtime| {
-                runtime.block_on(async move {
-                    let proto_fence = Some(proto_fence(&engine_fence));
-                    let session_id = request.session_id.clone();
-                    match request.action {
-                        EngineAction::Status => {
-                            let response = client
-                                .status(StatusRequest { fence: proto_fence })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            Ok(EngineOutcome {
-                                engine_kind: response.engine_kind,
-                                ..Default::default()
-                            })
-                        }
-                        EngineAction::OpenUrl => {
-                            let response = client
-                                .open_url(OpenUrlRequest {
-                                    fence: proto_fence,
-                                    session_id,
-                                    url: request.url.clone(),
-                                })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            let page = response.page.ok_or_else(|| {
-                                EngineError::new(
-                                    deepseek_policy::app_error::codes::INTERNAL,
-                                    "the engine answered OpenUrl with no page",
-                                )
-                            })?;
-                            Ok(outcome_from_page(
-                                page,
-                                deepseek_policy::browser_engine::ENGINE_KIND_CDP,
-                            ))
-                        }
-                        EngineAction::ReadPage => {
-                            let response = client
-                                .read_page(ReadPageRequest {
-                                    fence: proto_fence,
-                                    session_id,
-                                    selector: request.selector.clone(),
-                                })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            let page = response.page.ok_or_else(|| {
-                                EngineError::new(
-                                    deepseek_policy::app_error::codes::INTERNAL,
-                                    "the engine answered ReadPage with no page",
-                                )
-                            })?;
-                            Ok(outcome_from_page(
-                                page,
-                                deepseek_policy::browser_engine::ENGINE_KIND_CDP,
-                            ))
-                        }
-                        EngineAction::ExtractLinks => {
-                            let response = client
-                                .extract_links(SessionRequest {
-                                    fence: proto_fence,
-                                    session_id,
-                                })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            Ok(EngineOutcome {
-                                engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
-                                    .to_string(),
-                                url: response.url,
-                                links: links_from(response.links),
-                                ..Default::default()
-                            })
-                        }
-                        EngineAction::Screenshot => {
-                            let response = client
-                                .screenshot(ScreenshotRequest {
-                                    fence: proto_fence,
-                                    session_id,
-                                    selector: request.selector.clone(),
-                                })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            Ok(EngineOutcome {
-                                engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
-                                    .to_string(),
-                                url: response.url,
-                                mime_type: response.mime_type,
-                                selector: response.selector,
-                                screenshot: Some(response.data),
-                                ..Default::default()
-                            })
-                        }
-                        EngineAction::Click => {
-                            let response = client
-                                .click(SelectorRequest {
-                                    fence: proto_fence,
-                                    session_id,
-                                    selector: request.selector.clone(),
-                                })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            Ok(EngineOutcome {
-                                engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
-                                    .to_string(),
-                                url: response.url,
-                                selector: response.selector,
-                                ..Default::default()
-                            })
-                        }
-                        EngineAction::TypeText => {
-                            let response = client
-                                .type_text(TypeTextRequest {
-                                    fence: proto_fence,
-                                    session_id,
-                                    selector: request.selector.clone(),
-                                    text: request.text.clone(),
-                                })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            Ok(EngineOutcome {
-                                engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
-                                    .to_string(),
-                                url: response.url,
-                                selector: response.selector,
-                                ..Default::default()
-                            })
-                        }
-                        EngineAction::Select => {
-                            let response = client
-                                .select(SelectRequest {
-                                    fence: proto_fence,
-                                    session_id,
-                                    selector: request.selector.clone(),
-                                    value: request.value.clone(),
-                                })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            Ok(EngineOutcome {
-                                engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
-                                    .to_string(),
-                                url: response.url,
-                                selector: response.selector,
-                                selected: response.selected,
-                                ..Default::default()
-                            })
-                        }
-                        EngineAction::Scroll => {
-                            let response = client
-                                .scroll(ScrollRequest {
-                                    fence: proto_fence,
-                                    session_id,
-                                    x: request.x,
-                                    y: request.y,
-                                })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            Ok(EngineOutcome {
-                                engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
-                                    .to_string(),
-                                url: response.url,
-                                ..Default::default()
-                            })
-                        }
-                        EngineAction::Download => {
-                            let response = client
-                                .download(DownloadRequest {
-                                    fence: proto_fence,
-                                    session_id,
-                                    url: request.url.clone(),
-                                    selector: request.selector.clone(),
-                                })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            Ok(EngineOutcome {
-                                engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
-                                    .to_string(),
-                                url: response.url,
-                                download: Some(EngineDownload {
-                                    filename: response.filename,
-                                    data: response.data,
-                                }),
-                                ..Default::default()
-                            })
-                        }
-                        EngineAction::CloseSession => {
-                            let response = client
-                                .close_session(CloseSessionRequest {
-                                    fence: proto_fence,
-                                    session_id,
-                                })
-                                .await
-                                .map_err(engine_error)?
-                                .into_inner();
-                            action_error(response.error)?;
-                            Ok(EngineOutcome {
-                                engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
-                                    .to_string(),
-                                ..Default::default()
-                            })
-                        }
+        self.dispatch_typed(move |client, runtime| {
+            runtime.block_on(async move {
+                let proto_fence = Some(proto_fence(&engine_fence));
+                let session_id = request.session_id.clone();
+                match request.action {
+                    EngineAction::Status => {
+                        let response = client
+                            .status(StatusRequest { fence: proto_fence })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        Ok(EngineOutcome {
+                            engine_kind: response.engine_kind,
+                            ..Default::default()
+                        })
                     }
+                    EngineAction::OpenUrl => {
+                        let response = client
+                            .open_url(OpenUrlRequest {
+                                fence: proto_fence,
+                                session_id,
+                                url: request.url.clone(),
+                            })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        let page = response.page.ok_or_else(|| {
+                            EngineError::new(
+                                deepseek_policy::app_error::codes::INTERNAL,
+                                "the engine answered OpenUrl with no page",
+                            )
+                        })?;
+                        Ok(outcome_from_page(
+                            page,
+                            deepseek_policy::browser_engine::ENGINE_KIND_CDP,
+                        ))
+                    }
+                    EngineAction::ReadPage => {
+                        let response = client
+                            .read_page(ReadPageRequest {
+                                fence: proto_fence,
+                                session_id,
+                                selector: request.selector.clone(),
+                            })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        let page = response.page.ok_or_else(|| {
+                            EngineError::new(
+                                deepseek_policy::app_error::codes::INTERNAL,
+                                "the engine answered ReadPage with no page",
+                            )
+                        })?;
+                        Ok(outcome_from_page(
+                            page,
+                            deepseek_policy::browser_engine::ENGINE_KIND_CDP,
+                        ))
+                    }
+                    EngineAction::ExtractLinks => {
+                        let response = client
+                            .extract_links(SessionRequest {
+                                fence: proto_fence,
+                                session_id,
+                            })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        Ok(EngineOutcome {
+                            engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
+                                .to_string(),
+                            url: response.url,
+                            links: links_from(response.links),
+                            ..Default::default()
+                        })
+                    }
+                    EngineAction::Screenshot => {
+                        let response = client
+                            .screenshot(ScreenshotRequest {
+                                fence: proto_fence,
+                                session_id,
+                                selector: request.selector.clone(),
+                            })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        Ok(EngineOutcome {
+                            engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
+                                .to_string(),
+                            url: response.url,
+                            mime_type: response.mime_type,
+                            selector: response.selector,
+                            screenshot: Some(response.data),
+                            ..Default::default()
+                        })
+                    }
+                    EngineAction::Click => {
+                        let response = client
+                            .click(SelectorRequest {
+                                fence: proto_fence,
+                                session_id,
+                                selector: request.selector.clone(),
+                            })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        Ok(EngineOutcome {
+                            engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
+                                .to_string(),
+                            url: response.url,
+                            selector: response.selector,
+                            ..Default::default()
+                        })
+                    }
+                    EngineAction::TypeText => {
+                        let response = client
+                            .type_text(TypeTextRequest {
+                                fence: proto_fence,
+                                session_id,
+                                selector: request.selector.clone(),
+                                text: request.text.clone(),
+                            })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        Ok(EngineOutcome {
+                            engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
+                                .to_string(),
+                            url: response.url,
+                            selector: response.selector,
+                            ..Default::default()
+                        })
+                    }
+                    EngineAction::Select => {
+                        let response = client
+                            .select(SelectRequest {
+                                fence: proto_fence,
+                                session_id,
+                                selector: request.selector.clone(),
+                                value: request.value.clone(),
+                            })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        Ok(EngineOutcome {
+                            engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
+                                .to_string(),
+                            url: response.url,
+                            selector: response.selector,
+                            selected: response.selected,
+                            ..Default::default()
+                        })
+                    }
+                    EngineAction::Scroll => {
+                        let response = client
+                            .scroll(ScrollRequest {
+                                fence: proto_fence,
+                                session_id,
+                                x: request.x,
+                                y: request.y,
+                            })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        Ok(EngineOutcome {
+                            engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
+                                .to_string(),
+                            url: response.url,
+                            ..Default::default()
+                        })
+                    }
+                    EngineAction::Download => {
+                        let response = client
+                            .download(DownloadRequest {
+                                fence: proto_fence,
+                                session_id,
+                                url: request.url.clone(),
+                                selector: request.selector.clone(),
+                            })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        Ok(EngineOutcome {
+                            engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
+                                .to_string(),
+                            url: response.url,
+                            download: Some(EngineDownload {
+                                filename: response.filename,
+                                data: response.data,
+                            }),
+                            ..Default::default()
+                        })
+                    }
+                    EngineAction::CloseSession => {
+                        let response = client
+                            .close_session(CloseSessionRequest {
+                                fence: proto_fence,
+                                session_id,
+                            })
+                            .await
+                            .map_err(engine_error)?
+                            .into_inner();
+                        action_error(response.error)?;
+                        Ok(EngineOutcome {
+                            engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP
+                                .to_string(),
+                            ..Default::default()
+                        })
+                    }
+                }
+            })
+        })
+    }
+
+    fn accessibility_tree(
+        &self,
+        fence: &EngineFence,
+        session_id: &str,
+        max_nodes: u32,
+        max_depth: u32,
+    ) -> Result<AxTreeOutcome, EngineError> {
+        let engine_fence = fence.clone();
+        let session_id = session_id.to_string();
+        self.dispatch_typed(move |client, runtime| {
+            runtime.block_on(async move {
+                let response = client
+                    .get_accessibility_tree(AccessibilityTreeRequest {
+                        fence: Some(proto_fence(&engine_fence)),
+                        session_id,
+                        max_nodes,
+                        max_depth,
+                    })
+                    .await
+                    .map_err(engine_error)?
+                    .into_inner();
+                action_error(response.error)?;
+                Ok(AxTreeOutcome {
+                    url: response.url,
+                    title: response.title,
+                    nodes: ax_nodes_from(response.nodes),
+                    truncated: response.truncated,
+                })
+            })
+        })
+    }
+
+    fn capture_annotated_view(
+        &self,
+        fence: &EngineFence,
+        session_id: &str,
+        include_overlay: bool,
+        max_elements: u32,
+    ) -> Result<AnnotatedViewOutcome, EngineError> {
+        let engine_fence = fence.clone();
+        let session_id = session_id.to_string();
+        self.dispatch_typed(move |client, runtime| {
+            runtime.block_on(async move {
+                let response = client
+                    .capture_annotated_view(AnnotatedViewRequest {
+                        fence: Some(proto_fence(&engine_fence)),
+                        session_id,
+                        include_overlay,
+                        max_elements,
+                    })
+                    .await
+                    .map_err(engine_error)?
+                    .into_inner();
+                action_error(response.error)?;
+                Ok(AnnotatedViewOutcome {
+                    url: response.url,
+                    title: response.title,
+                    mime_type: response.mime_type,
+                    screenshot_data: response.screenshot_data,
+                    viewport_width: response.viewport_width,
+                    viewport_height: response.viewport_height,
+                    elements: som_elements_from(response.elements),
+                    ax_summary: ax_nodes_from(response.ax_summary),
+                })
+            })
+        })
+    }
+
+    fn click_ref(
+        &self,
+        fence: &EngineFence,
+        session_id: &str,
+        ref_id: &str,
+    ) -> Result<EngineOutcome, EngineError> {
+        let engine_fence = fence.clone();
+        let session_id = session_id.to_string();
+        let ref_id = ref_id.to_string();
+        self.dispatch_typed(move |client, runtime| {
+            runtime.block_on(async move {
+                let response = client
+                    .click_ref(RefActionRequest {
+                        fence: Some(proto_fence(&engine_fence)),
+                        session_id,
+                        ref_id,
+                    })
+                    .await
+                    .map_err(engine_error)?
+                    .into_inner();
+                action_error(response.error)?;
+                Ok(EngineOutcome {
+                    engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP.to_string(),
+                    url: response.url,
+                    selector: response.selector,
+                    ..Default::default()
+                })
+            })
+        })
+    }
+
+    fn type_ref(
+        &self,
+        fence: &EngineFence,
+        session_id: &str,
+        ref_id: &str,
+        text: &str,
+        clear_first: bool,
+        press_enter: bool,
+    ) -> Result<EngineOutcome, EngineError> {
+        let engine_fence = fence.clone();
+        let session_id = session_id.to_string();
+        let ref_id = ref_id.to_string();
+        let text = text.to_string();
+        self.dispatch_typed(move |client, runtime| {
+            runtime.block_on(async move {
+                let response = client
+                    .type_ref(TypeRefRequest {
+                        fence: Some(proto_fence(&engine_fence)),
+                        session_id,
+                        ref_id,
+                        text,
+                        clear_first,
+                        press_enter,
+                    })
+                    .await
+                    .map_err(engine_error)?
+                    .into_inner();
+                action_error(response.error)?;
+                Ok(EngineOutcome {
+                    engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP.to_string(),
+                    url: response.url,
+                    selector: response.selector,
+                    ..Default::default()
+                })
+            })
+        })
+    }
+
+    fn click_at(
+        &self,
+        fence: &EngineFence,
+        session_id: &str,
+        x: i32,
+        y: i32,
+        button: &str,
+        click_count: u32,
+    ) -> Result<EngineOutcome, EngineError> {
+        let engine_fence = fence.clone();
+        let session_id = session_id.to_string();
+        let proto_button = match button.trim().to_ascii_lowercase().as_str() {
+            "right" => MouseButton::Right as i32,
+            "middle" => MouseButton::Middle as i32,
+            _ => MouseButton::Left as i32,
+        };
+        self.dispatch_typed(move |client, runtime| {
+            runtime.block_on(async move {
+                let response = client
+                    .click_at(CoordinateClickRequest {
+                        fence: Some(proto_fence(&engine_fence)),
+                        session_id,
+                        x,
+                        y,
+                        button: proto_button,
+                        click_count,
+                    })
+                    .await
+                    .map_err(engine_error)?
+                    .into_inner();
+                action_error(response.error)?;
+                Ok(EngineOutcome {
+                    engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP.to_string(),
+                    url: response.url,
+                    selector: response.selector,
+                    ..Default::default()
+                })
+            })
+        })
+    }
+
+    fn press_key(
+        &self,
+        fence: &EngineFence,
+        session_id: &str,
+        key: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+    ) -> Result<EngineOutcome, EngineError> {
+        let engine_fence = fence.clone();
+        let session_id = session_id.to_string();
+        let key = key.to_string();
+        self.dispatch_typed(move |client, runtime| {
+            runtime.block_on(async move {
+                let response = client
+                    .press_key(PressKeyRequest {
+                        fence: Some(proto_fence(&engine_fence)),
+                        session_id,
+                        key,
+                        ctrl,
+                        alt,
+                        shift,
+                        meta,
+                    })
+                    .await
+                    .map_err(engine_error)?
+                    .into_inner();
+                action_error(response.error)?;
+                Ok(EngineOutcome {
+                    engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP.to_string(),
+                    url: response.url,
+                    selector: response.selector,
+                    ..Default::default()
+                })
+            })
+        })
+    }
+
+    fn wait_for_selector(
+        &self,
+        fence: &EngineFence,
+        session_id: &str,
+        selector: &str,
+        timeout_ms: u32,
+        visible: bool,
+    ) -> Result<EngineOutcome, EngineError> {
+        let engine_fence = fence.clone();
+        let session_id = session_id.to_string();
+        let selector = selector.to_string();
+        self.dispatch_typed(move |client, runtime| {
+            runtime.block_on(async move {
+                let response = client
+                    .wait_for_selector(WaitForSelectorRequest {
+                        fence: Some(proto_fence(&engine_fence)),
+                        session_id,
+                        selector,
+                        timeout_ms,
+                        visible,
+                    })
+                    .await
+                    .map_err(engine_error)?
+                    .into_inner();
+                action_error(response.error)?;
+                Ok(EngineOutcome {
+                    engine_kind: deepseek_policy::browser_engine::ENGINE_KIND_CDP.to_string(),
+                    url: response.url,
+                    selector: response.selector,
+                    ..Default::default()
                 })
             })
         })

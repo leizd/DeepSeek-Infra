@@ -22,6 +22,58 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type MouseButton int32
+
+const (
+	MouseButton_MOUSE_BUTTON_UNSPECIFIED MouseButton = 0
+	MouseButton_MOUSE_BUTTON_LEFT        MouseButton = 1
+	MouseButton_MOUSE_BUTTON_RIGHT       MouseButton = 2
+	MouseButton_MOUSE_BUTTON_MIDDLE      MouseButton = 3
+)
+
+// Enum value maps for MouseButton.
+var (
+	MouseButton_name = map[int32]string{
+		0: "MOUSE_BUTTON_UNSPECIFIED",
+		1: "MOUSE_BUTTON_LEFT",
+		2: "MOUSE_BUTTON_RIGHT",
+		3: "MOUSE_BUTTON_MIDDLE",
+	}
+	MouseButton_value = map[string]int32{
+		"MOUSE_BUTTON_UNSPECIFIED": 0,
+		"MOUSE_BUTTON_LEFT":        1,
+		"MOUSE_BUTTON_RIGHT":       2,
+		"MOUSE_BUTTON_MIDDLE":      3,
+	}
+)
+
+func (x MouseButton) Enum() *MouseButton {
+	p := new(MouseButton)
+	*p = x
+	return p
+}
+
+func (x MouseButton) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (MouseButton) Descriptor() protoreflect.EnumDescriptor {
+	return file_browser_v1_browser_proto_enumTypes[0].Descriptor()
+}
+
+func (MouseButton) Type() protoreflect.EnumType {
+	return &file_browser_v1_browser_proto_enumTypes[0]
+}
+
+func (x MouseButton) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use MouseButton.Descriptor instead.
+func (MouseButton) EnumDescriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{0}
+}
+
 // `Status` says what the engine can actually do right now. A sidecar without a browser
 // answers `available: false` with a reason, and every action above refuses with the
 // same code. That refusal is the static fallback's cue, not a failure: the gateway
@@ -77,10 +129,16 @@ type StatusResponse struct {
 	EngineKind       string `protobuf:"bytes,2,opt,name=engine_kind,json=engineKind,proto3" json:"engine_kind,omitempty"`
 	ChromiumRevision string `protobuf:"bytes,3,opt,name=chromium_revision,json=chromiumRevision,proto3" json:"chromium_revision,omitempty"`
 	// Empty when available; otherwise why not, in one line.
-	Reason        string                `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
-	Error         *commonv1.ErrorDetail `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Reason string                `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	Error  *commonv1.ErrorDetail `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
+	// ADR-0051 non-root container sandbox posture diagnostics.
+	SandboxMode       string `protobuf:"bytes,6,opt,name=sandbox_mode,json=sandboxMode,proto3" json:"sandbox_mode,omitempty"`
+	SandboxEnforced   bool   `protobuf:"varint,7,opt,name=sandbox_enforced,json=sandboxEnforced,proto3" json:"sandbox_enforced,omitempty"`
+	ContainerDetected bool   `protobuf:"varint,8,opt,name=container_detected,json=containerDetected,proto3" json:"container_detected,omitempty"`
+	UsernsAvailable   bool   `protobuf:"varint,9,opt,name=userns_available,json=usernsAvailable,proto3" json:"userns_available,omitempty"`
+	DevShmDisabled    bool   `protobuf:"varint,10,opt,name=dev_shm_disabled,json=devShmDisabled,proto3" json:"dev_shm_disabled,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *StatusResponse) Reset() {
@@ -146,6 +204,41 @@ func (x *StatusResponse) GetError() *commonv1.ErrorDetail {
 		return x.Error
 	}
 	return nil
+}
+
+func (x *StatusResponse) GetSandboxMode() string {
+	if x != nil {
+		return x.SandboxMode
+	}
+	return ""
+}
+
+func (x *StatusResponse) GetSandboxEnforced() bool {
+	if x != nil {
+		return x.SandboxEnforced
+	}
+	return false
+}
+
+func (x *StatusResponse) GetContainerDetected() bool {
+	if x != nil {
+		return x.ContainerDetected
+	}
+	return false
+}
+
+func (x *StatusResponse) GetUsernsAvailable() bool {
+	if x != nil {
+		return x.UsernsAvailable
+	}
+	return false
+}
+
+func (x *StatusResponse) GetDevShmDisabled() bool {
+	if x != nil {
+		return x.DevShmDisabled
+	}
+	return false
 }
 
 // Mirrors the oracle's `read_page` shape: `{url, title, text, html, selector}`.
@@ -1347,20 +1440,1058 @@ func (x *CloseSessionResponse) GetError() *commonv1.ErrorDetail {
 	return nil
 }
 
+type ViewportBox struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	X             int32                  `protobuf:"varint,1,opt,name=x,proto3" json:"x,omitempty"`
+	Y             int32                  `protobuf:"varint,2,opt,name=y,proto3" json:"y,omitempty"`
+	Width         int32                  `protobuf:"varint,3,opt,name=width,proto3" json:"width,omitempty"`
+	Height        int32                  `protobuf:"varint,4,opt,name=height,proto3" json:"height,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ViewportBox) Reset() {
+	*x = ViewportBox{}
+	mi := &file_browser_v1_browser_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ViewportBox) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ViewportBox) ProtoMessage() {}
+
+func (x *ViewportBox) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ViewportBox.ProtoReflect.Descriptor instead.
+func (*ViewportBox) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ViewportBox) GetX() int32 {
+	if x != nil {
+		return x.X
+	}
+	return 0
+}
+
+func (x *ViewportBox) GetY() int32 {
+	if x != nil {
+		return x.Y
+	}
+	return 0
+}
+
+func (x *ViewportBox) GetWidth() int32 {
+	if x != nil {
+		return x.Width
+	}
+	return 0
+}
+
+func (x *ViewportBox) GetHeight() int32 {
+	if x != nil {
+		return x.Height
+	}
+	return 0
+}
+
+type AccessibilityNode struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	RefId            string                 `protobuf:"bytes,1,opt,name=ref_id,json=refId,proto3" json:"ref_id,omitempty"`
+	Role             string                 `protobuf:"bytes,2,opt,name=role,proto3" json:"role,omitempty"`
+	Name             string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
+	Value            string                 `protobuf:"bytes,4,opt,name=value,proto3" json:"value,omitempty"`
+	Description      string                 `protobuf:"bytes,5,opt,name=description,proto3" json:"description,omitempty"`
+	BackendDomNodeId int64                  `protobuf:"varint,6,opt,name=backend_dom_node_id,json=backendDomNodeId,proto3" json:"backend_dom_node_id,omitempty"`
+	Focusable        bool                   `protobuf:"varint,7,opt,name=focusable,proto3" json:"focusable,omitempty"`
+	Focused          bool                   `protobuf:"varint,8,opt,name=focused,proto3" json:"focused,omitempty"`
+	Disabled         bool                   `protobuf:"varint,9,opt,name=disabled,proto3" json:"disabled,omitempty"`
+	Bounds           *ViewportBox           `protobuf:"bytes,10,opt,name=bounds,proto3" json:"bounds,omitempty"`
+	ChildRefs        []string               `protobuf:"bytes,11,rep,name=child_refs,json=childRefs,proto3" json:"child_refs,omitempty"`
+	Depth            uint32                 `protobuf:"varint,12,opt,name=depth,proto3" json:"depth,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *AccessibilityNode) Reset() {
+	*x = AccessibilityNode{}
+	mi := &file_browser_v1_browser_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccessibilityNode) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccessibilityNode) ProtoMessage() {}
+
+func (x *AccessibilityNode) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccessibilityNode.ProtoReflect.Descriptor instead.
+func (*AccessibilityNode) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *AccessibilityNode) GetRefId() string {
+	if x != nil {
+		return x.RefId
+	}
+	return ""
+}
+
+func (x *AccessibilityNode) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *AccessibilityNode) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AccessibilityNode) GetValue() string {
+	if x != nil {
+		return x.Value
+	}
+	return ""
+}
+
+func (x *AccessibilityNode) GetDescription() string {
+	if x != nil {
+		return x.Description
+	}
+	return ""
+}
+
+func (x *AccessibilityNode) GetBackendDomNodeId() int64 {
+	if x != nil {
+		return x.BackendDomNodeId
+	}
+	return 0
+}
+
+func (x *AccessibilityNode) GetFocusable() bool {
+	if x != nil {
+		return x.Focusable
+	}
+	return false
+}
+
+func (x *AccessibilityNode) GetFocused() bool {
+	if x != nil {
+		return x.Focused
+	}
+	return false
+}
+
+func (x *AccessibilityNode) GetDisabled() bool {
+	if x != nil {
+		return x.Disabled
+	}
+	return false
+}
+
+func (x *AccessibilityNode) GetBounds() *ViewportBox {
+	if x != nil {
+		return x.Bounds
+	}
+	return nil
+}
+
+func (x *AccessibilityNode) GetChildRefs() []string {
+	if x != nil {
+		return x.ChildRefs
+	}
+	return nil
+}
+
+func (x *AccessibilityNode) GetDepth() uint32 {
+	if x != nil {
+		return x.Depth
+	}
+	return 0
+}
+
+type AnnotatedElement struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	MarkId        uint32                 `protobuf:"varint,1,opt,name=mark_id,json=markId,proto3" json:"mark_id,omitempty"`
+	RefId         string                 `protobuf:"bytes,2,opt,name=ref_id,json=refId,proto3" json:"ref_id,omitempty"`
+	Tag           string                 `protobuf:"bytes,3,opt,name=tag,proto3" json:"tag,omitempty"`
+	Role          string                 `protobuf:"bytes,4,opt,name=role,proto3" json:"role,omitempty"`
+	Name          string                 `protobuf:"bytes,5,opt,name=name,proto3" json:"name,omitempty"`
+	Selector      string                 `protobuf:"bytes,6,opt,name=selector,proto3" json:"selector,omitempty"`
+	Href          string                 `protobuf:"bytes,7,opt,name=href,proto3" json:"href,omitempty"`
+	InputType     string                 `protobuf:"bytes,8,opt,name=input_type,json=inputType,proto3" json:"input_type,omitempty"`
+	Bounds        *ViewportBox           `protobuf:"bytes,9,opt,name=bounds,proto3" json:"bounds,omitempty"`
+	Interactive   bool                   `protobuf:"varint,10,opt,name=interactive,proto3" json:"interactive,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AnnotatedElement) Reset() {
+	*x = AnnotatedElement{}
+	mi := &file_browser_v1_browser_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnnotatedElement) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnnotatedElement) ProtoMessage() {}
+
+func (x *AnnotatedElement) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnnotatedElement.ProtoReflect.Descriptor instead.
+func (*AnnotatedElement) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *AnnotatedElement) GetMarkId() uint32 {
+	if x != nil {
+		return x.MarkId
+	}
+	return 0
+}
+
+func (x *AnnotatedElement) GetRefId() string {
+	if x != nil {
+		return x.RefId
+	}
+	return ""
+}
+
+func (x *AnnotatedElement) GetTag() string {
+	if x != nil {
+		return x.Tag
+	}
+	return ""
+}
+
+func (x *AnnotatedElement) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *AnnotatedElement) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *AnnotatedElement) GetSelector() string {
+	if x != nil {
+		return x.Selector
+	}
+	return ""
+}
+
+func (x *AnnotatedElement) GetHref() string {
+	if x != nil {
+		return x.Href
+	}
+	return ""
+}
+
+func (x *AnnotatedElement) GetInputType() string {
+	if x != nil {
+		return x.InputType
+	}
+	return ""
+}
+
+func (x *AnnotatedElement) GetBounds() *ViewportBox {
+	if x != nil {
+		return x.Bounds
+	}
+	return nil
+}
+
+func (x *AnnotatedElement) GetInteractive() bool {
+	if x != nil {
+		return x.Interactive
+	}
+	return false
+}
+
+type AccessibilityTreeRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	MaxNodes      uint32                 `protobuf:"varint,3,opt,name=max_nodes,json=maxNodes,proto3" json:"max_nodes,omitempty"`
+	MaxDepth      uint32                 `protobuf:"varint,4,opt,name=max_depth,json=maxDepth,proto3" json:"max_depth,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccessibilityTreeRequest) Reset() {
+	*x = AccessibilityTreeRequest{}
+	mi := &file_browser_v1_browser_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccessibilityTreeRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccessibilityTreeRequest) ProtoMessage() {}
+
+func (x *AccessibilityTreeRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccessibilityTreeRequest.ProtoReflect.Descriptor instead.
+func (*AccessibilityTreeRequest) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *AccessibilityTreeRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *AccessibilityTreeRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *AccessibilityTreeRequest) GetMaxNodes() uint32 {
+	if x != nil {
+		return x.MaxNodes
+	}
+	return 0
+}
+
+func (x *AccessibilityTreeRequest) GetMaxDepth() uint32 {
+	if x != nil {
+		return x.MaxDepth
+	}
+	return 0
+}
+
+type AccessibilityTreeResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Url           string                 `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
+	Title         string                 `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
+	Nodes         []*AccessibilityNode   `protobuf:"bytes,3,rep,name=nodes,proto3" json:"nodes,omitempty"`
+	Truncated     bool                   `protobuf:"varint,4,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	Error         *commonv1.ErrorDetail  `protobuf:"bytes,5,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AccessibilityTreeResponse) Reset() {
+	*x = AccessibilityTreeResponse{}
+	mi := &file_browser_v1_browser_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AccessibilityTreeResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AccessibilityTreeResponse) ProtoMessage() {}
+
+func (x *AccessibilityTreeResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AccessibilityTreeResponse.ProtoReflect.Descriptor instead.
+func (*AccessibilityTreeResponse) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *AccessibilityTreeResponse) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *AccessibilityTreeResponse) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *AccessibilityTreeResponse) GetNodes() []*AccessibilityNode {
+	if x != nil {
+		return x.Nodes
+	}
+	return nil
+}
+
+func (x *AccessibilityTreeResponse) GetTruncated() bool {
+	if x != nil {
+		return x.Truncated
+	}
+	return false
+}
+
+func (x *AccessibilityTreeResponse) GetError() *commonv1.ErrorDetail {
+	if x != nil {
+		return x.Error
+	}
+	return nil
+}
+
+type AnnotatedViewRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Fence          *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	SessionId      string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	IncludeOverlay bool                   `protobuf:"varint,3,opt,name=include_overlay,json=includeOverlay,proto3" json:"include_overlay,omitempty"`
+	MaxElements    uint32                 `protobuf:"varint,4,opt,name=max_elements,json=maxElements,proto3" json:"max_elements,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AnnotatedViewRequest) Reset() {
+	*x = AnnotatedViewRequest{}
+	mi := &file_browser_v1_browser_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnnotatedViewRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnnotatedViewRequest) ProtoMessage() {}
+
+func (x *AnnotatedViewRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnnotatedViewRequest.ProtoReflect.Descriptor instead.
+func (*AnnotatedViewRequest) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *AnnotatedViewRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *AnnotatedViewRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *AnnotatedViewRequest) GetIncludeOverlay() bool {
+	if x != nil {
+		return x.IncludeOverlay
+	}
+	return false
+}
+
+func (x *AnnotatedViewRequest) GetMaxElements() uint32 {
+	if x != nil {
+		return x.MaxElements
+	}
+	return 0
+}
+
+type AnnotatedViewResponse struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Url            string                 `protobuf:"bytes,1,opt,name=url,proto3" json:"url,omitempty"`
+	Title          string                 `protobuf:"bytes,2,opt,name=title,proto3" json:"title,omitempty"`
+	MimeType       string                 `protobuf:"bytes,3,opt,name=mime_type,json=mimeType,proto3" json:"mime_type,omitempty"`
+	ScreenshotData []byte                 `protobuf:"bytes,4,opt,name=screenshot_data,json=screenshotData,proto3" json:"screenshot_data,omitempty"`
+	ViewportWidth  int32                  `protobuf:"varint,5,opt,name=viewport_width,json=viewportWidth,proto3" json:"viewport_width,omitempty"`
+	ViewportHeight int32                  `protobuf:"varint,6,opt,name=viewport_height,json=viewportHeight,proto3" json:"viewport_height,omitempty"`
+	Elements       []*AnnotatedElement    `protobuf:"bytes,7,rep,name=elements,proto3" json:"elements,omitempty"`
+	AxSummary      []*AccessibilityNode   `protobuf:"bytes,8,rep,name=ax_summary,json=axSummary,proto3" json:"ax_summary,omitempty"`
+	Error          *commonv1.ErrorDetail  `protobuf:"bytes,9,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *AnnotatedViewResponse) Reset() {
+	*x = AnnotatedViewResponse{}
+	mi := &file_browser_v1_browser_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AnnotatedViewResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AnnotatedViewResponse) ProtoMessage() {}
+
+func (x *AnnotatedViewResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AnnotatedViewResponse.ProtoReflect.Descriptor instead.
+func (*AnnotatedViewResponse) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *AnnotatedViewResponse) GetUrl() string {
+	if x != nil {
+		return x.Url
+	}
+	return ""
+}
+
+func (x *AnnotatedViewResponse) GetTitle() string {
+	if x != nil {
+		return x.Title
+	}
+	return ""
+}
+
+func (x *AnnotatedViewResponse) GetMimeType() string {
+	if x != nil {
+		return x.MimeType
+	}
+	return ""
+}
+
+func (x *AnnotatedViewResponse) GetScreenshotData() []byte {
+	if x != nil {
+		return x.ScreenshotData
+	}
+	return nil
+}
+
+func (x *AnnotatedViewResponse) GetViewportWidth() int32 {
+	if x != nil {
+		return x.ViewportWidth
+	}
+	return 0
+}
+
+func (x *AnnotatedViewResponse) GetViewportHeight() int32 {
+	if x != nil {
+		return x.ViewportHeight
+	}
+	return 0
+}
+
+func (x *AnnotatedViewResponse) GetElements() []*AnnotatedElement {
+	if x != nil {
+		return x.Elements
+	}
+	return nil
+}
+
+func (x *AnnotatedViewResponse) GetAxSummary() []*AccessibilityNode {
+	if x != nil {
+		return x.AxSummary
+	}
+	return nil
+}
+
+func (x *AnnotatedViewResponse) GetError() *commonv1.ErrorDetail {
+	if x != nil {
+		return x.Error
+	}
+	return nil
+}
+
+type RefActionRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	RefId         string                 `protobuf:"bytes,3,opt,name=ref_id,json=refId,proto3" json:"ref_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RefActionRequest) Reset() {
+	*x = RefActionRequest{}
+	mi := &file_browser_v1_browser_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RefActionRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RefActionRequest) ProtoMessage() {}
+
+func (x *RefActionRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RefActionRequest.ProtoReflect.Descriptor instead.
+func (*RefActionRequest) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *RefActionRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *RefActionRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *RefActionRequest) GetRefId() string {
+	if x != nil {
+		return x.RefId
+	}
+	return ""
+}
+
+type TypeRefRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	RefId         string                 `protobuf:"bytes,3,opt,name=ref_id,json=refId,proto3" json:"ref_id,omitempty"`
+	Text          string                 `protobuf:"bytes,4,opt,name=text,proto3" json:"text,omitempty"`
+	ClearFirst    bool                   `protobuf:"varint,5,opt,name=clear_first,json=clearFirst,proto3" json:"clear_first,omitempty"`
+	PressEnter    bool                   `protobuf:"varint,6,opt,name=press_enter,json=pressEnter,proto3" json:"press_enter,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TypeRefRequest) Reset() {
+	*x = TypeRefRequest{}
+	mi := &file_browser_v1_browser_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TypeRefRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TypeRefRequest) ProtoMessage() {}
+
+func (x *TypeRefRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TypeRefRequest.ProtoReflect.Descriptor instead.
+func (*TypeRefRequest) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *TypeRefRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *TypeRefRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *TypeRefRequest) GetRefId() string {
+	if x != nil {
+		return x.RefId
+	}
+	return ""
+}
+
+func (x *TypeRefRequest) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *TypeRefRequest) GetClearFirst() bool {
+	if x != nil {
+		return x.ClearFirst
+	}
+	return false
+}
+
+func (x *TypeRefRequest) GetPressEnter() bool {
+	if x != nil {
+		return x.PressEnter
+	}
+	return false
+}
+
+type CoordinateClickRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	X             int32                  `protobuf:"varint,3,opt,name=x,proto3" json:"x,omitempty"`
+	Y             int32                  `protobuf:"varint,4,opt,name=y,proto3" json:"y,omitempty"`
+	Button        MouseButton            `protobuf:"varint,5,opt,name=button,proto3,enum=deepseek.browser.v1.MouseButton" json:"button,omitempty"`
+	ClickCount    uint32                 `protobuf:"varint,6,opt,name=click_count,json=clickCount,proto3" json:"click_count,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CoordinateClickRequest) Reset() {
+	*x = CoordinateClickRequest{}
+	mi := &file_browser_v1_browser_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CoordinateClickRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CoordinateClickRequest) ProtoMessage() {}
+
+func (x *CoordinateClickRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CoordinateClickRequest.ProtoReflect.Descriptor instead.
+func (*CoordinateClickRequest) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *CoordinateClickRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *CoordinateClickRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *CoordinateClickRequest) GetX() int32 {
+	if x != nil {
+		return x.X
+	}
+	return 0
+}
+
+func (x *CoordinateClickRequest) GetY() int32 {
+	if x != nil {
+		return x.Y
+	}
+	return 0
+}
+
+func (x *CoordinateClickRequest) GetButton() MouseButton {
+	if x != nil {
+		return x.Button
+	}
+	return MouseButton_MOUSE_BUTTON_UNSPECIFIED
+}
+
+func (x *CoordinateClickRequest) GetClickCount() uint32 {
+	if x != nil {
+		return x.ClickCount
+	}
+	return 0
+}
+
+type PressKeyRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Key           string                 `protobuf:"bytes,3,opt,name=key,proto3" json:"key,omitempty"`
+	Ctrl          bool                   `protobuf:"varint,4,opt,name=ctrl,proto3" json:"ctrl,omitempty"`
+	Alt           bool                   `protobuf:"varint,5,opt,name=alt,proto3" json:"alt,omitempty"`
+	Shift         bool                   `protobuf:"varint,6,opt,name=shift,proto3" json:"shift,omitempty"`
+	Meta          bool                   `protobuf:"varint,7,opt,name=meta,proto3" json:"meta,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PressKeyRequest) Reset() {
+	*x = PressKeyRequest{}
+	mi := &file_browser_v1_browser_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PressKeyRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PressKeyRequest) ProtoMessage() {}
+
+func (x *PressKeyRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PressKeyRequest.ProtoReflect.Descriptor instead.
+func (*PressKeyRequest) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *PressKeyRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *PressKeyRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *PressKeyRequest) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *PressKeyRequest) GetCtrl() bool {
+	if x != nil {
+		return x.Ctrl
+	}
+	return false
+}
+
+func (x *PressKeyRequest) GetAlt() bool {
+	if x != nil {
+		return x.Alt
+	}
+	return false
+}
+
+func (x *PressKeyRequest) GetShift() bool {
+	if x != nil {
+		return x.Shift
+	}
+	return false
+}
+
+func (x *PressKeyRequest) GetMeta() bool {
+	if x != nil {
+		return x.Meta
+	}
+	return false
+}
+
+type WaitForSelectorRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	SessionId     string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Selector      string                 `protobuf:"bytes,3,opt,name=selector,proto3" json:"selector,omitempty"`
+	TimeoutMs     uint32                 `protobuf:"varint,4,opt,name=timeout_ms,json=timeoutMs,proto3" json:"timeout_ms,omitempty"`
+	Visible       bool                   `protobuf:"varint,5,opt,name=visible,proto3" json:"visible,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *WaitForSelectorRequest) Reset() {
+	*x = WaitForSelectorRequest{}
+	mi := &file_browser_v1_browser_proto_msgTypes[32]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WaitForSelectorRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WaitForSelectorRequest) ProtoMessage() {}
+
+func (x *WaitForSelectorRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_browser_v1_browser_proto_msgTypes[32]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WaitForSelectorRequest.ProtoReflect.Descriptor instead.
+func (*WaitForSelectorRequest) Descriptor() ([]byte, []int) {
+	return file_browser_v1_browser_proto_rawDescGZIP(), []int{32}
+}
+
+func (x *WaitForSelectorRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *WaitForSelectorRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *WaitForSelectorRequest) GetSelector() string {
+	if x != nil {
+		return x.Selector
+	}
+	return ""
+}
+
+func (x *WaitForSelectorRequest) GetTimeoutMs() uint32 {
+	if x != nil {
+		return x.TimeoutMs
+	}
+	return 0
+}
+
+func (x *WaitForSelectorRequest) GetVisible() bool {
+	if x != nil {
+		return x.Visible
+	}
+	return false
+}
+
 var File_browser_v1_browser_proto protoreflect.FileDescriptor
 
 const file_browser_v1_browser_proto_rawDesc = "" +
 	"\n" +
 	"\x18browser/v1/browser.proto\x12\x13deepseek.browser.v1\x1a\x16common/v1/common.proto\"F\n" +
 	"\rStatusRequest\x125\n" +
-	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\"\xcb\x01\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\"\x9d\x03\n" +
 	"\x0eStatusResponse\x12\x1c\n" +
 	"\tavailable\x18\x01 \x01(\bR\tavailable\x12\x1f\n" +
 	"\vengine_kind\x18\x02 \x01(\tR\n" +
 	"engineKind\x12+\n" +
 	"\x11chromium_revision\x18\x03 \x01(\tR\x10chromiumRevision\x12\x16\n" +
 	"\x06reason\x18\x04 \x01(\tR\x06reason\x125\n" +
-	"\x05error\x18\x05 \x01(\v2\x1f.deepseek.common.v1.ErrorDetailR\x05error\"r\n" +
+	"\x05error\x18\x05 \x01(\v2\x1f.deepseek.common.v1.ErrorDetailR\x05error\x12!\n" +
+	"\fsandbox_mode\x18\x06 \x01(\tR\vsandboxMode\x12)\n" +
+	"\x10sandbox_enforced\x18\a \x01(\bR\x0fsandboxEnforced\x12-\n" +
+	"\x12container_detected\x18\b \x01(\bR\x11containerDetected\x12)\n" +
+	"\x10userns_available\x18\t \x01(\bR\x0fusernsAvailable\x12(\n" +
+	"\x10dev_shm_disabled\x18\n" +
+	" \x01(\bR\x0edevShmDisabled\"r\n" +
 	"\x04Page\x12\x10\n" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12\x14\n" +
 	"\x05title\x18\x02 \x01(\tR\x05title\x12\x12\n" +
@@ -1453,7 +2584,115 @@ const file_browser_v1_browser_proto_rawDesc = "" +
 	"session_id\x18\x02 \x01(\tR\tsessionId\"e\n" +
 	"\x14CloseSessionResponse\x12\x16\n" +
 	"\x06closed\x18\x01 \x01(\bR\x06closed\x125\n" +
-	"\x05error\x18\x02 \x01(\v2\x1f.deepseek.common.v1.ErrorDetailR\x05error2\xd1\a\n" +
+	"\x05error\x18\x02 \x01(\v2\x1f.deepseek.common.v1.ErrorDetailR\x05error\"W\n" +
+	"\vViewportBox\x12\f\n" +
+	"\x01x\x18\x01 \x01(\x05R\x01x\x12\f\n" +
+	"\x01y\x18\x02 \x01(\x05R\x01y\x12\x14\n" +
+	"\x05width\x18\x03 \x01(\x05R\x05width\x12\x16\n" +
+	"\x06height\x18\x04 \x01(\x05R\x06height\"\xfc\x02\n" +
+	"\x11AccessibilityNode\x12\x15\n" +
+	"\x06ref_id\x18\x01 \x01(\tR\x05refId\x12\x12\n" +
+	"\x04role\x18\x02 \x01(\tR\x04role\x12\x12\n" +
+	"\x04name\x18\x03 \x01(\tR\x04name\x12\x14\n" +
+	"\x05value\x18\x04 \x01(\tR\x05value\x12 \n" +
+	"\vdescription\x18\x05 \x01(\tR\vdescription\x12-\n" +
+	"\x13backend_dom_node_id\x18\x06 \x01(\x03R\x10backendDomNodeId\x12\x1c\n" +
+	"\tfocusable\x18\a \x01(\bR\tfocusable\x12\x18\n" +
+	"\afocused\x18\b \x01(\bR\afocused\x12\x1a\n" +
+	"\bdisabled\x18\t \x01(\bR\bdisabled\x128\n" +
+	"\x06bounds\x18\n" +
+	" \x01(\v2 .deepseek.browser.v1.ViewportBoxR\x06bounds\x12\x1d\n" +
+	"\n" +
+	"child_refs\x18\v \x03(\tR\tchildRefs\x12\x14\n" +
+	"\x05depth\x18\f \x01(\rR\x05depth\"\xa7\x02\n" +
+	"\x10AnnotatedElement\x12\x17\n" +
+	"\amark_id\x18\x01 \x01(\rR\x06markId\x12\x15\n" +
+	"\x06ref_id\x18\x02 \x01(\tR\x05refId\x12\x10\n" +
+	"\x03tag\x18\x03 \x01(\tR\x03tag\x12\x12\n" +
+	"\x04role\x18\x04 \x01(\tR\x04role\x12\x12\n" +
+	"\x04name\x18\x05 \x01(\tR\x04name\x12\x1a\n" +
+	"\bselector\x18\x06 \x01(\tR\bselector\x12\x12\n" +
+	"\x04href\x18\a \x01(\tR\x04href\x12\x1d\n" +
+	"\n" +
+	"input_type\x18\b \x01(\tR\tinputType\x128\n" +
+	"\x06bounds\x18\t \x01(\v2 .deepseek.browser.v1.ViewportBoxR\x06bounds\x12 \n" +
+	"\vinteractive\x18\n" +
+	" \x01(\bR\vinteractive\"\xaa\x01\n" +
+	"\x18AccessibilityTreeRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x1b\n" +
+	"\tmax_nodes\x18\x03 \x01(\rR\bmaxNodes\x12\x1b\n" +
+	"\tmax_depth\x18\x04 \x01(\rR\bmaxDepth\"\xd6\x01\n" +
+	"\x19AccessibilityTreeResponse\x12\x10\n" +
+	"\x03url\x18\x01 \x01(\tR\x03url\x12\x14\n" +
+	"\x05title\x18\x02 \x01(\tR\x05title\x12<\n" +
+	"\x05nodes\x18\x03 \x03(\v2&.deepseek.browser.v1.AccessibilityNodeR\x05nodes\x12\x1c\n" +
+	"\ttruncated\x18\x04 \x01(\bR\ttruncated\x125\n" +
+	"\x05error\x18\x05 \x01(\v2\x1f.deepseek.common.v1.ErrorDetailR\x05error\"\xb8\x01\n" +
+	"\x14AnnotatedViewRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12'\n" +
+	"\x0finclude_overlay\x18\x03 \x01(\bR\x0eincludeOverlay\x12!\n" +
+	"\fmax_elements\x18\x04 \x01(\rR\vmaxElements\"\x96\x03\n" +
+	"\x15AnnotatedViewResponse\x12\x10\n" +
+	"\x03url\x18\x01 \x01(\tR\x03url\x12\x14\n" +
+	"\x05title\x18\x02 \x01(\tR\x05title\x12\x1b\n" +
+	"\tmime_type\x18\x03 \x01(\tR\bmimeType\x12'\n" +
+	"\x0fscreenshot_data\x18\x04 \x01(\fR\x0escreenshotData\x12%\n" +
+	"\x0eviewport_width\x18\x05 \x01(\x05R\rviewportWidth\x12'\n" +
+	"\x0fviewport_height\x18\x06 \x01(\x05R\x0eviewportHeight\x12A\n" +
+	"\belements\x18\a \x03(\v2%.deepseek.browser.v1.AnnotatedElementR\belements\x12E\n" +
+	"\n" +
+	"ax_summary\x18\b \x03(\v2&.deepseek.browser.v1.AccessibilityNodeR\taxSummary\x125\n" +
+	"\x05error\x18\t \x01(\v2\x1f.deepseek.common.v1.ErrorDetailR\x05error\"\x7f\n" +
+	"\x10RefActionRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x15\n" +
+	"\x06ref_id\x18\x03 \x01(\tR\x05refId\"\xd3\x01\n" +
+	"\x0eTypeRefRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x15\n" +
+	"\x06ref_id\x18\x03 \x01(\tR\x05refId\x12\x12\n" +
+	"\x04text\x18\x04 \x01(\tR\x04text\x12\x1f\n" +
+	"\vclear_first\x18\x05 \x01(\bR\n" +
+	"clearFirst\x12\x1f\n" +
+	"\vpress_enter\x18\x06 \x01(\bR\n" +
+	"pressEnter\"\xe5\x01\n" +
+	"\x16CoordinateClickRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12\f\n" +
+	"\x01x\x18\x03 \x01(\x05R\x01x\x12\f\n" +
+	"\x01y\x18\x04 \x01(\x05R\x01y\x128\n" +
+	"\x06button\x18\x05 \x01(\x0e2 .deepseek.browser.v1.MouseButtonR\x06button\x12\x1f\n" +
+	"\vclick_count\x18\x06 \x01(\rR\n" +
+	"clickCount\"\xc9\x01\n" +
+	"\x0fPressKeyRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x10\n" +
+	"\x03key\x18\x03 \x01(\tR\x03key\x12\x12\n" +
+	"\x04ctrl\x18\x04 \x01(\bR\x04ctrl\x12\x10\n" +
+	"\x03alt\x18\x05 \x01(\bR\x03alt\x12\x14\n" +
+	"\x05shift\x18\x06 \x01(\bR\x05shift\x12\x12\n" +
+	"\x04meta\x18\a \x01(\bR\x04meta\"\xc3\x01\n" +
+	"\x16WaitForSelectorRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12\x1a\n" +
+	"\bselector\x18\x03 \x01(\tR\bselector\x12\x1d\n" +
+	"\n" +
+	"timeout_ms\x18\x04 \x01(\rR\ttimeoutMs\x12\x18\n" +
+	"\avisible\x18\x05 \x01(\bR\avisible*s\n" +
+	"\vMouseButton\x12\x1c\n" +
+	"\x18MOUSE_BUTTON_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11MOUSE_BUTTON_LEFT\x10\x01\x12\x16\n" +
+	"\x12MOUSE_BUTTON_RIGHT\x10\x02\x12\x17\n" +
+	"\x13MOUSE_BUTTON_MIDDLE\x10\x032\xfd\f\n" +
 	"\rBrowserEngine\x12Q\n" +
 	"\x06Status\x12\".deepseek.browser.v1.StatusRequest\x1a#.deepseek.browser.v1.StatusResponse\x12Q\n" +
 	"\aOpenUrl\x12#.deepseek.browser.v1.OpenUrlRequest\x1a!.deepseek.browser.v1.PageResponse\x12S\n" +
@@ -1466,7 +2705,14 @@ const file_browser_v1_browser_proto_rawDesc = "" +
 	"\x06Select\x12\".deepseek.browser.v1.SelectRequest\x1a#.deepseek.browser.v1.SelectResponse\x12Q\n" +
 	"\x06Scroll\x12\".deepseek.browser.v1.ScrollRequest\x1a#.deepseek.browser.v1.ActionResponse\x12W\n" +
 	"\bDownload\x12$.deepseek.browser.v1.DownloadRequest\x1a%.deepseek.browser.v1.DownloadResponse\x12c\n" +
-	"\fCloseSession\x12(.deepseek.browser.v1.CloseSessionRequest\x1a).deepseek.browser.v1.CloseSessionResponseBJZHgithub.com/leizd/DeepSeek-Infra/go/internal/protocol/browserv1;browserv1b\x06proto3"
+	"\fCloseSession\x12(.deepseek.browser.v1.CloseSessionRequest\x1a).deepseek.browser.v1.CloseSessionResponse\x12u\n" +
+	"\x14GetAccessibilityTree\x12-.deepseek.browser.v1.AccessibilityTreeRequest\x1a..deepseek.browser.v1.AccessibilityTreeResponse\x12m\n" +
+	"\x14CaptureAnnotatedView\x12).deepseek.browser.v1.AnnotatedViewRequest\x1a*.deepseek.browser.v1.AnnotatedViewResponse\x12V\n" +
+	"\bClickRef\x12%.deepseek.browser.v1.RefActionRequest\x1a#.deepseek.browser.v1.ActionResponse\x12S\n" +
+	"\aTypeRef\x12#.deepseek.browser.v1.TypeRefRequest\x1a#.deepseek.browser.v1.ActionResponse\x12[\n" +
+	"\aClickAt\x12+.deepseek.browser.v1.CoordinateClickRequest\x1a#.deepseek.browser.v1.ActionResponse\x12U\n" +
+	"\bPressKey\x12$.deepseek.browser.v1.PressKeyRequest\x1a#.deepseek.browser.v1.ActionResponse\x12c\n" +
+	"\x0fWaitForSelector\x12+.deepseek.browser.v1.WaitForSelectorRequest\x1a#.deepseek.browser.v1.ActionResponseBJZHgithub.com/leizd/DeepSeek-Infra/go/internal/protocol/browserv1;browserv1b\x06proto3"
 
 var (
 	file_browser_v1_browser_proto_rawDescOnce sync.Once
@@ -1480,81 +2726,124 @@ func file_browser_v1_browser_proto_rawDescGZIP() []byte {
 	return file_browser_v1_browser_proto_rawDescData
 }
 
-var file_browser_v1_browser_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
+var file_browser_v1_browser_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_browser_v1_browser_proto_msgTypes = make([]protoimpl.MessageInfo, 33)
 var file_browser_v1_browser_proto_goTypes = []any{
-	(*StatusRequest)(nil),        // 0: deepseek.browser.v1.StatusRequest
-	(*StatusResponse)(nil),       // 1: deepseek.browser.v1.StatusResponse
-	(*Page)(nil),                 // 2: deepseek.browser.v1.Page
-	(*OpenUrlRequest)(nil),       // 3: deepseek.browser.v1.OpenUrlRequest
-	(*ReadPageRequest)(nil),      // 4: deepseek.browser.v1.ReadPageRequest
-	(*SessionRequest)(nil),       // 5: deepseek.browser.v1.SessionRequest
-	(*SelectorRequest)(nil),      // 6: deepseek.browser.v1.SelectorRequest
-	(*TypeTextRequest)(nil),      // 7: deepseek.browser.v1.TypeTextRequest
-	(*SelectRequest)(nil),        // 8: deepseek.browser.v1.SelectRequest
-	(*ScrollRequest)(nil),        // 9: deepseek.browser.v1.ScrollRequest
-	(*ScreenshotRequest)(nil),    // 10: deepseek.browser.v1.ScreenshotRequest
-	(*DownloadRequest)(nil),      // 11: deepseek.browser.v1.DownloadRequest
-	(*Link)(nil),                 // 12: deepseek.browser.v1.Link
-	(*PageResponse)(nil),         // 13: deepseek.browser.v1.PageResponse
-	(*LinksResponse)(nil),        // 14: deepseek.browser.v1.LinksResponse
-	(*ScreenshotResponse)(nil),   // 15: deepseek.browser.v1.ScreenshotResponse
-	(*SelectResponse)(nil),       // 16: deepseek.browser.v1.SelectResponse
-	(*DownloadResponse)(nil),     // 17: deepseek.browser.v1.DownloadResponse
-	(*ActionResponse)(nil),       // 18: deepseek.browser.v1.ActionResponse
-	(*CloseSessionRequest)(nil),  // 19: deepseek.browser.v1.CloseSessionRequest
-	(*CloseSessionResponse)(nil), // 20: deepseek.browser.v1.CloseSessionResponse
-	(*commonv1.ActionFence)(nil), // 21: deepseek.common.v1.ActionFence
-	(*commonv1.ErrorDetail)(nil), // 22: deepseek.common.v1.ErrorDetail
+	(MouseButton)(0),                  // 0: deepseek.browser.v1.MouseButton
+	(*StatusRequest)(nil),             // 1: deepseek.browser.v1.StatusRequest
+	(*StatusResponse)(nil),            // 2: deepseek.browser.v1.StatusResponse
+	(*Page)(nil),                      // 3: deepseek.browser.v1.Page
+	(*OpenUrlRequest)(nil),            // 4: deepseek.browser.v1.OpenUrlRequest
+	(*ReadPageRequest)(nil),           // 5: deepseek.browser.v1.ReadPageRequest
+	(*SessionRequest)(nil),            // 6: deepseek.browser.v1.SessionRequest
+	(*SelectorRequest)(nil),           // 7: deepseek.browser.v1.SelectorRequest
+	(*TypeTextRequest)(nil),           // 8: deepseek.browser.v1.TypeTextRequest
+	(*SelectRequest)(nil),             // 9: deepseek.browser.v1.SelectRequest
+	(*ScrollRequest)(nil),             // 10: deepseek.browser.v1.ScrollRequest
+	(*ScreenshotRequest)(nil),         // 11: deepseek.browser.v1.ScreenshotRequest
+	(*DownloadRequest)(nil),           // 12: deepseek.browser.v1.DownloadRequest
+	(*Link)(nil),                      // 13: deepseek.browser.v1.Link
+	(*PageResponse)(nil),              // 14: deepseek.browser.v1.PageResponse
+	(*LinksResponse)(nil),             // 15: deepseek.browser.v1.LinksResponse
+	(*ScreenshotResponse)(nil),        // 16: deepseek.browser.v1.ScreenshotResponse
+	(*SelectResponse)(nil),            // 17: deepseek.browser.v1.SelectResponse
+	(*DownloadResponse)(nil),          // 18: deepseek.browser.v1.DownloadResponse
+	(*ActionResponse)(nil),            // 19: deepseek.browser.v1.ActionResponse
+	(*CloseSessionRequest)(nil),       // 20: deepseek.browser.v1.CloseSessionRequest
+	(*CloseSessionResponse)(nil),      // 21: deepseek.browser.v1.CloseSessionResponse
+	(*ViewportBox)(nil),               // 22: deepseek.browser.v1.ViewportBox
+	(*AccessibilityNode)(nil),         // 23: deepseek.browser.v1.AccessibilityNode
+	(*AnnotatedElement)(nil),          // 24: deepseek.browser.v1.AnnotatedElement
+	(*AccessibilityTreeRequest)(nil),  // 25: deepseek.browser.v1.AccessibilityTreeRequest
+	(*AccessibilityTreeResponse)(nil), // 26: deepseek.browser.v1.AccessibilityTreeResponse
+	(*AnnotatedViewRequest)(nil),      // 27: deepseek.browser.v1.AnnotatedViewRequest
+	(*AnnotatedViewResponse)(nil),     // 28: deepseek.browser.v1.AnnotatedViewResponse
+	(*RefActionRequest)(nil),          // 29: deepseek.browser.v1.RefActionRequest
+	(*TypeRefRequest)(nil),            // 30: deepseek.browser.v1.TypeRefRequest
+	(*CoordinateClickRequest)(nil),    // 31: deepseek.browser.v1.CoordinateClickRequest
+	(*PressKeyRequest)(nil),           // 32: deepseek.browser.v1.PressKeyRequest
+	(*WaitForSelectorRequest)(nil),    // 33: deepseek.browser.v1.WaitForSelectorRequest
+	(*commonv1.ActionFence)(nil),      // 34: deepseek.common.v1.ActionFence
+	(*commonv1.ErrorDetail)(nil),      // 35: deepseek.common.v1.ErrorDetail
 }
 var file_browser_v1_browser_proto_depIdxs = []int32{
-	21, // 0: deepseek.browser.v1.StatusRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	22, // 1: deepseek.browser.v1.StatusResponse.error:type_name -> deepseek.common.v1.ErrorDetail
-	21, // 2: deepseek.browser.v1.OpenUrlRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	21, // 3: deepseek.browser.v1.ReadPageRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	21, // 4: deepseek.browser.v1.SessionRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	21, // 5: deepseek.browser.v1.SelectorRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	21, // 6: deepseek.browser.v1.TypeTextRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	21, // 7: deepseek.browser.v1.SelectRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	21, // 8: deepseek.browser.v1.ScrollRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	21, // 9: deepseek.browser.v1.ScreenshotRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	21, // 10: deepseek.browser.v1.DownloadRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	2,  // 11: deepseek.browser.v1.PageResponse.page:type_name -> deepseek.browser.v1.Page
-	22, // 12: deepseek.browser.v1.PageResponse.error:type_name -> deepseek.common.v1.ErrorDetail
-	12, // 13: deepseek.browser.v1.LinksResponse.links:type_name -> deepseek.browser.v1.Link
-	22, // 14: deepseek.browser.v1.LinksResponse.error:type_name -> deepseek.common.v1.ErrorDetail
-	22, // 15: deepseek.browser.v1.ScreenshotResponse.error:type_name -> deepseek.common.v1.ErrorDetail
-	22, // 16: deepseek.browser.v1.SelectResponse.error:type_name -> deepseek.common.v1.ErrorDetail
-	22, // 17: deepseek.browser.v1.DownloadResponse.error:type_name -> deepseek.common.v1.ErrorDetail
-	22, // 18: deepseek.browser.v1.ActionResponse.error:type_name -> deepseek.common.v1.ErrorDetail
-	21, // 19: deepseek.browser.v1.CloseSessionRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	22, // 20: deepseek.browser.v1.CloseSessionResponse.error:type_name -> deepseek.common.v1.ErrorDetail
-	0,  // 21: deepseek.browser.v1.BrowserEngine.Status:input_type -> deepseek.browser.v1.StatusRequest
-	3,  // 22: deepseek.browser.v1.BrowserEngine.OpenUrl:input_type -> deepseek.browser.v1.OpenUrlRequest
-	4,  // 23: deepseek.browser.v1.BrowserEngine.ReadPage:input_type -> deepseek.browser.v1.ReadPageRequest
-	5,  // 24: deepseek.browser.v1.BrowserEngine.ExtractLinks:input_type -> deepseek.browser.v1.SessionRequest
-	10, // 25: deepseek.browser.v1.BrowserEngine.Screenshot:input_type -> deepseek.browser.v1.ScreenshotRequest
-	6,  // 26: deepseek.browser.v1.BrowserEngine.Click:input_type -> deepseek.browser.v1.SelectorRequest
-	7,  // 27: deepseek.browser.v1.BrowserEngine.TypeText:input_type -> deepseek.browser.v1.TypeTextRequest
-	8,  // 28: deepseek.browser.v1.BrowserEngine.Select:input_type -> deepseek.browser.v1.SelectRequest
-	9,  // 29: deepseek.browser.v1.BrowserEngine.Scroll:input_type -> deepseek.browser.v1.ScrollRequest
-	11, // 30: deepseek.browser.v1.BrowserEngine.Download:input_type -> deepseek.browser.v1.DownloadRequest
-	19, // 31: deepseek.browser.v1.BrowserEngine.CloseSession:input_type -> deepseek.browser.v1.CloseSessionRequest
-	1,  // 32: deepseek.browser.v1.BrowserEngine.Status:output_type -> deepseek.browser.v1.StatusResponse
-	13, // 33: deepseek.browser.v1.BrowserEngine.OpenUrl:output_type -> deepseek.browser.v1.PageResponse
-	13, // 34: deepseek.browser.v1.BrowserEngine.ReadPage:output_type -> deepseek.browser.v1.PageResponse
-	14, // 35: deepseek.browser.v1.BrowserEngine.ExtractLinks:output_type -> deepseek.browser.v1.LinksResponse
-	15, // 36: deepseek.browser.v1.BrowserEngine.Screenshot:output_type -> deepseek.browser.v1.ScreenshotResponse
-	18, // 37: deepseek.browser.v1.BrowserEngine.Click:output_type -> deepseek.browser.v1.ActionResponse
-	18, // 38: deepseek.browser.v1.BrowserEngine.TypeText:output_type -> deepseek.browser.v1.ActionResponse
-	16, // 39: deepseek.browser.v1.BrowserEngine.Select:output_type -> deepseek.browser.v1.SelectResponse
-	18, // 40: deepseek.browser.v1.BrowserEngine.Scroll:output_type -> deepseek.browser.v1.ActionResponse
-	17, // 41: deepseek.browser.v1.BrowserEngine.Download:output_type -> deepseek.browser.v1.DownloadResponse
-	20, // 42: deepseek.browser.v1.BrowserEngine.CloseSession:output_type -> deepseek.browser.v1.CloseSessionResponse
-	32, // [32:43] is the sub-list for method output_type
-	21, // [21:32] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	34, // 0: deepseek.browser.v1.StatusRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	35, // 1: deepseek.browser.v1.StatusResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	34, // 2: deepseek.browser.v1.OpenUrlRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 3: deepseek.browser.v1.ReadPageRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 4: deepseek.browser.v1.SessionRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 5: deepseek.browser.v1.SelectorRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 6: deepseek.browser.v1.TypeTextRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 7: deepseek.browser.v1.SelectRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 8: deepseek.browser.v1.ScrollRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 9: deepseek.browser.v1.ScreenshotRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 10: deepseek.browser.v1.DownloadRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	3,  // 11: deepseek.browser.v1.PageResponse.page:type_name -> deepseek.browser.v1.Page
+	35, // 12: deepseek.browser.v1.PageResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	13, // 13: deepseek.browser.v1.LinksResponse.links:type_name -> deepseek.browser.v1.Link
+	35, // 14: deepseek.browser.v1.LinksResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	35, // 15: deepseek.browser.v1.ScreenshotResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	35, // 16: deepseek.browser.v1.SelectResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	35, // 17: deepseek.browser.v1.DownloadResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	35, // 18: deepseek.browser.v1.ActionResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	34, // 19: deepseek.browser.v1.CloseSessionRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	35, // 20: deepseek.browser.v1.CloseSessionResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	22, // 21: deepseek.browser.v1.AccessibilityNode.bounds:type_name -> deepseek.browser.v1.ViewportBox
+	22, // 22: deepseek.browser.v1.AnnotatedElement.bounds:type_name -> deepseek.browser.v1.ViewportBox
+	34, // 23: deepseek.browser.v1.AccessibilityTreeRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	23, // 24: deepseek.browser.v1.AccessibilityTreeResponse.nodes:type_name -> deepseek.browser.v1.AccessibilityNode
+	35, // 25: deepseek.browser.v1.AccessibilityTreeResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	34, // 26: deepseek.browser.v1.AnnotatedViewRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	24, // 27: deepseek.browser.v1.AnnotatedViewResponse.elements:type_name -> deepseek.browser.v1.AnnotatedElement
+	23, // 28: deepseek.browser.v1.AnnotatedViewResponse.ax_summary:type_name -> deepseek.browser.v1.AccessibilityNode
+	35, // 29: deepseek.browser.v1.AnnotatedViewResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	34, // 30: deepseek.browser.v1.RefActionRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 31: deepseek.browser.v1.TypeRefRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 32: deepseek.browser.v1.CoordinateClickRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	0,  // 33: deepseek.browser.v1.CoordinateClickRequest.button:type_name -> deepseek.browser.v1.MouseButton
+	34, // 34: deepseek.browser.v1.PressKeyRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	34, // 35: deepseek.browser.v1.WaitForSelectorRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	1,  // 36: deepseek.browser.v1.BrowserEngine.Status:input_type -> deepseek.browser.v1.StatusRequest
+	4,  // 37: deepseek.browser.v1.BrowserEngine.OpenUrl:input_type -> deepseek.browser.v1.OpenUrlRequest
+	5,  // 38: deepseek.browser.v1.BrowserEngine.ReadPage:input_type -> deepseek.browser.v1.ReadPageRequest
+	6,  // 39: deepseek.browser.v1.BrowserEngine.ExtractLinks:input_type -> deepseek.browser.v1.SessionRequest
+	11, // 40: deepseek.browser.v1.BrowserEngine.Screenshot:input_type -> deepseek.browser.v1.ScreenshotRequest
+	7,  // 41: deepseek.browser.v1.BrowserEngine.Click:input_type -> deepseek.browser.v1.SelectorRequest
+	8,  // 42: deepseek.browser.v1.BrowserEngine.TypeText:input_type -> deepseek.browser.v1.TypeTextRequest
+	9,  // 43: deepseek.browser.v1.BrowserEngine.Select:input_type -> deepseek.browser.v1.SelectRequest
+	10, // 44: deepseek.browser.v1.BrowserEngine.Scroll:input_type -> deepseek.browser.v1.ScrollRequest
+	12, // 45: deepseek.browser.v1.BrowserEngine.Download:input_type -> deepseek.browser.v1.DownloadRequest
+	20, // 46: deepseek.browser.v1.BrowserEngine.CloseSession:input_type -> deepseek.browser.v1.CloseSessionRequest
+	25, // 47: deepseek.browser.v1.BrowserEngine.GetAccessibilityTree:input_type -> deepseek.browser.v1.AccessibilityTreeRequest
+	27, // 48: deepseek.browser.v1.BrowserEngine.CaptureAnnotatedView:input_type -> deepseek.browser.v1.AnnotatedViewRequest
+	29, // 49: deepseek.browser.v1.BrowserEngine.ClickRef:input_type -> deepseek.browser.v1.RefActionRequest
+	30, // 50: deepseek.browser.v1.BrowserEngine.TypeRef:input_type -> deepseek.browser.v1.TypeRefRequest
+	31, // 51: deepseek.browser.v1.BrowserEngine.ClickAt:input_type -> deepseek.browser.v1.CoordinateClickRequest
+	32, // 52: deepseek.browser.v1.BrowserEngine.PressKey:input_type -> deepseek.browser.v1.PressKeyRequest
+	33, // 53: deepseek.browser.v1.BrowserEngine.WaitForSelector:input_type -> deepseek.browser.v1.WaitForSelectorRequest
+	2,  // 54: deepseek.browser.v1.BrowserEngine.Status:output_type -> deepseek.browser.v1.StatusResponse
+	14, // 55: deepseek.browser.v1.BrowserEngine.OpenUrl:output_type -> deepseek.browser.v1.PageResponse
+	14, // 56: deepseek.browser.v1.BrowserEngine.ReadPage:output_type -> deepseek.browser.v1.PageResponse
+	15, // 57: deepseek.browser.v1.BrowserEngine.ExtractLinks:output_type -> deepseek.browser.v1.LinksResponse
+	16, // 58: deepseek.browser.v1.BrowserEngine.Screenshot:output_type -> deepseek.browser.v1.ScreenshotResponse
+	19, // 59: deepseek.browser.v1.BrowserEngine.Click:output_type -> deepseek.browser.v1.ActionResponse
+	19, // 60: deepseek.browser.v1.BrowserEngine.TypeText:output_type -> deepseek.browser.v1.ActionResponse
+	17, // 61: deepseek.browser.v1.BrowserEngine.Select:output_type -> deepseek.browser.v1.SelectResponse
+	19, // 62: deepseek.browser.v1.BrowserEngine.Scroll:output_type -> deepseek.browser.v1.ActionResponse
+	18, // 63: deepseek.browser.v1.BrowserEngine.Download:output_type -> deepseek.browser.v1.DownloadResponse
+	21, // 64: deepseek.browser.v1.BrowserEngine.CloseSession:output_type -> deepseek.browser.v1.CloseSessionResponse
+	26, // 65: deepseek.browser.v1.BrowserEngine.GetAccessibilityTree:output_type -> deepseek.browser.v1.AccessibilityTreeResponse
+	28, // 66: deepseek.browser.v1.BrowserEngine.CaptureAnnotatedView:output_type -> deepseek.browser.v1.AnnotatedViewResponse
+	19, // 67: deepseek.browser.v1.BrowserEngine.ClickRef:output_type -> deepseek.browser.v1.ActionResponse
+	19, // 68: deepseek.browser.v1.BrowserEngine.TypeRef:output_type -> deepseek.browser.v1.ActionResponse
+	19, // 69: deepseek.browser.v1.BrowserEngine.ClickAt:output_type -> deepseek.browser.v1.ActionResponse
+	19, // 70: deepseek.browser.v1.BrowserEngine.PressKey:output_type -> deepseek.browser.v1.ActionResponse
+	19, // 71: deepseek.browser.v1.BrowserEngine.WaitForSelector:output_type -> deepseek.browser.v1.ActionResponse
+	54, // [54:72] is the sub-list for method output_type
+	36, // [36:54] is the sub-list for method input_type
+	36, // [36:36] is the sub-list for extension type_name
+	36, // [36:36] is the sub-list for extension extendee
+	0,  // [0:36] is the sub-list for field type_name
 }
 
 func init() { file_browser_v1_browser_proto_init() }
@@ -1567,13 +2856,14 @@ func file_browser_v1_browser_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_browser_v1_browser_proto_rawDesc), len(file_browser_v1_browser_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   21,
+			NumEnums:      1,
+			NumMessages:   33,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_browser_v1_browser_proto_goTypes,
 		DependencyIndexes: file_browser_v1_browser_proto_depIdxs,
+		EnumInfos:         file_browser_v1_browser_proto_enumTypes,
 		MessageInfos:      file_browser_v1_browser_proto_msgTypes,
 	}.Build()
 	File_browser_v1_browser_proto = out.File

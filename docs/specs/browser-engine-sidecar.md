@@ -6,7 +6,7 @@
 
 > This specification preserves the original browser-engine delivery and evidence contract. Use [Browser](../BROWSER.md) for current configuration and [CI](../../.github/workflows/ci.yml) for current qualification.
 
-- Status: Accepted direction, **stages 1–3 implemented and probe-verified locally**
+- Status: Accepted direction, **stages 1–4 implemented, extended by [ADR-0051](../adr/ADR-0051-durable-coding-computer-use-runtime.md) Computer-Use & non-root container sandbox posture**
 - Date: 2026-09-20
 - Delivery line: after 4.8.0
 - Architecture decision: [ADR-0050](../adr/ADR-0050-browser-engine-sidecar.md)

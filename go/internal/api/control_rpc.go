@@ -93,6 +93,7 @@ func NewControlRPC(control *store.Control, bearer string, health ControlPlaneHea
 	agentv1.RegisterAgentRunControlServer(server, agentRun)
 	agentv1.RegisterAgentRunRecoveryControlServer(server, &agentRunRecoveryService{run: agentRun})
 	agentv1.RegisterAgentNodeControlServer(server, &agentNodeService{run: agentRun})
+	agentv1.RegisterCodingSessionControlServer(server, &codingControlService{control: control, health: health})
 	mediav1.RegisterMediaMutationControlServer(server, &mediaMutationService{control: control, health: health})
 	return server
 }

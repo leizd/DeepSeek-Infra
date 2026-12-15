@@ -1434,6 +1434,7 @@ mod tests {
                 } else {
                     "no browser configured".to_string()
                 },
+                ..Default::default()
             })
         }
 

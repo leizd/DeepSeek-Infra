@@ -335,6 +335,124 @@ async fn the_engine_drives_a_real_browser_through_the_declared_actions() {
 }
 
 #[tokio::test]
+async fn the_engine_supports_computer_use_ax_tree_som_and_input_primitives() {
+    let Some(browser) = browser_path() else {
+        eprintln!(
+            "engine_live: DEEPSEEK_BROWSER_CHROMIUM is unset; \
+             skipping computer-use live test"
+        );
+        return;
+    };
+    let (address, server) = serve_fixtures().await;
+    let base = format!("http://{address}");
+    let profile = TempProfile::new("computer-use");
+    let mut engine = launch(&browser, &profile).await;
+
+    engine
+        .open_url(&format!("{base}/form.html"))
+        .await
+        .expect("navigation must succeed");
+
+    // wait_for_selector succeeds for a visible field and times out cleanly for missing ones.
+    let found = engine
+        .wait_for_selector("#email", 2_000, true)
+        .await
+        .expect("email input should be visible");
+    assert_eq!(found, "#email");
+    let timed_out = engine.wait_for_selector("#does-not-exist", 250, true).await;
+    assert_eq!(
+        timed_out.expect_err("missing selector must time out").code,
+        deepseek_browser::codes::UPSTREAM_TIMEOUT
+    );
+
+    // Accessibility tree returns pruned nodes with deterministic e1..eN refs.
+    let (ax_url, _title, ax_nodes, _truncated) = engine
+        .get_accessibility_tree(100, 8)
+        .await
+        .expect("ax tree");
+    assert_eq!(ax_url, format!("{base}/form.html"));
+    assert!(!ax_nodes.is_empty());
+    assert_eq!(ax_nodes[0].ref_id, "e1");
+
+    // Set-of-Mark capture returns a valid PNG, grounded elements, and leaves zero overlay residue.
+    let view = engine
+        .capture_annotated_view(true, 50)
+        .await
+        .expect("annotated view");
+    assert!(view.screenshot_data.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert!(!view.elements.is_empty());
+    let residue = engine
+        .value("document.getElementById('__deepseek_som_overlay__') === null")
+        .await
+        .expect("check overlay residue");
+    assert_eq!(
+        residue.as_bool(),
+        Some(true),
+        "Set-of-Mark overlay must leave zero DOM residue after capture"
+    );
+
+    // type_ref populates the grounded email field.
+    let email_el = view
+        .elements
+        .iter()
+        .find(|el| el.selector == "#email" || el.tag == "input")
+        .expect("email input must be grounded in SoM elements");
+    engine
+        .type_ref(&email_el.ref_id, "agent@deepseek.local", true, false)
+        .await
+        .expect("type_ref must fill input");
+    let typed = engine
+        .value("document.querySelector('#email').value")
+        .await
+        .expect("read typed value");
+    assert_eq!(typed.as_str(), Some("agent@deepseek.local"));
+
+    // press_key dispatches keyboard events cleanly.
+    engine
+        .press_key("Tab", false, false, false, false)
+        .await
+        .expect("press_key Tab");
+
+    // click_ref follows a link grounded via CaptureAnnotatedView.
+    engine
+        .open_url(&format!("{base}/basic.html"))
+        .await
+        .expect("navigate to basic");
+    let basic_view = engine
+        .capture_annotated_view(false, 50)
+        .await
+        .expect("basic view");
+    let docs_link = basic_view
+        .elements
+        .iter()
+        .find(|el| el.selector == "#docs-link")
+        .expect("#docs-link must be grounded");
+    engine
+        .click_ref(&docs_link.ref_id)
+        .await
+        .expect("click_ref must follow link");
+    let landed = engine.value("location.href").await.expect("location");
+    assert_eq!(
+        landed.as_str(),
+        Some(format!("{base}/download.html").as_str())
+    );
+
+    // click_at exercises coordinate dispatch safely.
+    engine
+        .click_at(
+            10,
+            10,
+            deepseek_protocol::generated::deepseek::browser::v1::MouseButton::Left,
+            1,
+        )
+        .await
+        .expect("click_at");
+
+    engine.close().await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_browser_that_cannot_be_started_is_reported_not_panicked() {
     let profile = TempProfile::new("bad-binary");
     let missing = profile.0.join("no-such-browser");

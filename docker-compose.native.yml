@@ -85,10 +85,15 @@ services:
       DEEPSEEK_BROWSER_CHROMIUM: /usr/bin/chromium
       DEEPSEEK_BROWSER_PROFILE_ROOT: /data/browser-profiles
       DEEPSEEK_BROWSER_DOWNLOAD_ROOT: /data/browser-downloads
-      # Chromium's sandbox needs user namespaces. A container without them has to opt
-      # out with DEEPSEEK_BROWSER_NO_SANDBOX=1 — deliberately set by the operator, and
-      # deliberately not set here, because it is a security decision and not a default
-      # this file should be making (ADR-0050 open review item).
+      # ADR-0051 non-root Chromium sandbox policy: uses packaging/browser/chromium-seccomp.json
+      # to permit unprivileged user namespaces while keeping Chromium's sandbox enforced.
+      # Operators in environments that block userns entirely must explicitly set
+      # DEEPSEEK_BROWSER_NO_SANDBOX=1 (never defaulted here).
+      DEEPSEEK_BROWSER_SANDBOX_MODE: seccomp
+      DEEPSEEK_BROWSER_SECCOMP_PROFILE: packaging/browser/chromium-seccomp.json
+    shm_size: 256mb
+    security_opt:
+      - seccomp=./packaging/browser/chromium-seccomp.json
     volumes:
       - deepseek-browser:/data
     depends_on:

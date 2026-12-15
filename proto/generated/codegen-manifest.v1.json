@@ -3,11 +3,11 @@
   "outputs": [
     {
       "path": "go/internal/protocol/actionv1/action.pb.go",
-      "sha256": "a9f9c942b4c03167388a4871ecbdf0abdec0662b4760ea240b5148a4eb47dbb4"
+      "sha256": "d1266c8d291722928db3f74f766b051e598b26cdc7b524d3e0a80f6d27379ca9"
     },
     {
       "path": "go/internal/protocol/actionv1/action_grpc.pb.go",
-      "sha256": "ff4aec11750fc48a21e125e0a5cbdd8cec4263776a6c95dccfd450779f72dd4c"
+      "sha256": "93fa55d869541228aa9f4dd26b2b567c46aeb484cae16f5f994359c8efaba613"
     },
     {
       "path": "go/internal/protocol/agentv1/a2a.pb.go",
@@ -34,12 +34,20 @@
       "sha256": "00c8d06c97707c9b6a7ec563979769c9003600bd8df919a5cdaeaafba01cb780"
     },
     {
+      "path": "go/internal/protocol/agentv1/coding_agent.pb.go",
+      "sha256": "24275b5b53f1b7394395417f1a0db8aa7c82e603f14d10faa5788e467135ed61"
+    },
+    {
+      "path": "go/internal/protocol/agentv1/coding_agent_grpc.pb.go",
+      "sha256": "26b2e6208c630ac18e5b156467b813d3f527f543dada1b3469d3064c07a80e1f"
+    },
+    {
       "path": "go/internal/protocol/browserv1/browser.pb.go",
-      "sha256": "f37b497104e28ad19b2e9d86b715ed5957ff6693b9d0258fe2c81f958484c247"
+      "sha256": "10d435cf5f925278ea0b8f838e56702c309ab7e7316a6074f94f652290328fc7"
     },
     {
       "path": "go/internal/protocol/browserv1/browser_grpc.pb.go",
-      "sha256": "1953e267d484d27abd7b50552157d2c9d24028447c4585602a5e73714c960c43"
+      "sha256": "f454aca93becf2e2a79b333edb54fe00f64c50dd9a5669873e1bc14f6ef83844"
     },
     {
       "path": "go/internal/protocol/commonv1/common.pb.go",
@@ -83,14 +91,14 @@
     },
     {
       "path": "proto/generated/descriptor.pb",
-      "sha256": "b89137a390927d42147d3fa20201285af118dd4b86a94695c6fc5226ed63fe78"
+      "sha256": "a118b6a64e7f8fa335c82c0dfb30f4e6b5d608479c11a2f14f789c282dca35db"
     }
   ],
   "schema_version": 1,
   "sources": [
     {
       "path": "proto/action/v1/action.proto",
-      "sha256": "2e13fc4b6be04785d4f14a0a94c6cf84490d4855f3d42b01a1ebf0ccde7dd9d8"
+      "sha256": "e76c116ce6bb52c60e2a560e0eb1e24437a6fe3c5d40808690dfc747f32db320"
     },
     {
       "path": "proto/agent/v1/a2a.proto",
@@ -105,8 +113,12 @@
       "sha256": "61e3c5291178b65325a2c18d9622c6e2fb5fcc5d2ac6c819d62b87a95ca74a7a"
     },
     {
+      "path": "proto/agent/v1/coding_agent.proto",
+      "sha256": "545b81eac3ef8eaa75f77cca5debb2717ca391fb7a2b8d165453de5493f199d2"
+    },
+    {
       "path": "proto/browser/v1/browser.proto",
-      "sha256": "293040f1df9bbc2861b3427ba78681d969468fc143fed507281394e8dfb4df76"
+      "sha256": "3336046fedd67d194f65a070a2ab25f07977865d872bf130dbeb9659b0d3dd6d"
     },
     {
       "path": "proto/common/v1/common.proto",

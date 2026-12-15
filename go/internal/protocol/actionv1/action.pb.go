@@ -297,6 +297,188 @@ func (ControlSigningPurpose) EnumDescriptor() ([]byte, []int) {
 	return file_action_v1_action_proto_rawDescGZIP(), []int{4}
 }
 
+// Pluggable OS-level code/shell execution sandbox boundary (ADR-0051).
+// Every call carries an ActionFence and settles ambiguous outcomes as EFFECT_UNKNOWN.
+type SandboxBackendKind int32
+
+const (
+	SandboxBackendKind_SANDBOX_BACKEND_KIND_UNSPECIFIED            SandboxBackendKind = 0
+	SandboxBackendKind_SANDBOX_BACKEND_KIND_AUTO                   SandboxBackendKind = 1
+	SandboxBackendKind_SANDBOX_BACKEND_KIND_LINUX_LANDLOCK         SandboxBackendKind = 2
+	SandboxBackendKind_SANDBOX_BACKEND_KIND_LINUX_BWRAP            SandboxBackendKind = 3
+	SandboxBackendKind_SANDBOX_BACKEND_KIND_WINDOWS_JOB_RESTRICTED SandboxBackendKind = 4
+	SandboxBackendKind_SANDBOX_BACKEND_KIND_MACOS_SEATBELT         SandboxBackendKind = 5
+	SandboxBackendKind_SANDBOX_BACKEND_KIND_CONTAINER              SandboxBackendKind = 6
+	SandboxBackendKind_SANDBOX_BACKEND_KIND_MICROVM                SandboxBackendKind = 7
+	SandboxBackendKind_SANDBOX_BACKEND_KIND_LOCAL_DEV              SandboxBackendKind = 8
+)
+
+// Enum value maps for SandboxBackendKind.
+var (
+	SandboxBackendKind_name = map[int32]string{
+		0: "SANDBOX_BACKEND_KIND_UNSPECIFIED",
+		1: "SANDBOX_BACKEND_KIND_AUTO",
+		2: "SANDBOX_BACKEND_KIND_LINUX_LANDLOCK",
+		3: "SANDBOX_BACKEND_KIND_LINUX_BWRAP",
+		4: "SANDBOX_BACKEND_KIND_WINDOWS_JOB_RESTRICTED",
+		5: "SANDBOX_BACKEND_KIND_MACOS_SEATBELT",
+		6: "SANDBOX_BACKEND_KIND_CONTAINER",
+		7: "SANDBOX_BACKEND_KIND_MICROVM",
+		8: "SANDBOX_BACKEND_KIND_LOCAL_DEV",
+	}
+	SandboxBackendKind_value = map[string]int32{
+		"SANDBOX_BACKEND_KIND_UNSPECIFIED":            0,
+		"SANDBOX_BACKEND_KIND_AUTO":                   1,
+		"SANDBOX_BACKEND_KIND_LINUX_LANDLOCK":         2,
+		"SANDBOX_BACKEND_KIND_LINUX_BWRAP":            3,
+		"SANDBOX_BACKEND_KIND_WINDOWS_JOB_RESTRICTED": 4,
+		"SANDBOX_BACKEND_KIND_MACOS_SEATBELT":         5,
+		"SANDBOX_BACKEND_KIND_CONTAINER":              6,
+		"SANDBOX_BACKEND_KIND_MICROVM":                7,
+		"SANDBOX_BACKEND_KIND_LOCAL_DEV":              8,
+	}
+)
+
+func (x SandboxBackendKind) Enum() *SandboxBackendKind {
+	p := new(SandboxBackendKind)
+	*p = x
+	return p
+}
+
+func (x SandboxBackendKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SandboxBackendKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_action_v1_action_proto_enumTypes[5].Descriptor()
+}
+
+func (SandboxBackendKind) Type() protoreflect.EnumType {
+	return &file_action_v1_action_proto_enumTypes[5]
+}
+
+func (x SandboxBackendKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SandboxBackendKind.Descriptor instead.
+func (SandboxBackendKind) EnumDescriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{5}
+}
+
+type SandboxNetworkMode int32
+
+const (
+	SandboxNetworkMode_SANDBOX_NETWORK_MODE_UNSPECIFIED SandboxNetworkMode = 0
+	SandboxNetworkMode_SANDBOX_NETWORK_MODE_NONE        SandboxNetworkMode = 1
+	SandboxNetworkMode_SANDBOX_NETWORK_MODE_RESTRICTED  SandboxNetworkMode = 2
+	SandboxNetworkMode_SANDBOX_NETWORK_MODE_FULL        SandboxNetworkMode = 3
+)
+
+// Enum value maps for SandboxNetworkMode.
+var (
+	SandboxNetworkMode_name = map[int32]string{
+		0: "SANDBOX_NETWORK_MODE_UNSPECIFIED",
+		1: "SANDBOX_NETWORK_MODE_NONE",
+		2: "SANDBOX_NETWORK_MODE_RESTRICTED",
+		3: "SANDBOX_NETWORK_MODE_FULL",
+	}
+	SandboxNetworkMode_value = map[string]int32{
+		"SANDBOX_NETWORK_MODE_UNSPECIFIED": 0,
+		"SANDBOX_NETWORK_MODE_NONE":        1,
+		"SANDBOX_NETWORK_MODE_RESTRICTED":  2,
+		"SANDBOX_NETWORK_MODE_FULL":        3,
+	}
+)
+
+func (x SandboxNetworkMode) Enum() *SandboxNetworkMode {
+	p := new(SandboxNetworkMode)
+	*p = x
+	return p
+}
+
+func (x SandboxNetworkMode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SandboxNetworkMode) Descriptor() protoreflect.EnumDescriptor {
+	return file_action_v1_action_proto_enumTypes[6].Descriptor()
+}
+
+func (SandboxNetworkMode) Type() protoreflect.EnumType {
+	return &file_action_v1_action_proto_enumTypes[6]
+}
+
+func (x SandboxNetworkMode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SandboxNetworkMode.Descriptor instead.
+func (SandboxNetworkMode) EnumDescriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{6}
+}
+
+type SandboxExecutionStatus int32
+
+const (
+	SandboxExecutionStatus_SANDBOX_EXECUTION_STATUS_UNSPECIFIED    SandboxExecutionStatus = 0
+	SandboxExecutionStatus_SANDBOX_EXECUTION_STATUS_CONFIRMED      SandboxExecutionStatus = 1
+	SandboxExecutionStatus_SANDBOX_EXECUTION_STATUS_FAILED         SandboxExecutionStatus = 2
+	SandboxExecutionStatus_SANDBOX_EXECUTION_STATUS_TIMED_OUT      SandboxExecutionStatus = 3
+	SandboxExecutionStatus_SANDBOX_EXECUTION_STATUS_CANCELLED      SandboxExecutionStatus = 4
+	SandboxExecutionStatus_SANDBOX_EXECUTION_STATUS_EFFECT_UNKNOWN SandboxExecutionStatus = 5
+	SandboxExecutionStatus_SANDBOX_EXECUTION_STATUS_REJECTED       SandboxExecutionStatus = 6
+)
+
+// Enum value maps for SandboxExecutionStatus.
+var (
+	SandboxExecutionStatus_name = map[int32]string{
+		0: "SANDBOX_EXECUTION_STATUS_UNSPECIFIED",
+		1: "SANDBOX_EXECUTION_STATUS_CONFIRMED",
+		2: "SANDBOX_EXECUTION_STATUS_FAILED",
+		3: "SANDBOX_EXECUTION_STATUS_TIMED_OUT",
+		4: "SANDBOX_EXECUTION_STATUS_CANCELLED",
+		5: "SANDBOX_EXECUTION_STATUS_EFFECT_UNKNOWN",
+		6: "SANDBOX_EXECUTION_STATUS_REJECTED",
+	}
+	SandboxExecutionStatus_value = map[string]int32{
+		"SANDBOX_EXECUTION_STATUS_UNSPECIFIED":    0,
+		"SANDBOX_EXECUTION_STATUS_CONFIRMED":      1,
+		"SANDBOX_EXECUTION_STATUS_FAILED":         2,
+		"SANDBOX_EXECUTION_STATUS_TIMED_OUT":      3,
+		"SANDBOX_EXECUTION_STATUS_CANCELLED":      4,
+		"SANDBOX_EXECUTION_STATUS_EFFECT_UNKNOWN": 5,
+		"SANDBOX_EXECUTION_STATUS_REJECTED":       6,
+	}
+)
+
+func (x SandboxExecutionStatus) Enum() *SandboxExecutionStatus {
+	p := new(SandboxExecutionStatus)
+	*p = x
+	return p
+}
+
+func (x SandboxExecutionStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SandboxExecutionStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_action_v1_action_proto_enumTypes[7].Descriptor()
+}
+
+func (SandboxExecutionStatus) Type() protoreflect.EnumType {
+	return &file_action_v1_action_proto_enumTypes[7]
+}
+
+func (x SandboxExecutionStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SandboxExecutionStatus.Descriptor instead.
+func (SandboxExecutionStatus) EnumDescriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{7}
+}
+
 type AdmitCommandRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Kind          CommandKind            `protobuf:"varint,1,opt,name=kind,proto3,enum=deepseek.action.v1.CommandKind" json:"kind,omitempty"`
@@ -1867,6 +2049,906 @@ func (x *NativeOriginState) GetPublication() *NativeOriginPublication {
 	return nil
 }
 
+type SandboxBackendCapability struct {
+	state               protoimpl.MessageState `protogen:"open.v1"`
+	Kind                SandboxBackendKind     `protobuf:"varint,1,opt,name=kind,proto3,enum=deepseek.action.v1.SandboxBackendKind" json:"kind,omitempty"`
+	Available           bool                   `protobuf:"varint,2,opt,name=available,proto3" json:"available,omitempty"`
+	FilesystemIsolated  bool                   `protobuf:"varint,3,opt,name=filesystem_isolated,json=filesystemIsolated,proto3" json:"filesystem_isolated,omitempty"`
+	NetworkIsolated     bool                   `protobuf:"varint,4,opt,name=network_isolated,json=networkIsolated,proto3" json:"network_isolated,omitempty"`
+	ProcessTreeIsolated bool                   `protobuf:"varint,5,opt,name=process_tree_isolated,json=processTreeIsolated,proto3" json:"process_tree_isolated,omitempty"`
+	Detail              string                 `protobuf:"bytes,6,opt,name=detail,proto3" json:"detail,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
+}
+
+func (x *SandboxBackendCapability) Reset() {
+	*x = SandboxBackendCapability{}
+	mi := &file_action_v1_action_proto_msgTypes[20]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SandboxBackendCapability) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SandboxBackendCapability) ProtoMessage() {}
+
+func (x *SandboxBackendCapability) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[20]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SandboxBackendCapability.ProtoReflect.Descriptor instead.
+func (*SandboxBackendCapability) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{20}
+}
+
+func (x *SandboxBackendCapability) GetKind() SandboxBackendKind {
+	if x != nil {
+		return x.Kind
+	}
+	return SandboxBackendKind_SANDBOX_BACKEND_KIND_UNSPECIFIED
+}
+
+func (x *SandboxBackendCapability) GetAvailable() bool {
+	if x != nil {
+		return x.Available
+	}
+	return false
+}
+
+func (x *SandboxBackendCapability) GetFilesystemIsolated() bool {
+	if x != nil {
+		return x.FilesystemIsolated
+	}
+	return false
+}
+
+func (x *SandboxBackendCapability) GetNetworkIsolated() bool {
+	if x != nil {
+		return x.NetworkIsolated
+	}
+	return false
+}
+
+func (x *SandboxBackendCapability) GetProcessTreeIsolated() bool {
+	if x != nil {
+		return x.ProcessTreeIsolated
+	}
+	return false
+}
+
+func (x *SandboxBackendCapability) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
+}
+
+type ProbeSandboxRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProbeSandboxRequest) Reset() {
+	*x = ProbeSandboxRequest{}
+	mi := &file_action_v1_action_proto_msgTypes[21]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProbeSandboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProbeSandboxRequest) ProtoMessage() {}
+
+func (x *ProbeSandboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[21]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProbeSandboxRequest.ProtoReflect.Descriptor instead.
+func (*ProbeSandboxRequest) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{21}
+}
+
+func (x *ProbeSandboxRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+type ProbeSandboxResponse struct {
+	state              protoimpl.MessageState      `protogen:"open.v1"`
+	HostOs             string                      `protobuf:"bytes,1,opt,name=host_os,json=hostOs,proto3" json:"host_os,omitempty"`
+	HostArch           string                      `protobuf:"bytes,2,opt,name=host_arch,json=hostArch,proto3" json:"host_arch,omitempty"`
+	RecommendedBackend SandboxBackendKind          `protobuf:"varint,3,opt,name=recommended_backend,json=recommendedBackend,proto3,enum=deepseek.action.v1.SandboxBackendKind" json:"recommended_backend,omitempty"`
+	LandlockAbi        uint32                      `protobuf:"varint,4,opt,name=landlock_abi,json=landlockAbi,proto3" json:"landlock_abi,omitempty"`
+	SeccompAvailable   bool                        `protobuf:"varint,5,opt,name=seccomp_available,json=seccompAvailable,proto3" json:"seccomp_available,omitempty"`
+	UsernsAvailable    bool                        `protobuf:"varint,6,opt,name=userns_available,json=usernsAvailable,proto3" json:"userns_available,omitempty"`
+	Backends           []*SandboxBackendCapability `protobuf:"bytes,7,rep,name=backends,proto3" json:"backends,omitempty"`
+	Error              *commonv1.ErrorDetail       `protobuf:"bytes,8,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *ProbeSandboxResponse) Reset() {
+	*x = ProbeSandboxResponse{}
+	mi := &file_action_v1_action_proto_msgTypes[22]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProbeSandboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProbeSandboxResponse) ProtoMessage() {}
+
+func (x *ProbeSandboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[22]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProbeSandboxResponse.ProtoReflect.Descriptor instead.
+func (*ProbeSandboxResponse) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{22}
+}
+
+func (x *ProbeSandboxResponse) GetHostOs() string {
+	if x != nil {
+		return x.HostOs
+	}
+	return ""
+}
+
+func (x *ProbeSandboxResponse) GetHostArch() string {
+	if x != nil {
+		return x.HostArch
+	}
+	return ""
+}
+
+func (x *ProbeSandboxResponse) GetRecommendedBackend() SandboxBackendKind {
+	if x != nil {
+		return x.RecommendedBackend
+	}
+	return SandboxBackendKind_SANDBOX_BACKEND_KIND_UNSPECIFIED
+}
+
+func (x *ProbeSandboxResponse) GetLandlockAbi() uint32 {
+	if x != nil {
+		return x.LandlockAbi
+	}
+	return 0
+}
+
+func (x *ProbeSandboxResponse) GetSeccompAvailable() bool {
+	if x != nil {
+		return x.SeccompAvailable
+	}
+	return false
+}
+
+func (x *ProbeSandboxResponse) GetUsernsAvailable() bool {
+	if x != nil {
+		return x.UsernsAvailable
+	}
+	return false
+}
+
+func (x *ProbeSandboxResponse) GetBackends() []*SandboxBackendCapability {
+	if x != nil {
+		return x.Backends
+	}
+	return nil
+}
+
+func (x *ProbeSandboxResponse) GetError() *commonv1.ErrorDetail {
+	if x != nil {
+		return x.Error
+	}
+	return nil
+}
+
+type SandboxSpec struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	WorkspacePath    string                 `protobuf:"bytes,1,opt,name=workspace_path,json=workspacePath,proto3" json:"workspace_path,omitempty"`
+	ReadOnlyPaths    []string               `protobuf:"bytes,2,rep,name=read_only_paths,json=readOnlyPaths,proto3" json:"read_only_paths,omitempty"`
+	WritablePaths    []string               `protobuf:"bytes,3,rep,name=writable_paths,json=writablePaths,proto3" json:"writable_paths,omitempty"`
+	NetworkMode      SandboxNetworkMode     `protobuf:"varint,4,opt,name=network_mode,json=networkMode,proto3,enum=deepseek.action.v1.SandboxNetworkMode" json:"network_mode,omitempty"`
+	NetworkAllowlist []string               `protobuf:"bytes,5,rep,name=network_allowlist,json=networkAllowlist,proto3" json:"network_allowlist,omitempty"`
+	CpuMillis        uint32                 `protobuf:"varint,6,opt,name=cpu_millis,json=cpuMillis,proto3" json:"cpu_millis,omitempty"`
+	MemoryBytes      uint64                 `protobuf:"varint,7,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	PidsLimit        uint32                 `protobuf:"varint,8,opt,name=pids_limit,json=pidsLimit,proto3" json:"pids_limit,omitempty"`
+	TimeoutSeconds   uint32                 `protobuf:"varint,9,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
+	MaxOutputBytes   uint64                 `protobuf:"varint,10,opt,name=max_output_bytes,json=maxOutputBytes,proto3" json:"max_output_bytes,omitempty"`
+	EnvAllowlist     []string               `protobuf:"bytes,11,rep,name=env_allowlist,json=envAllowlist,proto3" json:"env_allowlist,omitempty"`
+	Backend          SandboxBackendKind     `protobuf:"varint,12,opt,name=backend,proto3,enum=deepseek.action.v1.SandboxBackendKind" json:"backend,omitempty"`
+	ContainerImage   string                 `protobuf:"bytes,13,opt,name=container_image,json=containerImage,proto3" json:"container_image,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SandboxSpec) Reset() {
+	*x = SandboxSpec{}
+	mi := &file_action_v1_action_proto_msgTypes[23]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SandboxSpec) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SandboxSpec) ProtoMessage() {}
+
+func (x *SandboxSpec) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[23]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SandboxSpec.ProtoReflect.Descriptor instead.
+func (*SandboxSpec) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{23}
+}
+
+func (x *SandboxSpec) GetWorkspacePath() string {
+	if x != nil {
+		return x.WorkspacePath
+	}
+	return ""
+}
+
+func (x *SandboxSpec) GetReadOnlyPaths() []string {
+	if x != nil {
+		return x.ReadOnlyPaths
+	}
+	return nil
+}
+
+func (x *SandboxSpec) GetWritablePaths() []string {
+	if x != nil {
+		return x.WritablePaths
+	}
+	return nil
+}
+
+func (x *SandboxSpec) GetNetworkMode() SandboxNetworkMode {
+	if x != nil {
+		return x.NetworkMode
+	}
+	return SandboxNetworkMode_SANDBOX_NETWORK_MODE_UNSPECIFIED
+}
+
+func (x *SandboxSpec) GetNetworkAllowlist() []string {
+	if x != nil {
+		return x.NetworkAllowlist
+	}
+	return nil
+}
+
+func (x *SandboxSpec) GetCpuMillis() uint32 {
+	if x != nil {
+		return x.CpuMillis
+	}
+	return 0
+}
+
+func (x *SandboxSpec) GetMemoryBytes() uint64 {
+	if x != nil {
+		return x.MemoryBytes
+	}
+	return 0
+}
+
+func (x *SandboxSpec) GetPidsLimit() uint32 {
+	if x != nil {
+		return x.PidsLimit
+	}
+	return 0
+}
+
+func (x *SandboxSpec) GetTimeoutSeconds() uint32 {
+	if x != nil {
+		return x.TimeoutSeconds
+	}
+	return 0
+}
+
+func (x *SandboxSpec) GetMaxOutputBytes() uint64 {
+	if x != nil {
+		return x.MaxOutputBytes
+	}
+	return 0
+}
+
+func (x *SandboxSpec) GetEnvAllowlist() []string {
+	if x != nil {
+		return x.EnvAllowlist
+	}
+	return nil
+}
+
+func (x *SandboxSpec) GetBackend() SandboxBackendKind {
+	if x != nil {
+		return x.Backend
+	}
+	return SandboxBackendKind_SANDBOX_BACKEND_KIND_UNSPECIFIED
+}
+
+func (x *SandboxSpec) GetContainerImage() string {
+	if x != nil {
+		return x.ContainerImage
+	}
+	return ""
+}
+
+type ExecuteSandboxRequest struct {
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Fence              *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	OperationId        string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	RunId              string                 `protobuf:"bytes,3,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	Program            string                 `protobuf:"bytes,4,opt,name=program,proto3" json:"program,omitempty"`
+	Args               []string               `protobuf:"bytes,5,rep,name=args,proto3" json:"args,omitempty"`
+	WorkingSubdir      string                 `protobuf:"bytes,6,opt,name=working_subdir,json=workingSubdir,proto3" json:"working_subdir,omitempty"`
+	Spec               *SandboxSpec           `protobuf:"bytes,7,opt,name=spec,proto3" json:"spec,omitempty"`
+	AllowLocalDevOptIn bool                   `protobuf:"varint,8,opt,name=allow_local_dev_opt_in,json=allowLocalDevOptIn,proto3" json:"allow_local_dev_opt_in,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
+}
+
+func (x *ExecuteSandboxRequest) Reset() {
+	*x = ExecuteSandboxRequest{}
+	mi := &file_action_v1_action_proto_msgTypes[24]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExecuteSandboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecuteSandboxRequest) ProtoMessage() {}
+
+func (x *ExecuteSandboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[24]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecuteSandboxRequest.ProtoReflect.Descriptor instead.
+func (*ExecuteSandboxRequest) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{24}
+}
+
+func (x *ExecuteSandboxRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *ExecuteSandboxRequest) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+func (x *ExecuteSandboxRequest) GetRunId() string {
+	if x != nil {
+		return x.RunId
+	}
+	return ""
+}
+
+func (x *ExecuteSandboxRequest) GetProgram() string {
+	if x != nil {
+		return x.Program
+	}
+	return ""
+}
+
+func (x *ExecuteSandboxRequest) GetArgs() []string {
+	if x != nil {
+		return x.Args
+	}
+	return nil
+}
+
+func (x *ExecuteSandboxRequest) GetWorkingSubdir() string {
+	if x != nil {
+		return x.WorkingSubdir
+	}
+	return ""
+}
+
+func (x *ExecuteSandboxRequest) GetSpec() *SandboxSpec {
+	if x != nil {
+		return x.Spec
+	}
+	return nil
+}
+
+func (x *ExecuteSandboxRequest) GetAllowLocalDevOptIn() bool {
+	if x != nil {
+		return x.AllowLocalDevOptIn
+	}
+	return false
+}
+
+type ExecuteSandboxResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Status          SandboxExecutionStatus `protobuf:"varint,1,opt,name=status,proto3,enum=deepseek.action.v1.SandboxExecutionStatus" json:"status,omitempty"`
+	State           commonv1.EffectState   `protobuf:"varint,2,opt,name=state,proto3,enum=deepseek.common.v1.EffectState" json:"state,omitempty"`
+	Fence           *commonv1.ActionFence  `protobuf:"bytes,3,opt,name=fence,proto3" json:"fence,omitempty"`
+	OperationId     string                 `protobuf:"bytes,4,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	BackendUsed     SandboxBackendKind     `protobuf:"varint,5,opt,name=backend_used,json=backendUsed,proto3,enum=deepseek.action.v1.SandboxBackendKind" json:"backend_used,omitempty"`
+	ExitCode        int32                  `protobuf:"varint,6,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	StdoutText      string                 `protobuf:"bytes,7,opt,name=stdout_text,json=stdoutText,proto3" json:"stdout_text,omitempty"`
+	StderrText      string                 `protobuf:"bytes,8,opt,name=stderr_text,json=stderrText,proto3" json:"stderr_text,omitempty"`
+	StdoutTruncated bool                   `protobuf:"varint,9,opt,name=stdout_truncated,json=stdoutTruncated,proto3" json:"stdout_truncated,omitempty"`
+	StderrTruncated bool                   `protobuf:"varint,10,opt,name=stderr_truncated,json=stderrTruncated,proto3" json:"stderr_truncated,omitempty"`
+	DurationMs      uint64                 `protobuf:"varint,11,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
+	StdoutSha256    string                 `protobuf:"bytes,12,opt,name=stdout_sha256,json=stdoutSha256,proto3" json:"stdout_sha256,omitempty"`
+	StderrSha256    string                 `protobuf:"bytes,13,opt,name=stderr_sha256,json=stderrSha256,proto3" json:"stderr_sha256,omitempty"`
+	AlreadyApplied  bool                   `protobuf:"varint,14,opt,name=already_applied,json=alreadyApplied,proto3" json:"already_applied,omitempty"`
+	RedactedHits    uint32                 `protobuf:"varint,15,opt,name=redacted_hits,json=redactedHits,proto3" json:"redacted_hits,omitempty"`
+	Error           *commonv1.ErrorDetail  `protobuf:"bytes,16,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ExecuteSandboxResponse) Reset() {
+	*x = ExecuteSandboxResponse{}
+	mi := &file_action_v1_action_proto_msgTypes[25]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExecuteSandboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecuteSandboxResponse) ProtoMessage() {}
+
+func (x *ExecuteSandboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[25]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecuteSandboxResponse.ProtoReflect.Descriptor instead.
+func (*ExecuteSandboxResponse) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{25}
+}
+
+func (x *ExecuteSandboxResponse) GetStatus() SandboxExecutionStatus {
+	if x != nil {
+		return x.Status
+	}
+	return SandboxExecutionStatus_SANDBOX_EXECUTION_STATUS_UNSPECIFIED
+}
+
+func (x *ExecuteSandboxResponse) GetState() commonv1.EffectState {
+	if x != nil {
+		return x.State
+	}
+	return commonv1.EffectState(0)
+}
+
+func (x *ExecuteSandboxResponse) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *ExecuteSandboxResponse) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+func (x *ExecuteSandboxResponse) GetBackendUsed() SandboxBackendKind {
+	if x != nil {
+		return x.BackendUsed
+	}
+	return SandboxBackendKind_SANDBOX_BACKEND_KIND_UNSPECIFIED
+}
+
+func (x *ExecuteSandboxResponse) GetExitCode() int32 {
+	if x != nil {
+		return x.ExitCode
+	}
+	return 0
+}
+
+func (x *ExecuteSandboxResponse) GetStdoutText() string {
+	if x != nil {
+		return x.StdoutText
+	}
+	return ""
+}
+
+func (x *ExecuteSandboxResponse) GetStderrText() string {
+	if x != nil {
+		return x.StderrText
+	}
+	return ""
+}
+
+func (x *ExecuteSandboxResponse) GetStdoutTruncated() bool {
+	if x != nil {
+		return x.StdoutTruncated
+	}
+	return false
+}
+
+func (x *ExecuteSandboxResponse) GetStderrTruncated() bool {
+	if x != nil {
+		return x.StderrTruncated
+	}
+	return false
+}
+
+func (x *ExecuteSandboxResponse) GetDurationMs() uint64 {
+	if x != nil {
+		return x.DurationMs
+	}
+	return 0
+}
+
+func (x *ExecuteSandboxResponse) GetStdoutSha256() string {
+	if x != nil {
+		return x.StdoutSha256
+	}
+	return ""
+}
+
+func (x *ExecuteSandboxResponse) GetStderrSha256() string {
+	if x != nil {
+		return x.StderrSha256
+	}
+	return ""
+}
+
+func (x *ExecuteSandboxResponse) GetAlreadyApplied() bool {
+	if x != nil {
+		return x.AlreadyApplied
+	}
+	return false
+}
+
+func (x *ExecuteSandboxResponse) GetRedactedHits() uint32 {
+	if x != nil {
+		return x.RedactedHits
+	}
+	return 0
+}
+
+func (x *ExecuteSandboxResponse) GetError() *commonv1.ErrorDetail {
+	if x != nil {
+		return x.Error
+	}
+	return nil
+}
+
+type CancelSandboxRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	OperationId   string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelSandboxRequest) Reset() {
+	*x = CancelSandboxRequest{}
+	mi := &file_action_v1_action_proto_msgTypes[26]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelSandboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelSandboxRequest) ProtoMessage() {}
+
+func (x *CancelSandboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[26]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelSandboxRequest.ProtoReflect.Descriptor instead.
+func (*CancelSandboxRequest) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{26}
+}
+
+func (x *CancelSandboxRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *CancelSandboxRequest) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+type CancelSandboxResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Cancelled     bool                   `protobuf:"varint,1,opt,name=cancelled,proto3" json:"cancelled,omitempty"`
+	Status        SandboxExecutionStatus `protobuf:"varint,2,opt,name=status,proto3,enum=deepseek.action.v1.SandboxExecutionStatus" json:"status,omitempty"`
+	Error         *commonv1.ErrorDetail  `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CancelSandboxResponse) Reset() {
+	*x = CancelSandboxResponse{}
+	mi := &file_action_v1_action_proto_msgTypes[27]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CancelSandboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CancelSandboxResponse) ProtoMessage() {}
+
+func (x *CancelSandboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[27]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CancelSandboxResponse.ProtoReflect.Descriptor instead.
+func (*CancelSandboxResponse) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{27}
+}
+
+func (x *CancelSandboxResponse) GetCancelled() bool {
+	if x != nil {
+		return x.Cancelled
+	}
+	return false
+}
+
+func (x *CancelSandboxResponse) GetStatus() SandboxExecutionStatus {
+	if x != nil {
+		return x.Status
+	}
+	return SandboxExecutionStatus_SANDBOX_EXECUTION_STATUS_UNSPECIFIED
+}
+
+func (x *CancelSandboxResponse) GetError() *commonv1.ErrorDetail {
+	if x != nil {
+		return x.Error
+	}
+	return nil
+}
+
+type QuerySandboxEffectRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	OperationId   string                 `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *QuerySandboxEffectRequest) Reset() {
+	*x = QuerySandboxEffectRequest{}
+	mi := &file_action_v1_action_proto_msgTypes[28]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *QuerySandboxEffectRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*QuerySandboxEffectRequest) ProtoMessage() {}
+
+func (x *QuerySandboxEffectRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[28]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use QuerySandboxEffectRequest.ProtoReflect.Descriptor instead.
+func (*QuerySandboxEffectRequest) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{28}
+}
+
+func (x *QuerySandboxEffectRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *QuerySandboxEffectRequest) GetOperationId() string {
+	if x != nil {
+		return x.OperationId
+	}
+	return ""
+}
+
+type CleanupSandboxRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Fence         *commonv1.ActionFence  `protobuf:"bytes,1,opt,name=fence,proto3" json:"fence,omitempty"`
+	SandboxId     string                 `protobuf:"bytes,2,opt,name=sandbox_id,json=sandboxId,proto3" json:"sandbox_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CleanupSandboxRequest) Reset() {
+	*x = CleanupSandboxRequest{}
+	mi := &file_action_v1_action_proto_msgTypes[29]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CleanupSandboxRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CleanupSandboxRequest) ProtoMessage() {}
+
+func (x *CleanupSandboxRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[29]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CleanupSandboxRequest.ProtoReflect.Descriptor instead.
+func (*CleanupSandboxRequest) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{29}
+}
+
+func (x *CleanupSandboxRequest) GetFence() *commonv1.ActionFence {
+	if x != nil {
+		return x.Fence
+	}
+	return nil
+}
+
+func (x *CleanupSandboxRequest) GetSandboxId() string {
+	if x != nil {
+		return x.SandboxId
+	}
+	return ""
+}
+
+type CleanupSandboxResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Cleaned       bool                   `protobuf:"varint,1,opt,name=cleaned,proto3" json:"cleaned,omitempty"`
+	Error         *commonv1.ErrorDetail  `protobuf:"bytes,2,opt,name=error,proto3" json:"error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CleanupSandboxResponse) Reset() {
+	*x = CleanupSandboxResponse{}
+	mi := &file_action_v1_action_proto_msgTypes[30]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CleanupSandboxResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CleanupSandboxResponse) ProtoMessage() {}
+
+func (x *CleanupSandboxResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_action_v1_action_proto_msgTypes[30]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CleanupSandboxResponse.ProtoReflect.Descriptor instead.
+func (*CleanupSandboxResponse) Descriptor() ([]byte, []int) {
+	return file_action_v1_action_proto_rawDescGZIP(), []int{30}
+}
+
+func (x *CleanupSandboxResponse) GetCleaned() bool {
+	if x != nil {
+		return x.Cleaned
+	}
+	return false
+}
+
+func (x *CleanupSandboxResponse) GetError() *commonv1.ErrorDetail {
+	if x != nil {
+		return x.Error
+	}
+	return nil
+}
+
 var File_action_v1_action_proto protoreflect.FileDescriptor
 
 const file_action_v1_action_proto_rawDesc = "" +
@@ -2008,7 +3090,89 @@ const file_action_v1_action_proto_rawDesc = "" +
 	"\x11NativeOriginState\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12?\n" +
 	"\x06origin\x18\x02 \x01(\v2'.deepseek.action.v1.NativeOriginReceiptR\x06origin\x12M\n" +
-	"\vpublication\x18\x03 \x01(\v2+.deepseek.action.v1.NativeOriginPublicationR\vpublication*\x81\x02\n" +
+	"\vpublication\x18\x03 \x01(\v2+.deepseek.action.v1.NativeOriginPublicationR\vpublication\"\x9c\x02\n" +
+	"\x18SandboxBackendCapability\x12:\n" +
+	"\x04kind\x18\x01 \x01(\x0e2&.deepseek.action.v1.SandboxBackendKindR\x04kind\x12\x1c\n" +
+	"\tavailable\x18\x02 \x01(\bR\tavailable\x12/\n" +
+	"\x13filesystem_isolated\x18\x03 \x01(\bR\x12filesystemIsolated\x12)\n" +
+	"\x10network_isolated\x18\x04 \x01(\bR\x0fnetworkIsolated\x122\n" +
+	"\x15process_tree_isolated\x18\x05 \x01(\bR\x13processTreeIsolated\x12\x16\n" +
+	"\x06detail\x18\x06 \x01(\tR\x06detail\"L\n" +
+	"\x13ProbeSandboxRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\"\xa1\x03\n" +
+	"\x14ProbeSandboxResponse\x12\x17\n" +
+	"\ahost_os\x18\x01 \x01(\tR\x06hostOs\x12\x1b\n" +
+	"\thost_arch\x18\x02 \x01(\tR\bhostArch\x12W\n" +
+	"\x13recommended_backend\x18\x03 \x01(\x0e2&.deepseek.action.v1.SandboxBackendKindR\x12recommendedBackend\x12!\n" +
+	"\flandlock_abi\x18\x04 \x01(\rR\vlandlockAbi\x12+\n" +
+	"\x11seccomp_available\x18\x05 \x01(\bR\x10seccompAvailable\x12)\n" +
+	"\x10userns_available\x18\x06 \x01(\bR\x0fusernsAvailable\x12H\n" +
+	"\bbackends\x18\a \x03(\v2,.deepseek.action.v1.SandboxBackendCapabilityR\bbackends\x125\n" +
+	"\x05error\x18\b \x01(\v2\x1f.deepseek.common.v1.ErrorDetailR\x05error\"\xbf\x04\n" +
+	"\vSandboxSpec\x12%\n" +
+	"\x0eworkspace_path\x18\x01 \x01(\tR\rworkspacePath\x12&\n" +
+	"\x0fread_only_paths\x18\x02 \x03(\tR\rreadOnlyPaths\x12%\n" +
+	"\x0ewritable_paths\x18\x03 \x03(\tR\rwritablePaths\x12I\n" +
+	"\fnetwork_mode\x18\x04 \x01(\x0e2&.deepseek.action.v1.SandboxNetworkModeR\vnetworkMode\x12+\n" +
+	"\x11network_allowlist\x18\x05 \x03(\tR\x10networkAllowlist\x12\x1d\n" +
+	"\n" +
+	"cpu_millis\x18\x06 \x01(\rR\tcpuMillis\x12!\n" +
+	"\fmemory_bytes\x18\a \x01(\x04R\vmemoryBytes\x12\x1d\n" +
+	"\n" +
+	"pids_limit\x18\b \x01(\rR\tpidsLimit\x12'\n" +
+	"\x0ftimeout_seconds\x18\t \x01(\rR\x0etimeoutSeconds\x12(\n" +
+	"\x10max_output_bytes\x18\n" +
+	" \x01(\x04R\x0emaxOutputBytes\x12#\n" +
+	"\renv_allowlist\x18\v \x03(\tR\fenvAllowlist\x12@\n" +
+	"\abackend\x18\f \x01(\x0e2&.deepseek.action.v1.SandboxBackendKindR\abackend\x12'\n" +
+	"\x0fcontainer_image\x18\r \x01(\tR\x0econtainerImage\"\xc6\x02\n" +
+	"\x15ExecuteSandboxRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12!\n" +
+	"\foperation_id\x18\x02 \x01(\tR\voperationId\x12\x15\n" +
+	"\x06run_id\x18\x03 \x01(\tR\x05runId\x12\x18\n" +
+	"\aprogram\x18\x04 \x01(\tR\aprogram\x12\x12\n" +
+	"\x04args\x18\x05 \x03(\tR\x04args\x12%\n" +
+	"\x0eworking_subdir\x18\x06 \x01(\tR\rworkingSubdir\x123\n" +
+	"\x04spec\x18\a \x01(\v2\x1f.deepseek.action.v1.SandboxSpecR\x04spec\x122\n" +
+	"\x16allow_local_dev_opt_in\x18\b \x01(\bR\x12allowLocalDevOptIn\"\xdd\x05\n" +
+	"\x16ExecuteSandboxResponse\x12B\n" +
+	"\x06status\x18\x01 \x01(\x0e2*.deepseek.action.v1.SandboxExecutionStatusR\x06status\x125\n" +
+	"\x05state\x18\x02 \x01(\x0e2\x1f.deepseek.common.v1.EffectStateR\x05state\x125\n" +
+	"\x05fence\x18\x03 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12!\n" +
+	"\foperation_id\x18\x04 \x01(\tR\voperationId\x12I\n" +
+	"\fbackend_used\x18\x05 \x01(\x0e2&.deepseek.action.v1.SandboxBackendKindR\vbackendUsed\x12\x1b\n" +
+	"\texit_code\x18\x06 \x01(\x05R\bexitCode\x12\x1f\n" +
+	"\vstdout_text\x18\a \x01(\tR\n" +
+	"stdoutText\x12\x1f\n" +
+	"\vstderr_text\x18\b \x01(\tR\n" +
+	"stderrText\x12)\n" +
+	"\x10stdout_truncated\x18\t \x01(\bR\x0fstdoutTruncated\x12)\n" +
+	"\x10stderr_truncated\x18\n" +
+	" \x01(\bR\x0fstderrTruncated\x12\x1f\n" +
+	"\vduration_ms\x18\v \x01(\x04R\n" +
+	"durationMs\x12#\n" +
+	"\rstdout_sha256\x18\f \x01(\tR\fstdoutSha256\x12#\n" +
+	"\rstderr_sha256\x18\r \x01(\tR\fstderrSha256\x12'\n" +
+	"\x0falready_applied\x18\x0e \x01(\bR\x0ealreadyApplied\x12#\n" +
+	"\rredacted_hits\x18\x0f \x01(\rR\fredactedHits\x125\n" +
+	"\x05error\x18\x10 \x01(\v2\x1f.deepseek.common.v1.ErrorDetailR\x05error\"p\n" +
+	"\x14CancelSandboxRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12!\n" +
+	"\foperation_id\x18\x02 \x01(\tR\voperationId\"\xb0\x01\n" +
+	"\x15CancelSandboxResponse\x12\x1c\n" +
+	"\tcancelled\x18\x01 \x01(\bR\tcancelled\x12B\n" +
+	"\x06status\x18\x02 \x01(\x0e2*.deepseek.action.v1.SandboxExecutionStatusR\x06status\x125\n" +
+	"\x05error\x18\x03 \x01(\v2\x1f.deepseek.common.v1.ErrorDetailR\x05error\"u\n" +
+	"\x19QuerySandboxEffectRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12!\n" +
+	"\foperation_id\x18\x02 \x01(\tR\voperationId\"m\n" +
+	"\x15CleanupSandboxRequest\x125\n" +
+	"\x05fence\x18\x01 \x01(\v2\x1f.deepseek.common.v1.ActionFenceR\x05fence\x12\x1d\n" +
+	"\n" +
+	"sandbox_id\x18\x02 \x01(\tR\tsandboxId\"i\n" +
+	"\x16CleanupSandboxResponse\x12\x18\n" +
+	"\acleaned\x18\x01 \x01(\bR\acleaned\x125\n" +
+	"\x05error\x18\x02 \x01(\v2\x1f.deepseek.common.v1.ErrorDetailR\x05error*\x81\x02\n" +
 	"\vCommandKind\x12\x1c\n" +
 	"\x18COMMAND_KIND_UNSPECIFIED\x10\x00\x12\x1f\n" +
 	"\x1bCOMMAND_KIND_EXECUTE_BACKUP\x10\x01\x12 \n" +
@@ -2037,7 +3201,30 @@ const file_action_v1_action_proto_rawDesc = "" +
 	"%CONTROL_SIGNING_PURPOSE_INSTALL_EPOCH\x10\x01\x12'\n" +
 	"#CONTROL_SIGNING_PURPOSE_STORAGE_PUT\x10\x02\x12+\n" +
 	"'CONTROL_SIGNING_PURPOSE_AGENT_EXECUTION\x10\x03\x12/\n" +
-	"+CONTROL_SIGNING_PURPOSE_AGENT_INSTALL_EPOCH\x10\x042\xb4\x04\n" +
+	"+CONTROL_SIGNING_PURPOSE_AGENT_INSTALL_EPOCH\x10\x04*\xec\x02\n" +
+	"\x12SandboxBackendKind\x12$\n" +
+	" SANDBOX_BACKEND_KIND_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19SANDBOX_BACKEND_KIND_AUTO\x10\x01\x12'\n" +
+	"#SANDBOX_BACKEND_KIND_LINUX_LANDLOCK\x10\x02\x12$\n" +
+	" SANDBOX_BACKEND_KIND_LINUX_BWRAP\x10\x03\x12/\n" +
+	"+SANDBOX_BACKEND_KIND_WINDOWS_JOB_RESTRICTED\x10\x04\x12'\n" +
+	"#SANDBOX_BACKEND_KIND_MACOS_SEATBELT\x10\x05\x12\"\n" +
+	"\x1eSANDBOX_BACKEND_KIND_CONTAINER\x10\x06\x12 \n" +
+	"\x1cSANDBOX_BACKEND_KIND_MICROVM\x10\a\x12\"\n" +
+	"\x1eSANDBOX_BACKEND_KIND_LOCAL_DEV\x10\b*\x9d\x01\n" +
+	"\x12SandboxNetworkMode\x12$\n" +
+	" SANDBOX_NETWORK_MODE_UNSPECIFIED\x10\x00\x12\x1d\n" +
+	"\x19SANDBOX_NETWORK_MODE_NONE\x10\x01\x12#\n" +
+	"\x1fSANDBOX_NETWORK_MODE_RESTRICTED\x10\x02\x12\x1d\n" +
+	"\x19SANDBOX_NETWORK_MODE_FULL\x10\x03*\xb3\x02\n" +
+	"\x16SandboxExecutionStatus\x12(\n" +
+	"$SANDBOX_EXECUTION_STATUS_UNSPECIFIED\x10\x00\x12&\n" +
+	"\"SANDBOX_EXECUTION_STATUS_CONFIRMED\x10\x01\x12#\n" +
+	"\x1fSANDBOX_EXECUTION_STATUS_FAILED\x10\x02\x12&\n" +
+	"\"SANDBOX_EXECUTION_STATUS_TIMED_OUT\x10\x03\x12&\n" +
+	"\"SANDBOX_EXECUTION_STATUS_CANCELLED\x10\x04\x12+\n" +
+	"'SANDBOX_EXECUTION_STATUS_EFFECT_UNKNOWN\x10\x05\x12%\n" +
+	"!SANDBOX_EXECUTION_STATUS_REJECTED\x10\x062\xb4\x04\n" +
 	"\x06Worker\x12a\n" +
 	"\fAdmitCommand\x12'.deepseek.action.v1.AdmitCommandRequest\x1a(.deepseek.action.v1.AdmitCommandResponse\x12W\n" +
 	"\vQueryEffect\x12&.deepseek.action.v1.QueryEffectRequest\x1a .deepseek.action.v1.EffectResult\x12\x88\x01\n" +
@@ -2051,7 +3238,13 @@ const file_action_v1_action_proto_rawDesc = "" +
 	"GetBinding\x12/.deepseek.action.v1.ControlSignerBindingRequest\x1a0.deepseek.action.v1.ControlSignerBindingResponse2\xd3\x01\n" +
 	"\x13NativeOriginCustody\x12Z\n" +
 	"\x04Read\x12+.deepseek.action.v1.ReadNativeOriginRequest\x1a%.deepseek.action.v1.NativeOriginState\x12`\n" +
-	"\aPublish\x12..deepseek.action.v1.PublishNativeOriginRequest\x1a%.deepseek.action.v1.NativeOriginStateBHZFgithub.com/leizd/DeepSeek-Infra/go/internal/protocol/actionv1;actionv1b\x06proto3"
+	"\aPublish\x12..deepseek.action.v1.PublishNativeOriginRequest\x1a%.deepseek.action.v1.NativeOriginState2\x9b\x04\n" +
+	"\rSandboxWorker\x12a\n" +
+	"\fProbeSandbox\x12'.deepseek.action.v1.ProbeSandboxRequest\x1a(.deepseek.action.v1.ProbeSandboxResponse\x12g\n" +
+	"\x0eExecuteSandbox\x12).deepseek.action.v1.ExecuteSandboxRequest\x1a*.deepseek.action.v1.ExecuteSandboxResponse\x12d\n" +
+	"\rCancelSandbox\x12(.deepseek.action.v1.CancelSandboxRequest\x1a).deepseek.action.v1.CancelSandboxResponse\x12o\n" +
+	"\x12QuerySandboxEffect\x12-.deepseek.action.v1.QuerySandboxEffectRequest\x1a*.deepseek.action.v1.ExecuteSandboxResponse\x12g\n" +
+	"\x0eCleanupSandbox\x12).deepseek.action.v1.CleanupSandboxRequest\x1a*.deepseek.action.v1.CleanupSandboxResponseBHZFgithub.com/leizd/DeepSeek-Infra/go/internal/protocol/actionv1;actionv1b\x06proto3"
 
 var (
 	file_action_v1_action_proto_rawDescOnce sync.Once
@@ -2065,96 +3258,140 @@ func file_action_v1_action_proto_rawDescGZIP() []byte {
 	return file_action_v1_action_proto_rawDescData
 }
 
-var file_action_v1_action_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_action_v1_action_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_action_v1_action_proto_enumTypes = make([]protoimpl.EnumInfo, 8)
+var file_action_v1_action_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_action_v1_action_proto_goTypes = []any{
 	(CommandKind)(0),                          // 0: deepseek.action.v1.CommandKind
 	(AdmitStatus)(0),                          // 1: deepseek.action.v1.AdmitStatus
 	(StorageMutationStatus)(0),                // 2: deepseek.action.v1.StorageMutationStatus
 	(StorageConditionType)(0),                 // 3: deepseek.action.v1.StorageConditionType
 	(ControlSigningPurpose)(0),                // 4: deepseek.action.v1.ControlSigningPurpose
-	(*AdmitCommandRequest)(nil),               // 5: deepseek.action.v1.AdmitCommandRequest
-	(*AdmitCommandResponse)(nil),              // 6: deepseek.action.v1.AdmitCommandResponse
-	(*QueryEffectRequest)(nil),                // 7: deepseek.action.v1.QueryEffectRequest
-	(*EffectResult)(nil),                      // 8: deepseek.action.v1.EffectResult
-	(*InstallAuthoritativeEpochRequest)(nil),  // 9: deepseek.action.v1.InstallAuthoritativeEpochRequest
-	(*InstallAuthoritativeEpochResponse)(nil), // 10: deepseek.action.v1.InstallAuthoritativeEpochResponse
-	(*StoragePrecondition)(nil),               // 11: deepseek.action.v1.StoragePrecondition
-	(*StorageMutationRequest)(nil),            // 12: deepseek.action.v1.StorageMutationRequest
-	(*StorageMutationResponse)(nil),           // 13: deepseek.action.v1.StorageMutationResponse
-	(*QueryStorageEffectRequest)(nil),         // 14: deepseek.action.v1.QueryStorageEffectRequest
-	(*SignControlRequest)(nil),                // 15: deepseek.action.v1.SignControlRequest
-	(*SignControlResponse)(nil),               // 16: deepseek.action.v1.SignControlResponse
-	(*ControlSignerBindingRequest)(nil),       // 17: deepseek.action.v1.ControlSignerBindingRequest
-	(*ControlSignerBindingResponse)(nil),      // 18: deepseek.action.v1.ControlSignerBindingResponse
-	(*NativeOriginEvidence)(nil),              // 19: deepseek.action.v1.NativeOriginEvidence
-	(*NativeOriginReceipt)(nil),               // 20: deepseek.action.v1.NativeOriginReceipt
-	(*NativeOriginPublication)(nil),           // 21: deepseek.action.v1.NativeOriginPublication
-	(*ReadNativeOriginRequest)(nil),           // 22: deepseek.action.v1.ReadNativeOriginRequest
-	(*PublishNativeOriginRequest)(nil),        // 23: deepseek.action.v1.PublishNativeOriginRequest
-	(*NativeOriginState)(nil),                 // 24: deepseek.action.v1.NativeOriginState
-	(*commonv1.ActionFence)(nil),              // 25: deepseek.common.v1.ActionFence
-	(commonv1.EffectState)(0),                 // 26: deepseek.common.v1.EffectState
-	(*commonv1.ErrorDetail)(nil),              // 27: deepseek.common.v1.ErrorDetail
-	(*agentv1.AgentRunExecutionClaim)(nil),    // 28: deepseek.agent.v1.AgentRunExecutionClaim
+	(SandboxBackendKind)(0),                   // 5: deepseek.action.v1.SandboxBackendKind
+	(SandboxNetworkMode)(0),                   // 6: deepseek.action.v1.SandboxNetworkMode
+	(SandboxExecutionStatus)(0),               // 7: deepseek.action.v1.SandboxExecutionStatus
+	(*AdmitCommandRequest)(nil),               // 8: deepseek.action.v1.AdmitCommandRequest
+	(*AdmitCommandResponse)(nil),              // 9: deepseek.action.v1.AdmitCommandResponse
+	(*QueryEffectRequest)(nil),                // 10: deepseek.action.v1.QueryEffectRequest
+	(*EffectResult)(nil),                      // 11: deepseek.action.v1.EffectResult
+	(*InstallAuthoritativeEpochRequest)(nil),  // 12: deepseek.action.v1.InstallAuthoritativeEpochRequest
+	(*InstallAuthoritativeEpochResponse)(nil), // 13: deepseek.action.v1.InstallAuthoritativeEpochResponse
+	(*StoragePrecondition)(nil),               // 14: deepseek.action.v1.StoragePrecondition
+	(*StorageMutationRequest)(nil),            // 15: deepseek.action.v1.StorageMutationRequest
+	(*StorageMutationResponse)(nil),           // 16: deepseek.action.v1.StorageMutationResponse
+	(*QueryStorageEffectRequest)(nil),         // 17: deepseek.action.v1.QueryStorageEffectRequest
+	(*SignControlRequest)(nil),                // 18: deepseek.action.v1.SignControlRequest
+	(*SignControlResponse)(nil),               // 19: deepseek.action.v1.SignControlResponse
+	(*ControlSignerBindingRequest)(nil),       // 20: deepseek.action.v1.ControlSignerBindingRequest
+	(*ControlSignerBindingResponse)(nil),      // 21: deepseek.action.v1.ControlSignerBindingResponse
+	(*NativeOriginEvidence)(nil),              // 22: deepseek.action.v1.NativeOriginEvidence
+	(*NativeOriginReceipt)(nil),               // 23: deepseek.action.v1.NativeOriginReceipt
+	(*NativeOriginPublication)(nil),           // 24: deepseek.action.v1.NativeOriginPublication
+	(*ReadNativeOriginRequest)(nil),           // 25: deepseek.action.v1.ReadNativeOriginRequest
+	(*PublishNativeOriginRequest)(nil),        // 26: deepseek.action.v1.PublishNativeOriginRequest
+	(*NativeOriginState)(nil),                 // 27: deepseek.action.v1.NativeOriginState
+	(*SandboxBackendCapability)(nil),          // 28: deepseek.action.v1.SandboxBackendCapability
+	(*ProbeSandboxRequest)(nil),               // 29: deepseek.action.v1.ProbeSandboxRequest
+	(*ProbeSandboxResponse)(nil),              // 30: deepseek.action.v1.ProbeSandboxResponse
+	(*SandboxSpec)(nil),                       // 31: deepseek.action.v1.SandboxSpec
+	(*ExecuteSandboxRequest)(nil),             // 32: deepseek.action.v1.ExecuteSandboxRequest
+	(*ExecuteSandboxResponse)(nil),            // 33: deepseek.action.v1.ExecuteSandboxResponse
+	(*CancelSandboxRequest)(nil),              // 34: deepseek.action.v1.CancelSandboxRequest
+	(*CancelSandboxResponse)(nil),             // 35: deepseek.action.v1.CancelSandboxResponse
+	(*QuerySandboxEffectRequest)(nil),         // 36: deepseek.action.v1.QuerySandboxEffectRequest
+	(*CleanupSandboxRequest)(nil),             // 37: deepseek.action.v1.CleanupSandboxRequest
+	(*CleanupSandboxResponse)(nil),            // 38: deepseek.action.v1.CleanupSandboxResponse
+	(*commonv1.ActionFence)(nil),              // 39: deepseek.common.v1.ActionFence
+	(commonv1.EffectState)(0),                 // 40: deepseek.common.v1.EffectState
+	(*commonv1.ErrorDetail)(nil),              // 41: deepseek.common.v1.ErrorDetail
+	(*agentv1.AgentRunExecutionClaim)(nil),    // 42: deepseek.agent.v1.AgentRunExecutionClaim
 }
 var file_action_v1_action_proto_depIdxs = []int32{
 	0,  // 0: deepseek.action.v1.AdmitCommandRequest.kind:type_name -> deepseek.action.v1.CommandKind
-	25, // 1: deepseek.action.v1.AdmitCommandRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	39, // 1: deepseek.action.v1.AdmitCommandRequest.fence:type_name -> deepseek.common.v1.ActionFence
 	1,  // 2: deepseek.action.v1.AdmitCommandResponse.status:type_name -> deepseek.action.v1.AdmitStatus
-	26, // 3: deepseek.action.v1.AdmitCommandResponse.state:type_name -> deepseek.common.v1.EffectState
-	27, // 4: deepseek.action.v1.AdmitCommandResponse.error:type_name -> deepseek.common.v1.ErrorDetail
-	25, // 5: deepseek.action.v1.QueryEffectRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	25, // 6: deepseek.action.v1.EffectResult.fence:type_name -> deepseek.common.v1.ActionFence
-	26, // 7: deepseek.action.v1.EffectResult.state:type_name -> deepseek.common.v1.EffectState
-	27, // 8: deepseek.action.v1.EffectResult.error:type_name -> deepseek.common.v1.ErrorDetail
-	25, // 9: deepseek.action.v1.InstallAuthoritativeEpochRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	40, // 3: deepseek.action.v1.AdmitCommandResponse.state:type_name -> deepseek.common.v1.EffectState
+	41, // 4: deepseek.action.v1.AdmitCommandResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	39, // 5: deepseek.action.v1.QueryEffectRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	39, // 6: deepseek.action.v1.EffectResult.fence:type_name -> deepseek.common.v1.ActionFence
+	40, // 7: deepseek.action.v1.EffectResult.state:type_name -> deepseek.common.v1.EffectState
+	41, // 8: deepseek.action.v1.EffectResult.error:type_name -> deepseek.common.v1.ErrorDetail
+	39, // 9: deepseek.action.v1.InstallAuthoritativeEpochRequest.fence:type_name -> deepseek.common.v1.ActionFence
 	1,  // 10: deepseek.action.v1.InstallAuthoritativeEpochResponse.status:type_name -> deepseek.action.v1.AdmitStatus
-	25, // 11: deepseek.action.v1.InstallAuthoritativeEpochResponse.fence:type_name -> deepseek.common.v1.ActionFence
-	27, // 12: deepseek.action.v1.InstallAuthoritativeEpochResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	39, // 11: deepseek.action.v1.InstallAuthoritativeEpochResponse.fence:type_name -> deepseek.common.v1.ActionFence
+	41, // 12: deepseek.action.v1.InstallAuthoritativeEpochResponse.error:type_name -> deepseek.common.v1.ErrorDetail
 	3,  // 13: deepseek.action.v1.StoragePrecondition.condition_type:type_name -> deepseek.action.v1.StorageConditionType
-	25, // 14: deepseek.action.v1.StorageMutationRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	11, // 15: deepseek.action.v1.StorageMutationRequest.precondition:type_name -> deepseek.action.v1.StoragePrecondition
+	39, // 14: deepseek.action.v1.StorageMutationRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	14, // 15: deepseek.action.v1.StorageMutationRequest.precondition:type_name -> deepseek.action.v1.StoragePrecondition
 	2,  // 16: deepseek.action.v1.StorageMutationResponse.status:type_name -> deepseek.action.v1.StorageMutationStatus
-	26, // 17: deepseek.action.v1.StorageMutationResponse.state:type_name -> deepseek.common.v1.EffectState
-	25, // 18: deepseek.action.v1.StorageMutationResponse.fence:type_name -> deepseek.common.v1.ActionFence
-	27, // 19: deepseek.action.v1.StorageMutationResponse.error:type_name -> deepseek.common.v1.ErrorDetail
-	25, // 20: deepseek.action.v1.QueryStorageEffectRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	40, // 17: deepseek.action.v1.StorageMutationResponse.state:type_name -> deepseek.common.v1.EffectState
+	39, // 18: deepseek.action.v1.StorageMutationResponse.fence:type_name -> deepseek.common.v1.ActionFence
+	41, // 19: deepseek.action.v1.StorageMutationResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	39, // 20: deepseek.action.v1.QueryStorageEffectRequest.fence:type_name -> deepseek.common.v1.ActionFence
 	4,  // 21: deepseek.action.v1.SignControlRequest.purpose:type_name -> deepseek.action.v1.ControlSigningPurpose
-	25, // 22: deepseek.action.v1.SignControlRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	12, // 23: deepseek.action.v1.SignControlRequest.storage_intent:type_name -> deepseek.action.v1.StorageMutationRequest
-	28, // 24: deepseek.action.v1.SignControlRequest.agent_intent:type_name -> deepseek.agent.v1.AgentRunExecutionClaim
-	25, // 25: deepseek.action.v1.SignControlResponse.fence:type_name -> deepseek.common.v1.ActionFence
-	25, // 26: deepseek.action.v1.NativeOriginEvidence.fence:type_name -> deepseek.common.v1.ActionFence
-	19, // 27: deepseek.action.v1.NativeOriginReceipt.evidence:type_name -> deepseek.action.v1.NativeOriginEvidence
-	25, // 28: deepseek.action.v1.NativeOriginPublication.fence:type_name -> deepseek.common.v1.ActionFence
-	25, // 29: deepseek.action.v1.ReadNativeOriginRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	25, // 30: deepseek.action.v1.PublishNativeOriginRequest.fence:type_name -> deepseek.common.v1.ActionFence
-	20, // 31: deepseek.action.v1.NativeOriginState.origin:type_name -> deepseek.action.v1.NativeOriginReceipt
-	21, // 32: deepseek.action.v1.NativeOriginState.publication:type_name -> deepseek.action.v1.NativeOriginPublication
-	5,  // 33: deepseek.action.v1.Worker.AdmitCommand:input_type -> deepseek.action.v1.AdmitCommandRequest
-	7,  // 34: deepseek.action.v1.Worker.QueryEffect:input_type -> deepseek.action.v1.QueryEffectRequest
-	9,  // 35: deepseek.action.v1.Worker.InstallAuthoritativeEpoch:input_type -> deepseek.action.v1.InstallAuthoritativeEpochRequest
-	12, // 36: deepseek.action.v1.Worker.ExecuteStorageMutation:input_type -> deepseek.action.v1.StorageMutationRequest
-	14, // 37: deepseek.action.v1.Worker.QueryStorageEffect:input_type -> deepseek.action.v1.QueryStorageEffectRequest
-	15, // 38: deepseek.action.v1.ControlSigner.SignControl:input_type -> deepseek.action.v1.SignControlRequest
-	17, // 39: deepseek.action.v1.ControlSignerBootstrap.GetBinding:input_type -> deepseek.action.v1.ControlSignerBindingRequest
-	22, // 40: deepseek.action.v1.NativeOriginCustody.Read:input_type -> deepseek.action.v1.ReadNativeOriginRequest
-	23, // 41: deepseek.action.v1.NativeOriginCustody.Publish:input_type -> deepseek.action.v1.PublishNativeOriginRequest
-	6,  // 42: deepseek.action.v1.Worker.AdmitCommand:output_type -> deepseek.action.v1.AdmitCommandResponse
-	8,  // 43: deepseek.action.v1.Worker.QueryEffect:output_type -> deepseek.action.v1.EffectResult
-	10, // 44: deepseek.action.v1.Worker.InstallAuthoritativeEpoch:output_type -> deepseek.action.v1.InstallAuthoritativeEpochResponse
-	13, // 45: deepseek.action.v1.Worker.ExecuteStorageMutation:output_type -> deepseek.action.v1.StorageMutationResponse
-	13, // 46: deepseek.action.v1.Worker.QueryStorageEffect:output_type -> deepseek.action.v1.StorageMutationResponse
-	16, // 47: deepseek.action.v1.ControlSigner.SignControl:output_type -> deepseek.action.v1.SignControlResponse
-	18, // 48: deepseek.action.v1.ControlSignerBootstrap.GetBinding:output_type -> deepseek.action.v1.ControlSignerBindingResponse
-	24, // 49: deepseek.action.v1.NativeOriginCustody.Read:output_type -> deepseek.action.v1.NativeOriginState
-	24, // 50: deepseek.action.v1.NativeOriginCustody.Publish:output_type -> deepseek.action.v1.NativeOriginState
-	42, // [42:51] is the sub-list for method output_type
-	33, // [33:42] is the sub-list for method input_type
-	33, // [33:33] is the sub-list for extension type_name
-	33, // [33:33] is the sub-list for extension extendee
-	0,  // [0:33] is the sub-list for field type_name
+	39, // 22: deepseek.action.v1.SignControlRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	15, // 23: deepseek.action.v1.SignControlRequest.storage_intent:type_name -> deepseek.action.v1.StorageMutationRequest
+	42, // 24: deepseek.action.v1.SignControlRequest.agent_intent:type_name -> deepseek.agent.v1.AgentRunExecutionClaim
+	39, // 25: deepseek.action.v1.SignControlResponse.fence:type_name -> deepseek.common.v1.ActionFence
+	39, // 26: deepseek.action.v1.NativeOriginEvidence.fence:type_name -> deepseek.common.v1.ActionFence
+	22, // 27: deepseek.action.v1.NativeOriginReceipt.evidence:type_name -> deepseek.action.v1.NativeOriginEvidence
+	39, // 28: deepseek.action.v1.NativeOriginPublication.fence:type_name -> deepseek.common.v1.ActionFence
+	39, // 29: deepseek.action.v1.ReadNativeOriginRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	39, // 30: deepseek.action.v1.PublishNativeOriginRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	23, // 31: deepseek.action.v1.NativeOriginState.origin:type_name -> deepseek.action.v1.NativeOriginReceipt
+	24, // 32: deepseek.action.v1.NativeOriginState.publication:type_name -> deepseek.action.v1.NativeOriginPublication
+	5,  // 33: deepseek.action.v1.SandboxBackendCapability.kind:type_name -> deepseek.action.v1.SandboxBackendKind
+	39, // 34: deepseek.action.v1.ProbeSandboxRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	5,  // 35: deepseek.action.v1.ProbeSandboxResponse.recommended_backend:type_name -> deepseek.action.v1.SandboxBackendKind
+	28, // 36: deepseek.action.v1.ProbeSandboxResponse.backends:type_name -> deepseek.action.v1.SandboxBackendCapability
+	41, // 37: deepseek.action.v1.ProbeSandboxResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	6,  // 38: deepseek.action.v1.SandboxSpec.network_mode:type_name -> deepseek.action.v1.SandboxNetworkMode
+	5,  // 39: deepseek.action.v1.SandboxSpec.backend:type_name -> deepseek.action.v1.SandboxBackendKind
+	39, // 40: deepseek.action.v1.ExecuteSandboxRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	31, // 41: deepseek.action.v1.ExecuteSandboxRequest.spec:type_name -> deepseek.action.v1.SandboxSpec
+	7,  // 42: deepseek.action.v1.ExecuteSandboxResponse.status:type_name -> deepseek.action.v1.SandboxExecutionStatus
+	40, // 43: deepseek.action.v1.ExecuteSandboxResponse.state:type_name -> deepseek.common.v1.EffectState
+	39, // 44: deepseek.action.v1.ExecuteSandboxResponse.fence:type_name -> deepseek.common.v1.ActionFence
+	5,  // 45: deepseek.action.v1.ExecuteSandboxResponse.backend_used:type_name -> deepseek.action.v1.SandboxBackendKind
+	41, // 46: deepseek.action.v1.ExecuteSandboxResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	39, // 47: deepseek.action.v1.CancelSandboxRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	7,  // 48: deepseek.action.v1.CancelSandboxResponse.status:type_name -> deepseek.action.v1.SandboxExecutionStatus
+	41, // 49: deepseek.action.v1.CancelSandboxResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	39, // 50: deepseek.action.v1.QuerySandboxEffectRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	39, // 51: deepseek.action.v1.CleanupSandboxRequest.fence:type_name -> deepseek.common.v1.ActionFence
+	41, // 52: deepseek.action.v1.CleanupSandboxResponse.error:type_name -> deepseek.common.v1.ErrorDetail
+	8,  // 53: deepseek.action.v1.Worker.AdmitCommand:input_type -> deepseek.action.v1.AdmitCommandRequest
+	10, // 54: deepseek.action.v1.Worker.QueryEffect:input_type -> deepseek.action.v1.QueryEffectRequest
+	12, // 55: deepseek.action.v1.Worker.InstallAuthoritativeEpoch:input_type -> deepseek.action.v1.InstallAuthoritativeEpochRequest
+	15, // 56: deepseek.action.v1.Worker.ExecuteStorageMutation:input_type -> deepseek.action.v1.StorageMutationRequest
+	17, // 57: deepseek.action.v1.Worker.QueryStorageEffect:input_type -> deepseek.action.v1.QueryStorageEffectRequest
+	18, // 58: deepseek.action.v1.ControlSigner.SignControl:input_type -> deepseek.action.v1.SignControlRequest
+	20, // 59: deepseek.action.v1.ControlSignerBootstrap.GetBinding:input_type -> deepseek.action.v1.ControlSignerBindingRequest
+	25, // 60: deepseek.action.v1.NativeOriginCustody.Read:input_type -> deepseek.action.v1.ReadNativeOriginRequest
+	26, // 61: deepseek.action.v1.NativeOriginCustody.Publish:input_type -> deepseek.action.v1.PublishNativeOriginRequest
+	29, // 62: deepseek.action.v1.SandboxWorker.ProbeSandbox:input_type -> deepseek.action.v1.ProbeSandboxRequest
+	32, // 63: deepseek.action.v1.SandboxWorker.ExecuteSandbox:input_type -> deepseek.action.v1.ExecuteSandboxRequest
+	34, // 64: deepseek.action.v1.SandboxWorker.CancelSandbox:input_type -> deepseek.action.v1.CancelSandboxRequest
+	36, // 65: deepseek.action.v1.SandboxWorker.QuerySandboxEffect:input_type -> deepseek.action.v1.QuerySandboxEffectRequest
+	37, // 66: deepseek.action.v1.SandboxWorker.CleanupSandbox:input_type -> deepseek.action.v1.CleanupSandboxRequest
+	9,  // 67: deepseek.action.v1.Worker.AdmitCommand:output_type -> deepseek.action.v1.AdmitCommandResponse
+	11, // 68: deepseek.action.v1.Worker.QueryEffect:output_type -> deepseek.action.v1.EffectResult
+	13, // 69: deepseek.action.v1.Worker.InstallAuthoritativeEpoch:output_type -> deepseek.action.v1.InstallAuthoritativeEpochResponse
+	16, // 70: deepseek.action.v1.Worker.ExecuteStorageMutation:output_type -> deepseek.action.v1.StorageMutationResponse
+	16, // 71: deepseek.action.v1.Worker.QueryStorageEffect:output_type -> deepseek.action.v1.StorageMutationResponse
+	19, // 72: deepseek.action.v1.ControlSigner.SignControl:output_type -> deepseek.action.v1.SignControlResponse
+	21, // 73: deepseek.action.v1.ControlSignerBootstrap.GetBinding:output_type -> deepseek.action.v1.ControlSignerBindingResponse
+	27, // 74: deepseek.action.v1.NativeOriginCustody.Read:output_type -> deepseek.action.v1.NativeOriginState
+	27, // 75: deepseek.action.v1.NativeOriginCustody.Publish:output_type -> deepseek.action.v1.NativeOriginState
+	30, // 76: deepseek.action.v1.SandboxWorker.ProbeSandbox:output_type -> deepseek.action.v1.ProbeSandboxResponse
+	33, // 77: deepseek.action.v1.SandboxWorker.ExecuteSandbox:output_type -> deepseek.action.v1.ExecuteSandboxResponse
+	35, // 78: deepseek.action.v1.SandboxWorker.CancelSandbox:output_type -> deepseek.action.v1.CancelSandboxResponse
+	33, // 79: deepseek.action.v1.SandboxWorker.QuerySandboxEffect:output_type -> deepseek.action.v1.ExecuteSandboxResponse
+	38, // 80: deepseek.action.v1.SandboxWorker.CleanupSandbox:output_type -> deepseek.action.v1.CleanupSandboxResponse
+	67, // [67:81] is the sub-list for method output_type
+	53, // [53:67] is the sub-list for method input_type
+	53, // [53:53] is the sub-list for extension type_name
+	53, // [53:53] is the sub-list for extension extendee
+	0,  // [0:53] is the sub-list for field type_name
 }
 
 func init() { file_action_v1_action_proto_init() }
@@ -2167,10 +3404,10 @@ func file_action_v1_action_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_action_v1_action_proto_rawDesc), len(file_action_v1_action_proto_rawDesc)),
-			NumEnums:      5,
-			NumMessages:   20,
+			NumEnums:      8,
+			NumMessages:   31,
 			NumExtensions: 0,
-			NumServices:   4,
+			NumServices:   5,
 		},
 		GoTypes:           file_action_v1_action_proto_goTypes,
 		DependencyIndexes: file_action_v1_action_proto_depIdxs,

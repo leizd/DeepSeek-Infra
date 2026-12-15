@@ -243,3 +243,138 @@ service NativeOriginCustody {
   rpc Read(ReadNativeOriginRequest) returns (NativeOriginState);
   rpc Publish(PublishNativeOriginRequest) returns (NativeOriginState);
 }
+
+// Pluggable OS-level code/shell execution sandbox boundary (ADR-0051).
+// Every call carries an ActionFence and settles ambiguous outcomes as EFFECT_UNKNOWN.
+enum SandboxBackendKind {
+  SANDBOX_BACKEND_KIND_UNSPECIFIED = 0;
+  SANDBOX_BACKEND_KIND_AUTO = 1;
+  SANDBOX_BACKEND_KIND_LINUX_LANDLOCK = 2;
+  SANDBOX_BACKEND_KIND_LINUX_BWRAP = 3;
+  SANDBOX_BACKEND_KIND_WINDOWS_JOB_RESTRICTED = 4;
+  SANDBOX_BACKEND_KIND_MACOS_SEATBELT = 5;
+  SANDBOX_BACKEND_KIND_CONTAINER = 6;
+  SANDBOX_BACKEND_KIND_MICROVM = 7;
+  SANDBOX_BACKEND_KIND_LOCAL_DEV = 8;
+}
+
+enum SandboxNetworkMode {
+  SANDBOX_NETWORK_MODE_UNSPECIFIED = 0;
+  SANDBOX_NETWORK_MODE_NONE = 1;
+  SANDBOX_NETWORK_MODE_RESTRICTED = 2;
+  SANDBOX_NETWORK_MODE_FULL = 3;
+}
+
+enum SandboxExecutionStatus {
+  SANDBOX_EXECUTION_STATUS_UNSPECIFIED = 0;
+  SANDBOX_EXECUTION_STATUS_CONFIRMED = 1;
+  SANDBOX_EXECUTION_STATUS_FAILED = 2;
+  SANDBOX_EXECUTION_STATUS_TIMED_OUT = 3;
+  SANDBOX_EXECUTION_STATUS_CANCELLED = 4;
+  SANDBOX_EXECUTION_STATUS_EFFECT_UNKNOWN = 5;
+  SANDBOX_EXECUTION_STATUS_REJECTED = 6;
+}
+
+message SandboxBackendCapability {
+  SandboxBackendKind kind = 1;
+  bool available = 2;
+  bool filesystem_isolated = 3;
+  bool network_isolated = 4;
+  bool process_tree_isolated = 5;
+  string detail = 6;
+}
+
+message ProbeSandboxRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+}
+
+message ProbeSandboxResponse {
+  string host_os = 1;
+  string host_arch = 2;
+  SandboxBackendKind recommended_backend = 3;
+  uint32 landlock_abi = 4;
+  bool seccomp_available = 5;
+  bool userns_available = 6;
+  repeated SandboxBackendCapability backends = 7;
+  deepseek.common.v1.ErrorDetail error = 8;
+}
+
+message SandboxSpec {
+  string workspace_path = 1;
+  repeated string read_only_paths = 2;
+  repeated string writable_paths = 3;
+  SandboxNetworkMode network_mode = 4;
+  repeated string network_allowlist = 5;
+  uint32 cpu_millis = 6;
+  uint64 memory_bytes = 7;
+  uint32 pids_limit = 8;
+  uint32 timeout_seconds = 9;
+  uint64 max_output_bytes = 10;
+  repeated string env_allowlist = 11;
+  SandboxBackendKind backend = 12;
+  string container_image = 13;
+}
+
+message ExecuteSandboxRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string operation_id = 2;
+  string run_id = 3;
+  string program = 4;
+  repeated string args = 5;
+  string working_subdir = 6;
+  SandboxSpec spec = 7;
+  bool allow_local_dev_opt_in = 8;
+}
+
+message ExecuteSandboxResponse {
+  SandboxExecutionStatus status = 1;
+  deepseek.common.v1.EffectState state = 2;
+  deepseek.common.v1.ActionFence fence = 3;
+  string operation_id = 4;
+  SandboxBackendKind backend_used = 5;
+  int32 exit_code = 6;
+  string stdout_text = 7;
+  string stderr_text = 8;
+  bool stdout_truncated = 9;
+  bool stderr_truncated = 10;
+  uint64 duration_ms = 11;
+  string stdout_sha256 = 12;
+  string stderr_sha256 = 13;
+  bool already_applied = 14;
+  uint32 redacted_hits = 15;
+  deepseek.common.v1.ErrorDetail error = 16;
+}
+
+message CancelSandboxRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string operation_id = 2;
+}
+
+message CancelSandboxResponse {
+  bool cancelled = 1;
+  SandboxExecutionStatus status = 2;
+  deepseek.common.v1.ErrorDetail error = 3;
+}
+
+message QuerySandboxEffectRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string operation_id = 2;
+}
+
+message CleanupSandboxRequest {
+  deepseek.common.v1.ActionFence fence = 1;
+  string sandbox_id = 2;
+}
+
+message CleanupSandboxResponse {
+  bool cleaned = 1;
+  deepseek.common.v1.ErrorDetail error = 2;
+}
+
+service SandboxWorker {
+  rpc ProbeSandbox(ProbeSandboxRequest) returns (ProbeSandboxResponse);
+  rpc ExecuteSandbox(ExecuteSandboxRequest) returns (ExecuteSandboxResponse);
+  rpc CancelSandbox(CancelSandboxRequest) returns (CancelSandboxResponse);
+  rpc QuerySandboxEffect(QuerySandboxEffectRequest) returns (ExecuteSandboxResponse);
+  rpc CleanupSandbox(CleanupSandboxRequest) returns (CleanupSandboxResponse);
+}

@@ -1006,6 +1006,10 @@ func (store *Control) transitionLeasedAction(
 	return record, nil
 }
 
+func (store *Control) BeginActionExecution(actionID string, epoch uint64, claimToken string, payload json.RawMessage) (Record, error) {
+	return store.transitionLeasedAction(actionID, epoch, claimToken, "EXECUTING", payload)
+}
+
 func (store *Control) CompleteAction(actionID string, epoch uint64, claimToken string, payload json.RawMessage) (Record, error) {
 	return store.transitionLeasedAction(actionID, epoch, claimToken, "SUCCEEDED", payload)
 }

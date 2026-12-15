@@ -220,6 +220,7 @@ pub struct WorkerRpcService {
     pub(crate) agent_execution_control: Option<crate::AgentExecutionControl>,
     pub(crate) agent_plan_executor: Option<Arc<crate::AgentPlanExecutor>>,
     pub(crate) media_journal: Option<Arc<Mutex<crate::media_journal::MediaJournal>>>,
+    pub(crate) sandbox_manager: Option<Arc<crate::sandbox::SandboxManager>>,
     #[cfg(feature = "s3")]
     transport: Option<Arc<deepseek_storage::s3::S3Transport>>,
 }
@@ -241,6 +242,7 @@ impl WorkerRpcService {
             agent_execution_control: None,
             agent_plan_executor: None,
             media_journal: None,
+            sandbox_manager: None,
             #[cfg(feature = "s3")]
             transport: None,
         }
@@ -257,6 +259,7 @@ impl WorkerRpcService {
             agent_execution_control: None,
             agent_plan_executor: None,
             media_journal: None,
+            sandbox_manager: None,
             #[cfg(feature = "s3")]
             transport: None,
         }
@@ -275,6 +278,11 @@ impl WorkerRpcService {
 
     pub fn with_agent_execution_control(mut self, control: crate::AgentExecutionControl) -> Self {
         self.agent_execution_control = Some(control);
+        self
+    }
+
+    pub fn with_sandbox_manager(mut self, manager: Arc<crate::sandbox::SandboxManager>) -> Self {
+        self.sandbox_manager = Some(manager);
         self
     }
 

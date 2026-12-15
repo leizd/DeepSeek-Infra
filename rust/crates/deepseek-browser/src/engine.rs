@@ -8,12 +8,14 @@
 //! `page.title()` — and where CDP cannot reproduce a Playwright semantic exactly, the
 //! difference is left to the parity probe to measure rather than papered over here.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use deepseek_protocol::generated::deepseek::browser::v1::{Link, Page};
+use deepseek_protocol::generated::deepseek::browser::v1::{
+    AccessibilityNode, AnnotatedElement, Link, MouseButton, Page,
+};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -23,6 +25,11 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use crate::computer_use::{
+    RefTarget, SOM_REMOVE_OVERLAY_SCRIPT, cdp_modifier_mask, parse_cdp_ax_tree,
+    parse_som_extraction, resolve_cdp_key, som_extract_script, som_install_overlay_script,
+};
+use crate::sandbox_policy::{BrowserSandboxMode, BrowserSandboxPosture, HostBrowserEnvironment};
 use crate::{AppError, codes};
 
 /// The oracle's `goto` deadline.
@@ -111,6 +118,8 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub struct EngineSettings {
     pub chromium: Option<PathBuf>,
     pub no_sandbox: bool,
+    pub dev_shm_disabled: bool,
+    pub posture: Option<BrowserSandboxPosture>,
 }
 
 impl EngineSettings {
@@ -120,29 +129,70 @@ impl EngineSettings {
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
-        let no_sandbox = get("DEEPSEEK_BROWSER_NO_SANDBOX")
-            .map(|value| {
-                let value = value.trim().to_ascii_lowercase();
-                value == "1" || value == "true"
-            })
-            .unwrap_or(false);
+        let host = HostBrowserEnvironment::probe();
+        let posture = BrowserSandboxPosture::evaluate(&get, &host);
         Self {
             chromium,
-            no_sandbox,
+            no_sandbox: posture.use_no_sandbox_flag,
+            dev_shm_disabled: posture.dev_shm_disabled,
+            posture: Some(posture),
         }
     }
 
-    /// The engine is available when it was given a browser that is actually there.
-    pub fn availability(&self) -> Result<PathBuf, String> {
-        match self.chromium.as_deref() {
-            None => Err("DEEPSEEK_BROWSER_CHROMIUM is not set".to_string()),
-            Some(path) if !path.is_file() => Err(format!(
-                "DEEPSEEK_BROWSER_CHROMIUM is not a file: {}",
-                path.display()
-            )),
-            Some(path) => Ok(path.to_path_buf()),
+    /// Returns the evaluated container/OS sandbox posture, synthesizing one when
+    /// settings were constructed directly in tests without `from_env`.
+    pub fn effective_posture(&self) -> BrowserSandboxPosture {
+        if let Some(posture) = &self.posture {
+            return posture.clone();
+        }
+        BrowserSandboxPosture {
+            mode: if self.no_sandbox {
+                BrowserSandboxMode::NoSandboxOptIn
+            } else {
+                BrowserSandboxMode::Auto
+            },
+            permitted: true,
+            sandbox_enforced: !self.no_sandbox,
+            use_no_sandbox_flag: self.no_sandbox,
+            container_detected: false,
+            userns_available: true,
+            dev_shm_disabled: self.dev_shm_disabled,
+            reason: String::new(),
         }
     }
+
+    /// The engine is available when it was given a browser that is actually there
+    /// and its sandbox launch posture is permitted.
+    pub fn availability(&self) -> Result<PathBuf, String> {
+        let path = match self.chromium.as_deref() {
+            None => return Err("DEEPSEEK_BROWSER_CHROMIUM is not set".to_string()),
+            Some(path) if !path.is_file() => {
+                return Err(format!(
+                    "DEEPSEEK_BROWSER_CHROMIUM is not a file: {}",
+                    path.display()
+                ));
+            }
+            Some(path) => path.to_path_buf(),
+        };
+        if let Some(posture) = &self.posture {
+            if !posture.permitted {
+                return Err(posture.reason.clone());
+            }
+        }
+        Ok(path)
+    }
+}
+
+/// Result of a Set-of-Mark annotated viewport capture.
+#[derive(Debug, Clone)]
+pub struct AnnotatedViewCapture {
+    pub url: String,
+    pub title: String,
+    pub screenshot_data: Vec<u8>,
+    pub viewport_width: i32,
+    pub viewport_height: i32,
+    pub elements: Vec<AnnotatedElement>,
+    pub ax_summary: Vec<AccessibilityNode>,
 }
 
 /// A launched browser and the attached page session.
@@ -154,6 +204,7 @@ pub struct Engine {
     events: VecDeque<Value>,
     next_id: u64,
     current_url: String,
+    ref_map: HashMap<String, RefTarget>,
 }
 
 impl Engine {
@@ -167,6 +218,16 @@ impl Engine {
         chromium: &Path,
         profile_dir: &Path,
         no_sandbox: bool,
+    ) -> Result<Self, AppError> {
+        Self::launch_with_options(chromium, profile_dir, no_sandbox, false).await
+    }
+
+    /// Spawn Chromium with explicit sandbox and `/dev/shm` flags.
+    pub async fn launch_with_options(
+        chromium: &Path,
+        profile_dir: &Path,
+        no_sandbox: bool,
+        dev_shm_disabled: bool,
     ) -> Result<Self, AppError> {
         tokio::fs::create_dir_all(profile_dir)
             .await
@@ -194,6 +255,9 @@ impl Engine {
             .kill_on_drop(true);
         if no_sandbox {
             command.arg("--no-sandbox");
+        }
+        if dev_shm_disabled {
+            command.arg("--disable-dev-shm-usage");
         }
         let mut child = command.spawn().map_err(|error| {
             AppError::new(
@@ -261,6 +325,7 @@ impl Engine {
             events: VecDeque::new(),
             next_id: 1,
             current_url: String::new(),
+            ref_map: HashMap::new(),
         };
         engine.attach_page().await?;
         Ok(engine)
@@ -425,6 +490,7 @@ impl Engine {
         // requested one after a redirect.
         let url = self.value("location.href").await?;
         self.current_url = as_string(url).unwrap_or_default();
+        self.ref_map.clear();
         Ok(())
     }
 
@@ -921,6 +987,407 @@ impl Engine {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// Returns the pruned Accessibility Tree for the active page and caches ref targets.
+    pub async fn get_accessibility_tree(
+        &mut self,
+        max_nodes: usize,
+        max_depth: u32,
+    ) -> Result<(String, String, Vec<AccessibilityNode>, bool), AppError> {
+        let session = self.session_id.clone();
+        let _ = self
+            .call(Some(&session), "Accessibility.enable", json!({}))
+            .await;
+        let raw = self
+            .call(Some(&session), "Accessibility.getFullAXTree", json!({}))
+            .await?;
+        let (nodes, refs, truncated) = parse_cdp_ax_tree(&raw, max_nodes, max_depth);
+        for (ref_id, target) in refs {
+            self.ref_map.insert(ref_id, target);
+        }
+        let title = as_string(self.value("document.title").await?).unwrap_or_default();
+        let url = as_string(self.value("location.href").await?)
+            .unwrap_or_else(|| self.current_url.clone());
+        self.current_url = url.clone();
+        Ok((url, title, nodes, truncated))
+    }
+
+    /// Captures a Set-of-Mark annotated viewport screenshot, interactive element list,
+    /// and compact AX summary, ensuring zero DOM overlay residue after capture.
+    pub async fn capture_annotated_view(
+        &mut self,
+        include_overlay: bool,
+        max_elements: usize,
+    ) -> Result<AnnotatedViewCapture, AppError> {
+        let extract = self.value(&som_extract_script(max_elements)).await?;
+        let (viewport_width, viewport_height, elements, refs) = parse_som_extraction(&extract);
+        self.ref_map.clear();
+        for (ref_id, target) in refs {
+            self.ref_map.insert(ref_id, target);
+        }
+        if include_overlay && !elements.is_empty() {
+            let _ = self.value(&som_install_overlay_script(&elements)).await;
+        }
+        let session = self.session_id.clone();
+        let captured_result = self
+            .call(
+                Some(&session),
+                "Page.captureScreenshot",
+                json!({ "format": "png", "captureBeyondViewport": false }),
+            )
+            .await;
+        if include_overlay {
+            let _ = self.value(SOM_REMOVE_OVERLAY_SCRIPT).await;
+        }
+        let captured = captured_result?;
+        let encoded = captured
+            .get("data")
+            .and_then(Value::as_str)
+            .ok_or_else(|| AppError::new(codes::INTERNAL, "the engine captured no screenshot"))?;
+        let screenshot_data = decode_base64(encoded)?;
+
+        // Best-effort compact AX summary alongside SoM elements without dropping SoM refs.
+        let ax_summary = match self
+            .call(Some(&session), "Accessibility.getFullAXTree", json!({}))
+            .await
+        {
+            Ok(raw) => {
+                let (nodes, _ax_refs, _truncated) = parse_cdp_ax_tree(&raw, 80, 6);
+                nodes
+            }
+            Err(_) => Vec::new(),
+        };
+        let title = as_string(self.value("document.title").await?).unwrap_or_default();
+        let url = as_string(self.value("location.href").await?)
+            .unwrap_or_else(|| self.current_url.clone());
+        self.current_url = url.clone();
+        Ok(AnnotatedViewCapture {
+            url,
+            title,
+            screenshot_data,
+            viewport_width,
+            viewport_height,
+            elements,
+            ax_summary,
+        })
+    }
+
+    async fn resolve_backend_node_centre(
+        &mut self,
+        backend_dom_node_id: i64,
+    ) -> Result<(f64, f64), AppError> {
+        let session = self.session_id.clone();
+        let _ = self
+            .call(
+                Some(&session),
+                "DOM.scrollIntoViewIfNeeded",
+                json!({ "backendNodeId": backend_dom_node_id }),
+            )
+            .await;
+        let model = self
+            .call(
+                Some(&session),
+                "DOM.getBoxModel",
+                json!({ "backendNodeId": backend_dom_node_id }),
+            )
+            .await?;
+        let quad = model
+            .get("model")
+            .and_then(|model| model.get("content"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| AppError::new(codes::INTERNAL, "the engine returned no box model"))?;
+        let numbers: Vec<f64> = quad.iter().filter_map(Value::as_f64).collect();
+        if numbers.len() < 8 {
+            return Err(AppError::new(
+                codes::INTERNAL,
+                "the engine returned a malformed box model",
+            ));
+        }
+        let xs = [numbers[0], numbers[2], numbers[4], numbers[6]];
+        let ys = [numbers[1], numbers[3], numbers[5], numbers[7]];
+        let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let scroll_x = self.value("window.scrollX").await?.as_f64().unwrap_or(0.0);
+        let scroll_y = self.value("window.scrollY").await?.as_f64().unwrap_or(0.0);
+        Ok((
+            (min_x + max_x) / 2.0 - scroll_x,
+            (min_y + max_y) / 2.0 - scroll_y,
+        ))
+    }
+
+    /// Clicks an element previously grounded by `GetAccessibilityTree` or `CaptureAnnotatedView`.
+    pub async fn click_ref(&mut self, ref_id: &str) -> Result<String, AppError> {
+        let key = ref_id.trim();
+        let target = self.ref_map.get(key).cloned().ok_or_else(|| {
+            AppError::new(
+                codes::NOT_FOUND,
+                format!("ref_not_found: {key}; capture AX tree or annotated view first"),
+            )
+        })?;
+        if !target.selector.is_empty() {
+            return self.click(&target.selector).await;
+        }
+        let (x, y) = if target.backend_dom_node_id > 0 {
+            self.resolve_backend_node_centre(target.backend_dom_node_id)
+                .await?
+        } else if let Some(bounds) = target.bounds {
+            (
+                f64::from(bounds.x) + f64::from(bounds.width) / 2.0,
+                f64::from(bounds.y) + f64::from(bounds.height) / 2.0,
+            )
+        } else {
+            return Err(AppError::new(
+                codes::NOT_FOUND,
+                format!("ref_not_clickable: {key}"),
+            ));
+        };
+        self.dispatch_mouse_click(x, y, MouseButton::Left, 1)
+            .await?;
+        self.refresh_url().await;
+        Ok(key.to_string())
+    }
+
+    /// Focuses and types text into an element grounded by `ref_id`.
+    pub async fn type_ref(
+        &mut self,
+        ref_id: &str,
+        text: &str,
+        clear_first: bool,
+        press_enter: bool,
+    ) -> Result<String, AppError> {
+        let key = ref_id.trim();
+        let target = self.ref_map.get(key).cloned().ok_or_else(|| {
+            AppError::new(
+                codes::NOT_FOUND,
+                format!("ref_not_found: {key}; capture AX tree or annotated view first"),
+            )
+        })?;
+        let label = if !target.selector.is_empty() {
+            if clear_first {
+                self.type_text(&target.selector, text).await?;
+            } else {
+                let quoted_selector =
+                    serde_json::to_string(&target.selector).unwrap_or_else(|_| "\"\"".to_string());
+                let quoted_text =
+                    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string());
+                let expression = format!(
+                    "(() => {{ const node = document.querySelector({quoted_selector}); \
+                     if (node === null) return false; \
+                     node.focus(); node.value = (node.value || '') + {quoted_text}; \
+                     node.dispatchEvent(new Event('input', {{bubbles: true}})); \
+                     node.dispatchEvent(new Event('change', {{bubbles: true}})); return true; }})()"
+                );
+                let ok = self.value(&expression).await?;
+                if ok.as_bool() != Some(true) {
+                    return Err(AppError::new(
+                        codes::NOT_FOUND,
+                        format!("element_not_found: {}", target.selector),
+                    ));
+                }
+            }
+            target.selector
+        } else if target.backend_dom_node_id > 0 {
+            let session = self.session_id.clone();
+            let resolved = self
+                .call(
+                    Some(&session),
+                    "DOM.resolveNode",
+                    json!({ "backendNodeId": target.backend_dom_node_id }),
+                )
+                .await?;
+            let object_id = resolved
+                .get("object")
+                .and_then(|o| o.get("objectId"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    AppError::new(codes::NOT_FOUND, format!("ref_not_resolved: {key}"))
+                })?;
+            let fn_decl = if clear_first {
+                "function(val) { this.focus(); this.value = val; this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); return true; }"
+            } else {
+                "function(val) { this.focus(); this.value = (this.value || '') + val; this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); return true; }"
+            };
+            self.call(
+                Some(&session),
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": object_id,
+                    "functionDeclaration": fn_decl,
+                    "arguments": [{ "value": text }],
+                    "returnByValue": true,
+                }),
+            )
+            .await?;
+            key.to_string()
+        } else {
+            return Err(AppError::new(
+                codes::NOT_FOUND,
+                format!("ref_not_typeable: {key}"),
+            ));
+        };
+        if press_enter {
+            self.press_key("Enter", false, false, false, false).await?;
+        }
+        Ok(label)
+    }
+
+    async fn dispatch_mouse_click(
+        &mut self,
+        x: f64,
+        y: f64,
+        button: MouseButton,
+        click_count: u32,
+    ) -> Result<(), AppError> {
+        let (button_name, buttons_mask) = match button {
+            MouseButton::Right => ("right", 2),
+            MouseButton::Middle => ("middle", 4),
+            _ => ("left", 1),
+        };
+        let clicks = click_count.clamp(1, 3);
+        let session = self.session_id.clone();
+        self.call(
+            Some(&session),
+            "Input.dispatchMouseEvent",
+            json!({
+                "type": "mouseMoved",
+                "x": x,
+                "y": y,
+                "button": button_name,
+                "clickCount": 1,
+            }),
+        )
+        .await?;
+        for count in 1..=clicks {
+            for event_type in ["mousePressed", "mouseReleased"] {
+                self.call(
+                    Some(&session),
+                    "Input.dispatchMouseEvent",
+                    json!({
+                        "type": event_type,
+                        "x": x,
+                        "y": y,
+                        "button": button_name,
+                        "buttons": buttons_mask,
+                        "clickCount": count,
+                    }),
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Clicks at explicit viewport coordinates.
+    pub async fn click_at(
+        &mut self,
+        x: i32,
+        y: i32,
+        button: MouseButton,
+        click_count: u32,
+    ) -> Result<(), AppError> {
+        if x < 0 || y < 0 {
+            return Err(AppError::new(
+                codes::INVALID_PAYLOAD,
+                "viewport coordinates must be non-negative",
+            ));
+        }
+        self.dispatch_mouse_click(f64::from(x), f64::from(y), button, click_count)
+            .await?;
+        self.refresh_url().await;
+        Ok(())
+    }
+
+    /// Dispatches a keyboard key press with optional modifiers over CDP.
+    pub async fn press_key(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        alt: bool,
+        shift: bool,
+        meta: bool,
+    ) -> Result<(), AppError> {
+        let spec = resolve_cdp_key(key).ok_or_else(|| {
+            AppError::new(
+                codes::INVALID_PAYLOAD,
+                format!("unsupported key for press_key: {key}"),
+            )
+        })?;
+        let modifiers = cdp_modifier_mask(ctrl, alt, shift, meta);
+        let session = self.session_id.clone();
+        let mut down = json!({
+            "type": if spec.text.is_some() { "keyDown" } else { "rawKeyDown" },
+            "key": spec.key,
+            "code": spec.code,
+            "windowsVirtualKeyCode": spec.vk_code,
+            "nativeVirtualKeyCode": spec.vk_code,
+            "modifiers": modifiers,
+        });
+        if let Some(text) = &spec.text {
+            down["text"] = json!(text);
+            down["unmodifiedText"] = json!(text);
+        }
+        self.call(Some(&session), "Input.dispatchKeyEvent", down)
+            .await?;
+        self.call(
+            Some(&session),
+            "Input.dispatchKeyEvent",
+            json!({
+                "type": "keyUp",
+                "key": spec.key,
+                "code": spec.code,
+                "windowsVirtualKeyCode": spec.vk_code,
+                "nativeVirtualKeyCode": spec.vk_code,
+                "modifiers": modifiers,
+            }),
+        )
+        .await?;
+        if spec.key == "Enter" {
+            self.refresh_url().await;
+        }
+        Ok(())
+    }
+
+    /// Polls until `selector` appears (and is optionally visible) within `timeout_ms`.
+    pub async fn wait_for_selector(
+        &mut self,
+        selector: &str,
+        timeout_ms: u32,
+        visible: bool,
+    ) -> Result<String, AppError> {
+        let trimmed = selector.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::new(
+                codes::INVALID_PAYLOAD,
+                "selector must not be empty",
+            ));
+        }
+        let quoted = serde_json::to_string(trimmed).unwrap_or_else(|_| "\"\"".to_string());
+        let expression = if visible {
+            format!(
+                "(() => {{ const el = document.querySelector({quoted}); if (!el) return false; \
+                 const s = window.getComputedStyle(el); if (!s || s.display === 'none' || s.visibility === 'hidden') return false; \
+                 const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; }})()"
+            )
+        } else {
+            format!("document.querySelector({quoted}) !== null")
+        };
+        let bounded = Duration::from_millis(u64::from(timeout_ms.clamp(100, 30_000)));
+        let deadline = Instant::now() + bounded;
+        loop {
+            if self.value(&expression).await?.as_bool() == Some(true) {
+                return Ok(trimmed.to_string());
+            }
+            if Instant::now() >= deadline {
+                return Err(AppError::new(
+                    codes::UPSTREAM_TIMEOUT,
+                    format!("timed out waiting for selector: {trimmed}"),
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
 

@@ -35,7 +35,9 @@
 //! and `suggested_filename` semantics, and the wording of timeout errors. "Byte
 //! parity with Playwright" is not a goal and must not be claimed.
 
+pub mod computer_use;
 pub mod engine;
+pub mod sandbox_policy;
 pub mod sidecar;
 
 /// The oracle's `AppError` shape (`deepseek_infra/core/errors.py`): a message plus a
