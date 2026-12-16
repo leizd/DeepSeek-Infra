@@ -1,5 +1,10 @@
 # `@deepseek-infra/durable-agent-sdk`
 
+<!-- docs-language-switcher:start -->
+[中文](../../README.md) / [English](../../README.en.md)
+<!-- docs-language-switcher:end -->
+
+
 Zero-dependency TypeScript SDK for DeepSeek Infra 5.0's Durable Agent Run plane (`deepseekd` + `deepseek-gateway`), Memory 2.0 Knowledge Graph, Fleet Federation Topology, and Eval Dashboard APIs.
 
 ## Features

@@ -1,5 +1,10 @@
 # `go/pkg/durableagent` — Durable Agent SDK for Go
 
+<!-- docs-language-switcher:start -->
+[中文](../../../README.md) / [English](../../../README.en.md)
+<!-- docs-language-switcher:end -->
+
+
 Zero-dependency Go client SDK targeting DeepSeek Infra's fenced Durable Agent Run plane (`deepseekd` + `deepseek-gateway`).
 
 ## Features

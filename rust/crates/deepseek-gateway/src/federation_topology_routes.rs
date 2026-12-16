@@ -711,5 +711,200 @@ mod tests {
         let topology = build_topology_payload(root);
         assert_eq!(topology["summary"]["activePeers"], 1);
         assert_eq!(topology["summary"]["readiness"], "RECOVERY_READY");
+
+        // Idempotent re-pin with matching fingerprint returns existing record
+        let same = pin_peer_in_root(
+            root,
+            &json!({
+                "fleetId": "fleet-eu-west",
+                "endpoint": "https://eu.example.com:8443",
+                "expectedRootFingerprint": "sha256:AAAA:1111:AAAA:1111:AAAA:1111:AAAA:1111",
+                "custodyMode": "RECOVERY_CAPABLE",
+                "failureDomainMetadata": {
+                    "provider": "hetzner",
+                    "region": "eu-central",
+                    "jurisdiction": "EU",
+                    "siteClass": "offsite"
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(same.state, "ACTIVE");
+
+        // Suspend -> Resume -> Revoke lifecycle + terminal revocation refusal
+        let suspended = transition_peer_in_root(
+            root,
+            "fleet-eu-west",
+            &json!({"action": "suspend", "reason": "Scheduled maintenance"}),
+        )
+        .unwrap();
+        assert_eq!(suspended.state, "SUSPENDED");
+        assert_eq!(
+            suspended.last_transition_reason.as_deref(),
+            Some("Scheduled maintenance")
+        );
+
+        let resumed =
+            transition_peer_in_root(root, "fleet-eu-west", &json!({"action": "resume"})).unwrap();
+        assert_eq!(resumed.state, "ACTIVE");
+
+        let revoked =
+            transition_peer_in_root(root, "fleet-eu-west", &json!({"action": "revoke"})).unwrap();
+        assert_eq!(revoked.state, "REVOKED");
+
+        let double_revoke =
+            transition_peer_in_root(root, "fleet-eu-west", &json!({"action": "revoke"}));
+        assert_eq!(
+            double_revoke.unwrap_err().1,
+            "FEDERATION_INVALID_TRANSITION"
+        );
+    }
+
+    #[test]
+    fn validates_inputs_local_identity_and_custody_only_readiness() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        // Empty workspace is LOCAL_ONLY and does not create .federation/
+        let empty = build_topology_payload(root);
+        assert_eq!(empty["summary"]["readiness"], "LOCAL_ONLY");
+        assert!(!root.join(".federation").exists());
+
+        // Configured public-identity.json is loaded without exposing secrets
+        std::fs::create_dir_all(root.join(".federation")).unwrap();
+        std::fs::write(
+            root.join(".federation/public-identity.json"),
+            json!({
+                "fleetId": "fleet-home-primary",
+                "rootFingerprint": "cccc3333cccc3333cccc3333cccc3333",
+                "custodyMode": "RECOVERY_CAPABLE"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let with_id = build_topology_payload(root);
+        assert_eq!(with_id["localNode"]["fleetId"], "fleet-home-primary");
+        assert_eq!(with_id["localNode"]["configured"], true);
+
+        // Input validation matrix
+        assert_eq!(
+            pin_peer_in_root(root, &json!("not-an-object"))
+                .unwrap_err()
+                .1,
+            "FEDERATION_PEER_PAYLOAD_INVALID"
+        );
+        assert_eq!(
+            pin_peer_in_root(
+                root,
+                &json!({"fleetId": "x", "endpoint": "https://a.example.com", "expectedRootFingerprint": "aaaa1111aaaa1111"})
+            )
+            .unwrap_err()
+            .1,
+            "FEDERATION_FLEET_ID_INVALID"
+        );
+        assert_eq!(
+            pin_peer_in_root(
+                root,
+                &json!({"fleetId": "fleet-ap", "endpoint": "ftp://bad.example.com", "expectedRootFingerprint": "aaaa1111aaaa1111"})
+            )
+            .unwrap_err()
+            .1,
+            "FEDERATION_ENDPOINT_INVALID"
+        );
+        assert_eq!(
+            pin_peer_in_root(
+                root,
+                &json!({
+                    "fleetId": "fleet-ap",
+                    "endpoint": "https://ap.example.com",
+                    "expectedRootFingerprint": "aaaa1111aaaa1111",
+                    "custodyMode": "INVALID"
+                })
+            )
+            .unwrap_err()
+            .1,
+            "FEDERATION_CUSTODY_MODE_INVALID"
+        );
+        assert_eq!(
+            pin_peer_in_root(
+                root,
+                &json!({
+                    "fleetId": "fleet-ap",
+                    "endpoint": "https://ap.example.com",
+                    "expectedRootFingerprint": "aaaa1111aaaa1111",
+                    "custodyMode": "COLD_CUSTODY"
+                })
+            )
+            .unwrap_err()
+            .1,
+            "FEDERATION_FAILURE_DOMAIN_REQUIRED"
+        );
+        assert_eq!(
+            pin_peer_in_root(
+                root,
+                &json!({
+                    "fleetId": "fleet-ap",
+                    "endpoint": "https://ap.example.com",
+                    "expectedRootFingerprint": "aaaa1111aaaa1111",
+                    "custodyMode": "COLD_CUSTODY",
+                    "failureDomainMetadata": {"provider": "aws", "region": "", "jurisdiction": "SG", "siteClass": "cold"}
+                })
+            )
+            .unwrap_err()
+            .1,
+            "FEDERATION_FAILURE_DOMAIN_REQUIRED"
+        );
+
+        // Transition error matrix
+        assert_eq!(
+            transition_peer_in_root(
+                root,
+                "fleet-missing",
+                &json!({"nested": [{"passphrase": true}]})
+            )
+            .unwrap_err()
+            .1,
+            "FEDERATION_SECRET_REJECTED"
+        );
+        assert_eq!(
+            transition_peer_in_root(root, "fleet-missing", &json!({}))
+                .unwrap_err()
+                .1,
+            "FEDERATION_TRANSITION_INVALID"
+        );
+        assert_eq!(
+            transition_peer_in_root(root, "fleet-missing", &json!({"action": "revoke"}))
+                .unwrap_err()
+                .1,
+            "FEDERATION_PEER_NOT_FOUND"
+        );
+
+        // COLD_CUSTODY active peer yields CUSTODY_ONLY readiness
+        let cold = pin_peer_in_root(
+            root,
+            &json!({
+                "fleetId": "fleet-cold-1",
+                "endpoint": "https://cold.example.com",
+                "expectedRootFingerprint": "dddd4444dddd4444",
+                "failureDomainMetadata": {"provider": "aws", "region": "ap-southeast-1", "jurisdiction": "SG", "siteClass": "cold"}
+            }),
+        )
+        .unwrap();
+        assert_eq!(cold.display_name, "fleet-cold-1");
+        assert_eq!(
+            transition_peer_in_root(root, "fleet-cold-1", &json!({"action": "verify"}))
+                .unwrap_err()
+                .1,
+            "FEDERATION_FINGERPRINT_REQUIRED"
+        );
+        transition_peer_in_root(
+            root,
+            "fleet-cold-1",
+            &json!({"action": "verify", "observedRootFingerprint": "dddd4444dddd4444"}),
+        )
+        .unwrap();
+        transition_peer_in_root(root, "fleet-cold-1", &json!({"action": "activate"})).unwrap();
+        let topo = build_topology_payload(root);
+        assert_eq!(topo["summary"]["readiness"], "CUSTODY_ONLY");
     }
 }

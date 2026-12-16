@@ -340,4 +340,62 @@ mod tests {
         assert_eq!(skills_trend[1]["version"], "4.2.0");
         assert_eq!(skills_trend[2]["version"], "4.5.3");
     }
+
+    #[test]
+    fn handles_unavailable_warning_fail_and_score_extractors() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = build_eval_dashboard(dir.path());
+        assert_eq!(empty["overallStatus"], "UNAVAILABLE");
+        assert_eq!(empty["summary"]["reportCount"], 0);
+
+        let reports = dir.path().join("evals").join("reports");
+        std::fs::create_dir_all(&reports).unwrap();
+        std::fs::write(reports.join("notes.txt"), "ignored").unwrap();
+        std::fs::write(
+            reports.join("agent-latest.json"),
+            r#"{"status":"WARNING","summary":{"agentSuccessRate":0.88}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            reports.join("security-latest.json"),
+            r#"{"status":"PASS","summary":{"blockRate":0.95,"bypassRate":0.05}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            reports.join("media-v1.0.0.json"),
+            r#"{"status":"PASS","passRate":0.96,"generatedAt":"2026-12-01T00:00:00Z"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            reports.join("browser-v1.0.0.json"),
+            r#"{"status":"PASS","summary":{"passed":9,"total":10}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            reports.join("automation-v1.0.0.json"),
+            r#"{"status":"FAIL"}"#,
+        )
+        .unwrap();
+
+        let warn_dash = build_eval_dashboard(dir.path());
+        assert_eq!(warn_dash["overallStatus"], "WARNING");
+        assert_eq!(warn_dash["summary"]["agentSuccessRate"], 0.88);
+        assert_eq!(warn_dash["summary"]["injectionBlockRate"], 0.95);
+        assert_eq!(warn_dash["trends"]["media"][0]["score"], 0.96);
+        assert_eq!(warn_dash["trends"]["browser"][0]["score"], 0.9);
+        assert_eq!(warn_dash["trends"]["automation"][0]["score"], 0.0);
+
+        // Add >16 skill versions to exercise tail truncation and FAIL status precedence
+        for i in 1..=18 {
+            std::fs::write(
+                reports.join(format!("skills-v5.0.{i}.json")),
+                r#"{"status":"PASS","summary":{"overallScore":0.9}}"#,
+            )
+            .unwrap();
+        }
+        std::fs::write(reports.join("latest.json"), r#"{"status":"FAIL"}"#).unwrap();
+        let fail_dash = build_eval_dashboard(dir.path());
+        assert_eq!(fail_dash["overallStatus"], "FAIL");
+        assert_eq!(fail_dash["trends"]["skills"].as_array().unwrap().len(), 16);
+    }
 }

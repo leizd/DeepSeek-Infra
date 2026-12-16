@@ -1,5 +1,10 @@
 # `deepseek-taint-firewall`
 
+<!-- docs-language-switcher:start -->
+[中文](../../../README.md) / [English](../../../README.en.md)
+<!-- docs-language-switcher:end -->
+
+
 Standalone, zero-I/O **Context Taint Tracking & Prompt Injection Firewall** extracted from [DeepSeek Infra](../../../README.md).
 
 ## Why?

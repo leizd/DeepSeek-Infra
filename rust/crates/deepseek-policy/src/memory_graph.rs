@@ -987,8 +987,26 @@ pub fn build_memory_graph(
     half_life_scale: f64,
     clock: &dyn Clock,
 ) -> MemoryGraphSnapshot {
-    let (generated_at, now) = now_utc(clock);
     let persisted = load_persisted_state(root);
+    build_memory_graph_with_state(
+        root,
+        scope_filter,
+        include_decayed,
+        half_life_scale,
+        clock,
+        persisted,
+    )
+}
+
+fn build_memory_graph_with_state(
+    root: &Path,
+    scope_filter: &str,
+    include_decayed: bool,
+    half_life_scale: f64,
+    clock: &dyn Clock,
+    persisted: PersistedGraphState,
+) -> MemoryGraphSnapshot {
+    let (generated_at, now) = now_utc(clock);
     let dismissed: BTreeSet<String> = persisted.dismissed_conflict_ids.iter().cloned().collect();
     let superseded_ids: BTreeSet<String> = persisted
         .supersedes
@@ -1650,7 +1668,7 @@ pub fn resolve_memory_conflict(
         _ => unreachable!(),
     }
 
-    let updated = build_memory_graph(root, "", true, 1.0, clock);
+    let updated = build_memory_graph_with_state(root, "", true, 1.0, clock, state.clone());
     persist_graph_state(root, &updated, &state)?;
     Ok(updated)
 }
@@ -1918,5 +1936,284 @@ mod tests {
         assert_eq!(trace.supersedes.len(), 1);
         assert!(!trace.triples.is_empty());
         assert!(trace.explanation.contains("Strength"));
+    }
+
+    #[test]
+    fn extracts_diverse_entities_scopes_decay_tiers_and_resolves_dismiss_and_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let clock = FixedClock("2026-12-16T08:00:00+00:00");
+
+        // Exercise all category half-lives and decay tiers (fresh/active/fading/stale)
+        assert_eq!(half_life_days_for_category("summary"), 45.0);
+        assert_eq!(half_life_days_for_category("project"), 60.0);
+        assert_eq!(half_life_days_for_category("artifact_ref"), 120.0);
+        assert_eq!(half_life_days_for_category("instruction"), 365.0);
+        assert_eq!(half_life_days_for_category("other"), 90.0);
+
+        let now = parse_timestamp("2026-12-16T00:00:00Z").unwrap();
+        let fading = compute_decay(
+            &json!({
+                "content": "Old task",
+                "type": "todo",
+                "confidence": 0.9,
+                "updatedAt": "2026-11-25T00:00:00Z"
+            }),
+            now,
+            1,
+            1.0,
+        );
+        assert_eq!(fading.tier, "fading");
+        let stale = compute_decay(
+            &json!({
+                "content": "Very old task",
+                "type": "todo",
+                "confidence": 0.8,
+                "updatedAt": "2026-08-01T00:00:00Z"
+            }),
+            now,
+            0,
+            0.0, // invalid scale falls back to 1.0
+        );
+        assert_eq!(stale.tier, "stale");
+        assert_eq!(stale.half_life_days, 14.0);
+
+        // Diverse extraction patterns: name, timezone, language, theme, answer style,
+        // project mention, Go special case, database, backticks, fallback concept, scopes
+        let m_profile = memory_v3::add_memory(
+            "Call me Alex, timezone: Asia/Shanghai, prefer Chinese concise dark mode and `cargo_nextest`",
+            "global",
+            "preference",
+            "",
+            "",
+            "",
+            None,
+            0.95,
+            "",
+            false,
+            root,
+            &clock,
+        )
+        .unwrap();
+        let _m_lang_en = memory_v3::add_memory(
+            "Please answer in English with detailed light theme",
+            "global",
+            "preference",
+            "",
+            "",
+            "",
+            None,
+            0.9,
+            "",
+            false,
+            root,
+            &clock,
+        )
+        .unwrap();
+        let _m_proj = memory_v3::add_memory(
+            "Project alpha uses Go 服务 with Rust and PostgreSQL",
+            "global",
+            "project",
+            "",
+            "",
+            "",
+            None,
+            0.9,
+            "",
+            false,
+            root,
+            &clock,
+        )
+        .unwrap();
+        let _m_proj_db = memory_v3::add_memory(
+            "Project alpha uses SQLite for local cache",
+            "global",
+            "project",
+            "",
+            "",
+            "",
+            None,
+            0.85,
+            "",
+            false,
+            root,
+            &clock,
+        )
+        .unwrap();
+        let _m_scoped_proj = memory_v3::add_memory(
+            "Release checklist needs manual signoff",
+            "project:atlas",
+            "todo",
+            "",
+            "",
+            "",
+            None,
+            0.8,
+            "",
+            false,
+            root,
+            &clock,
+        )
+        .unwrap();
+        let _m_scoped_skill = memory_v3::add_memory(
+            "Keep summaries short",
+            "skill:reviewer",
+            "instruction",
+            "",
+            "",
+            "",
+            None,
+            0.85,
+            "",
+            false,
+            root,
+            &clock,
+        )
+        .unwrap();
+        let _m_scoped_auto = memory_v3::add_memory(
+            "Nightly digest note",
+            "automation:nightly",
+            "fact",
+            "",
+            "",
+            "",
+            None,
+            0.85,
+            "",
+            false,
+            root,
+            &clock,
+        )
+        .unwrap();
+
+        // Scope filter & include_decayed=false
+        let scoped = build_memory_graph(root, "project:atlas", false, 1.0, &clock);
+        assert_eq!(scoped.summary.total_memories, 1);
+
+        // Rebuild persists .memory/graph.json
+        let rebuilt = rebuild_memory_graph(root, &clock).unwrap();
+        assert!(memory_graph_file(root).is_file());
+        assert!(rebuilt.nodes.iter().any(|n| n.label == "Alex"));
+        assert!(rebuilt.nodes.iter().any(|n| n.label == "Asia/Shanghai"));
+        assert!(rebuilt.nodes.iter().any(|n| n.label == "Go"));
+        assert!(rebuilt.nodes.iter().any(|n| n.label == "cargo_nextest"));
+
+        // Validation errors on resolve & traceback
+        assert!(
+            resolve_memory_conflict(
+                root,
+                &ConflictResolutionRequest {
+                    conflict_id: "".to_string(),
+                    strategy: "dismiss".to_string(),
+                    keep_memory_id: String::new(),
+                    replace_ids: Vec::new(),
+                    merged_content: String::new(),
+                },
+                &clock,
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_memory_conflict(
+                root,
+                &ConflictResolutionRequest {
+                    conflict_id: "cnf_missing".to_string(),
+                    strategy: "invalid".to_string(),
+                    keep_memory_id: String::new(),
+                    replace_ids: Vec::new(),
+                    merged_content: String::new(),
+                },
+                &clock,
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_memory_conflict(
+                root,
+                &ConflictResolutionRequest {
+                    conflict_id: "cnf_missing".to_string(),
+                    strategy: "dismiss".to_string(),
+                    keep_memory_id: String::new(),
+                    replace_ids: Vec::new(),
+                    merged_content: String::new(),
+                },
+                &clock,
+            )
+            .is_err()
+        );
+        assert!(build_memory_traceback(root, "", &clock).is_err());
+        assert!(build_memory_traceback(root, "mem_missing", &clock).is_err());
+
+        // Dismiss language conflict and verify dismissed flag updates immediately
+        let lang_conflict = rebuilt
+            .conflicts
+            .iter()
+            .find(|c| c.predicate == "language")
+            .expect("expected Chinese vs English conflict");
+        let after_dismiss = resolve_memory_conflict(
+            root,
+            &ConflictResolutionRequest {
+                conflict_id: lang_conflict.conflict_id.clone(),
+                strategy: "dismiss".to_string(),
+                keep_memory_id: String::new(),
+                replace_ids: Vec::new(),
+                merged_content: String::new(),
+            },
+            &clock,
+        )
+        .unwrap();
+        assert!(
+            after_dismiss
+                .conflicts
+                .iter()
+                .find(|c| c.conflict_id == lang_conflict.conflict_id)
+                .is_some_and(|c| c.dismissed)
+        );
+
+        // Merge database conflict (PostgreSQL vs SQLite on project alpha)
+        let db_conflict = after_dismiss
+            .conflicts
+            .iter()
+            .find(|c| c.predicate == "uses_database")
+            .expect("expected PostgreSQL vs SQLite conflict");
+        assert!(
+            resolve_memory_conflict(
+                root,
+                &ConflictResolutionRequest {
+                    conflict_id: db_conflict.conflict_id.clone(),
+                    strategy: "merge".to_string(),
+                    keep_memory_id: String::new(),
+                    replace_ids: Vec::new(),
+                    merged_content: String::new(),
+                },
+                &clock,
+            )
+            .is_err()
+        );
+        let after_merge = resolve_memory_conflict(
+            root,
+            &ConflictResolutionRequest {
+                conflict_id: db_conflict.conflict_id.clone(),
+                strategy: "merge".to_string(),
+                keep_memory_id: db_conflict.memory_ids[0].clone(),
+                replace_ids: Vec::new(),
+                merged_content: "Project alpha uses PostgreSQL as primary store".to_string(),
+            },
+            &clock,
+        )
+        .unwrap();
+        assert!(
+            !after_merge
+                .conflicts
+                .iter()
+                .any(|c| c.predicate == "uses_database")
+        );
+        assert!(!after_merge.supersedes.is_empty());
+
+        // Traceback with linked memories
+        let profile_id = m_profile["id"].as_str().unwrap();
+        let trace = build_memory_traceback(root, profile_id, &clock).unwrap();
+        assert!(trace.ok);
+        assert!(!trace.entities.is_empty());
     }
 }
