@@ -179,12 +179,14 @@ async fn default_mode_serves_read_routes_and_refuses_mutations_fail_closed() {
 async fn python_disabled_executes_memory_graph_federation_and_eval_dashboard_lifecycles() {
     let fix = Fixture::new("python_disabled");
 
-    // 1. Seed two conflicting memories via native memory API
+    // 1. Seed two conflicting memories via native memory API (saved as `fact`
+    // so legacy preference-key pre-check does not block insertion; Memory 2.0
+    // graph still detects the structured `prefers_framework` React vs Vue conflict).
     let (add1_status, add1_body) = fix
         .call(
             "POST",
             "/api/memory",
-            Some(json!({"action": "add", "content": "前端框架偏好使用 React", "category": "preference", "scope": "global"})),
+            Some(json!({"action": "add", "content": "前端框架偏好使用 React", "category": "fact", "scope": "global"})),
         )
         .await;
     assert_eq!(add1_status, StatusCode::OK);
@@ -197,7 +199,7 @@ async fn python_disabled_executes_memory_graph_federation_and_eval_dashboard_lif
         .call(
             "POST",
             "/api/memory",
-            Some(json!({"action": "add", "content": "前端框架改用 Vue", "category": "preference", "scope": "global"})),
+            Some(json!({"action": "add", "content": "前端框架改用 Vue", "category": "fact", "scope": "global"})),
         )
         .await;
     assert_eq!(add2_status, StatusCode::OK);
