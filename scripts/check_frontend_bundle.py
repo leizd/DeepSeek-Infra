@@ -37,8 +37,14 @@ WORKSPACE_FEATURE_KEYS = {
     "activity": "src/features/activity/ActivityFeature.tsx",
     "backup-restore": "src/features/backup-restore/BackupRestoreFeature.tsx",
     "interop": "src/features/interop/InteropFeature.tsx",
+    "automation": "src/features/automation/AutomationFeature.tsx",
+    "federation": "src/features/federation/FederationFeature.tsx",
+    "eval-dashboard": "src/features/eval-dashboard/EvalDashboardFeature.tsx",
 }
-UTILITY_FEATURES = ("reminders", "diagnostics", "file-preview", "image-lightbox", "activity", "backup-restore", "interop")
+UTILITY_FEATURES = (
+    "reminders", "diagnostics", "file-preview", "image-lightbox", "activity",
+    "backup-restore", "interop", "automation", "federation", "eval-dashboard",
+)
 BASELINE_428_INITIAL_BYTES = 425_914
 MAX_INITIAL_BYTES = 390_000
 MAX_INITIAL_CSS_BYTES = 28_000
@@ -54,12 +60,9 @@ def _entry(manifest: dict[str, Any], key: str) -> dict[str, Any]:
 
 
 def _asset(root: Path, entry: dict[str, Any]) -> Path:
-    name = entry.get("file")
-    if not isinstance(name, str) or not name:
-        raise AssertionError("Vite manifest entry has no output file")
-    path = root / "static" / "ui" / name
+    path = root / "static" / "ui" / _asset_name(entry)
     if not path.is_file():
-        raise AssertionError(f"Vite output is missing {name}")
+        raise AssertionError(f"Vite output is missing {path.name}")
     return path
 
 
@@ -245,13 +248,7 @@ def check_bundle(root: Path) -> dict[str, Any]:
         raise AssertionError(f"Trace implementation leaked into the initial bundle: {', '.join(leaked)}")
     if missing_markers:
         raise AssertionError(f"Trace detail chunk is missing expected markers: {', '.join(missing_markers)}")
-    update_markers = (
-        "/ui/workspace-assets.json",
-        "deepseek-build-updates",
-        "activate_build",
-        "composer-draft",
-    )
-    missing_update_markers = [marker for marker in update_markers if marker not in entry_source]
+    missing_update_markers = [marker for marker in ("/ui/workspace-assets.json", "deepseek-build-updates", "activate_build", "composer-draft") if marker not in entry_source]
     if missing_update_markers:
         raise AssertionError(
             f"initial frontend entry is missing update coordination markers: {', '.join(missing_update_markers)}"

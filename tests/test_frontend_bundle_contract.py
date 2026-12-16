@@ -32,6 +32,9 @@ FEATURES = {
     "activity": "src/features/activity/ActivityFeature.tsx",
     "backup-restore": "src/features/backup-restore/BackupRestoreFeature.tsx",
     "interop": "src/features/interop/InteropFeature.tsx",
+    "automation": "src/features/automation/AutomationFeature.tsx",
+    "federation": "src/features/federation/FederationFeature.tsx",
+    "eval-dashboard": "src/features/eval-dashboard/EvalDashboardFeature.tsx",
 }
 BUILD_ID = "0123456789abcdef"
 ASSET_SET_DIGEST = "a" * 64

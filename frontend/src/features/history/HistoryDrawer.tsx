@@ -40,6 +40,9 @@ export function HistoryDrawer() {
         <button type="button" {...intentPreload("reminders")} onClick={() => overlay.openOverlay("reminders")}>提醒</button>
         <button type="button" {...intentPreload("backup-restore")} onClick={() => overlay.openOverlay("backup-restore")}>备份与恢复</button>
         <button type="button" {...intentPreload("interop")} onClick={() => overlay.openOverlay("interop")}>协议互联</button>
+        <button type="button" {...intentPreload("automation")} onClick={() => overlay.openOverlay("automation")}>自动化</button>
+        <button type="button" {...intentPreload("federation")} onClick={() => overlay.openOverlay("federation")}>联邦拓扑</button>
+        <button type="button" {...intentPreload("eval-dashboard")} onClick={() => overlay.openOverlay("eval-dashboard")}>评测看板</button>
       </div>
       <ConversationList />
       <div className="history-footer">

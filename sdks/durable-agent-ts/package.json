@@ -1,0 +1,27 @@
+{
+  "name": "@deepseek-infra/durable-agent-sdk",
+  "version": "5.0.0",
+  "description": "Zero-dependency TypeScript Durable Agent, Memory 2.0 Graph, Automation & Federation SDK for DeepSeek Infra 5.0",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "test": "node --test test/client.test.ts"
+  },
+  "keywords": [
+    "deepseek",
+    "ai-agent",
+    "durable-execution",
+    "memory-graph",
+    "mcp",
+    "a2a"
+  ]
+}

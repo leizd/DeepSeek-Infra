@@ -1,0 +1,44 @@
+{
+  "version": "5.0.0",
+  "description": "Local-first zero-Python Rust + Go agentic AI runtime, Memory 2.0 graph, and durable coding workbench",
+  "homepage": "https://github.com/leizd/DeepSeek-Infra",
+  "license": "MIT",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/leizd/DeepSeek-Infra/releases/download/v5.0.0/deepseek-infra-5.0.0-windows-amd64.zip",
+      "hash": "PLACEHOLDER_WINDOWS_AMD64_SHA256"
+    }
+  },
+  "bin": [
+    ["bin/deepseek-launch.exe", "deepseek-infra"],
+    "bin/deepseek-cli.exe",
+    "bin/deepseekd.exe",
+    "bin/deepseek-gateway.exe",
+    "bin/deepseek-worker.exe"
+  ],
+  "env_set": {
+    "DEEPSEEK_RUNTIME_MODE": "python_disabled",
+    "DEEPSEEKD_MODE": "authoritative"
+  },
+  "persist": [
+    "data",
+    ".env"
+  ],
+  "notes": [
+    "Start the local workbench on http://127.0.0.1:8000 with: deepseek-infra --server",
+    "Run the durable coding agent CLI with: deepseek-cli --help"
+  ],
+  "checkver": {
+    "github": "https://github.com/leizd/DeepSeek-Infra"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/leizd/DeepSeek-Infra/releases/download/v$version/deepseek-infra-$version-windows-amd64.zip",
+        "hash": {
+          "url": "$baseurl/SHA256SUMS.txt"
+        }
+      }
+    }
+  }
+}

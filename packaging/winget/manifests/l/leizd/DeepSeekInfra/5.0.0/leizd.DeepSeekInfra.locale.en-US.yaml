@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: leizd.DeepSeekInfra
+PackageVersion: 5.0.0
+PackageLocale: en-US
+Publisher: leizd
+PublisherUrl: https://github.com/leizd
+PublisherSupportUrl: https://github.com/leizd/DeepSeek-Infra/issues
+PackageName: DeepSeek Infra
+PackageUrl: https://github.com/leizd/DeepSeek-Infra
+License: MIT
+LicenseUrl: https://github.com/leizd/DeepSeek-Infra/blob/main/LICENSE
+ShortDescription: Local-first zero-Python Rust + Go agentic AI runtime, Memory 2.0 knowledge graph, and durable coding workbench.
+Tags:
+  - ai
+  - agent
+  - deepseek
+  - mcp
+  - rag
+  - rust
+  - golang
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

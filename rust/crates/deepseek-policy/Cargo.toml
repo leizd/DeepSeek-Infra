@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 deepseek-core = { path = "../deepseek-core" }
 deepseek-protocol = { path = "../deepseek-protocol" }
+deepseek-taint-firewall = { path = "../deepseek-taint-firewall" }
 futures-util.workspace = true
 tokio.workspace = true
 tonic.workspace = true

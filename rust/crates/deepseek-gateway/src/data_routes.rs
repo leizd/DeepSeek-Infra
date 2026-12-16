@@ -33,6 +33,7 @@ use axum::{
 use deepseek_policy::app_error::AppError;
 use deepseek_policy::core_utils::SystemClock;
 use deepseek_policy::entropy::{Entropy, SystemEntropy};
+use deepseek_policy::memory_graph::{self, ConflictResolutionRequest};
 use deepseek_policy::memory_schema as memory_v3;
 use deepseek_policy::reminders;
 use serde::Deserialize;
@@ -47,6 +48,16 @@ pub fn router() -> Router {
         .route("/api/memory", get(api_memory_list).post(api_memory))
         .route("/api/memory/search", get(api_memory_search))
         .route("/api/memory/conflicts", post(api_memory_conflicts))
+        .route("/api/memory/graph", get(api_memory_graph))
+        .route("/api/memory/graph/rebuild", post(api_memory_graph_rebuild))
+        .route(
+            "/api/memory/graph/conflicts/resolve",
+            post(api_memory_graph_resolve_conflict),
+        )
+        .route(
+            "/api/memory/:memory_id/traceback",
+            get(api_memory_traceback),
+        )
         .route(
             "/api/memory/:memory_id",
             delete(api_memory_delete_by_id).patch(api_memory_edit),
@@ -460,6 +471,89 @@ pub async fn api_memory_conflicts(body: Option<JsonBody<Value>>) -> Response {
         "conflicts": memory_v3::detect_conflicts(&content, &category, &scope, &root),
     }))
     .into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct MemoryGraphQuery {
+    scope: Option<String>,
+    #[serde(rename = "includeDecayed")]
+    include_decayed: Option<String>,
+    #[serde(rename = "halfLifeScale")]
+    half_life_scale: Option<String>,
+}
+
+/// `GET /api/memory/graph` — read-only structured knowledge graph projection with temporal decay.
+pub async fn api_memory_graph(Query(query): Query<MemoryGraphQuery>) -> Response {
+    let scope = query.scope.unwrap_or_default();
+    let include_decayed = query
+        .include_decayed
+        .as_deref()
+        .map(|raw| {
+            !matches!(
+                raw.trim().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no"
+            )
+        })
+        .unwrap_or(true);
+    let half_life_scale = query
+        .half_life_scale
+        .as_deref()
+        .and_then(|raw| raw.trim().parse::<f64>().ok())
+        .unwrap_or(1.0);
+    let root = workspace_root();
+    let snapshot = memory_graph::build_memory_graph(
+        &root,
+        &scope,
+        include_decayed,
+        half_life_scale,
+        &memory_clock(),
+    );
+    Json(snapshot).into_response()
+}
+
+/// `POST /api/memory/graph/rebuild` — persists `.memory/graph.json` under the `memory_store` gate.
+pub async fn api_memory_graph_rebuild() -> Response {
+    if !crate::may_write_native_store("memory_store") {
+        return memory_write_not_owned();
+    }
+    let root = workspace_root();
+    match memory_graph::rebuild_memory_graph(&root, &memory_clock()) {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(error) => app_error_response(error),
+    }
+}
+
+/// `POST /api/memory/graph/conflicts/resolve` — atomically resolves a graph conflict.
+pub async fn api_memory_graph_resolve_conflict(body: Option<JsonBody<Value>>) -> Response {
+    if !crate::may_write_native_store("memory_store") {
+        return memory_write_not_owned();
+    }
+    let payload = match body {
+        Some(JsonBody(value)) => value,
+        None => json!({}),
+    };
+    let request: ConflictResolutionRequest = match serde_json::from_value(payload) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            return app_error_response(AppError::invalid_payload(format!(
+                "Invalid conflict resolution payload: {error}"
+            )));
+        }
+    };
+    let root = workspace_root();
+    match memory_graph::resolve_memory_conflict(&root, &request, &memory_clock()) {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(error) => app_error_response(error),
+    }
+}
+
+/// `GET /api/memory/{id}/traceback` — explainable provenance & decay breakdown for one memory.
+pub async fn api_memory_traceback(Path(memory_id): Path<String>) -> Response {
+    let root = workspace_root();
+    match memory_graph::build_memory_traceback(&root, &memory_id, &memory_clock()) {
+        Ok(traceback) => Json(traceback).into_response(),
+        Err(error) => app_error_response(error),
+    }
 }
 
 /// Python truthiness, for the fields this module reads.

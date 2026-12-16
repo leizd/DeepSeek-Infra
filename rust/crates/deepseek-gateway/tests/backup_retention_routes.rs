@@ -377,8 +377,9 @@ async fn apply_refuses_in_default_mode_without_mutating_disk() {
 
     let valid_age = sample_age_ciphertext();
     let root = fix.path().join(".backups");
+    let recent_iso = deepseek_policy::backup_mirror::now_iso(None);
     let old_file = seed_backup(&root, "p1", "bak_old", "2025-01-01T00:00:00Z", &valid_age);
-    let _new_file = seed_backup(&root, "p1", "bak_new", "2026-11-16T00:00:00Z", &valid_age);
+    let _new_file = seed_backup(&root, "p1", "bak_new", &recent_iso, &valid_age);
 
     let (status, body) = fix
         .call(
@@ -417,9 +418,10 @@ async fn apply_executes_lifecycle_and_fail_closed_checks_under_python_disabled()
 
     let valid_age = sample_age_ciphertext();
     let root = fix.path().join(".backups");
+    let recent_iso = deepseek_policy::backup_mirror::now_iso(None);
     let old_file = seed_backup(&root, "p1", "bak_old", "2024-01-01T00:00:00Z", &valid_age);
     let mid_file = seed_backup(&root, "p1", "bak_mid", "2024-06-01T00:00:00Z", &valid_age);
-    let new_file = seed_backup(&root, "p1", "bak_new", "2026-11-16T00:00:00Z", &valid_age);
+    let new_file = seed_backup(&root, "p1", "bak_new", &recent_iso, &valid_age);
 
     // Pin mid backup so it is protected
     append_catalog_entry(&root, "pin", json!({"backupId": "bak_mid", "pinned": true}));
@@ -518,8 +520,9 @@ async fn apply_recovers_crash_journals_finalizes_expired_trash_and_rescues_pinne
     );
 
     let valid_age = sample_age_ciphertext();
+    let recent_iso = deepseek_policy::backup_mirror::now_iso(None);
     let root = fix.path().join(".backups");
-    let _keep = seed_backup(&root, "p1", "bak_keep", "2026-11-16T00:00:00Z", &valid_age);
+    let _keep = seed_backup(&root, "p1", "bak_keep", &recent_iso, &valid_age);
 
     // 1. Expired trashed backup -> should be permanently deleted during finalize
     let _exp_file = seed_backup(&root, "p1", "bak_exp", "2024-01-01T00:00:00Z", &valid_age);
@@ -576,7 +579,7 @@ async fn apply_recovers_crash_journals_finalizes_expired_trash_and_rescues_pinne
             "payloadNames": ["bak_crash.dsibackup.age"],
             "receiptNames": [],
             "phase": "intent",
-            "recordedAt": "2026-11-16T00:00:00Z",
+            "recordedAt": recent_iso,
         })
         .to_string(),
     )

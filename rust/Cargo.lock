@@ -731,6 +731,7 @@ dependencies = [
  "chrono",
  "deepseek-core",
  "deepseek-protocol",
+ "deepseek-taint-firewall",
  "encoding_rs",
  "fancy-regex",
  "futures-util",
@@ -817,6 +818,15 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "deepseek-taint-firewall"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

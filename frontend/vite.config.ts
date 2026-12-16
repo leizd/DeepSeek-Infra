@@ -61,6 +61,9 @@ const WORKSPACE_PRIMARY_MODULES = [
   "src/features/activity/ActivityFeature.tsx",
   "src/features/backup-restore/BackupRestoreFeature.tsx",
   "src/features/interop/InteropFeature.tsx",
+  "src/features/automation/AutomationFeature.tsx",
+  "src/features/federation/FederationFeature.tsx",
+  "src/features/eval-dashboard/EvalDashboardFeature.tsx",
 ];
 
 function outputFiles(root: string, current = root): string[] {
