@@ -98,6 +98,9 @@ export function ConnectionSettingsDrawer() {
       <button className="message-action" type="button" onClick={() => overlay.openOverlay("memory")}>查看记忆</button>
       <button className="message-action" type="button" onClick={() => overlay.openOverlay("backup-restore")}>数据备份与恢复</button>
       <button className="message-action" type="button" onClick={() => overlay.openOverlay("interop")}>MCP / A2A 协议互联</button>
+      <button className="message-action" type="button" onClick={() => overlay.openOverlay("automation")}>自动化触发流</button>
+      <button className="message-action" type="button" onClick={() => overlay.openOverlay("federation")}>Fleet 拓扑与配对</button>
+      <button className="message-action" type="button" onClick={() => overlay.openOverlay("eval-dashboard")}>Eval 对比看板</button>
       <div className="connection-status-grid">
         <div><span className={hasGeneration ? "status-ok" : "status-warn"} />普通对话：{hasGeneration ? "可用" : "待配置"}</div>
         <div><span className={hasSearch ? "status-ok" : "status-warn"} />联网搜索：{hasSearch ? "可用" : "未配置"}</div>

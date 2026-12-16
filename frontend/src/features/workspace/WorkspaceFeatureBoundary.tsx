@@ -14,6 +14,9 @@ const FEATURE_LABELS: Record<WorkspaceFeature, string> = {
   activity: "活动面板",
   "backup-restore": "备份与恢复",
   interop: "协议互联面板",
+  automation: "自动化触发流",
+  federation: "Fleet 拓扑与配对",
+  "eval-dashboard": "Eval 对比看板",
 };
 
 interface WorkspaceFeatureBoundaryProps {

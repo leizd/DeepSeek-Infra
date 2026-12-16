@@ -11,7 +11,10 @@ export type WorkspaceFeature =
   | "image-lightbox"
   | "activity"
   | "backup-restore"
-  | "interop";
+  | "interop"
+  | "automation"
+  | "federation"
+  | "eval-dashboard";
 
 export interface WorkspaceFeatureModule {
   default: ComponentType;
@@ -36,6 +39,9 @@ export const workspaceFeatureModuleIds = {
   activity: "src/features/activity/ActivityFeature.tsx",
   "backup-restore": "src/features/backup-restore/BackupRestoreFeature.tsx",
   interop: "src/features/interop/InteropFeature.tsx",
+  automation: "src/features/automation/AutomationFeature.tsx",
+  federation: "src/features/federation/FederationFeature.tsx",
+  "eval-dashboard": "src/features/eval-dashboard/EvalDashboardFeature.tsx",
 } satisfies Record<WorkspaceFeature, string>;
 
 export const workspaceFeatureLoaders = {
@@ -50,6 +56,9 @@ export const workspaceFeatureLoaders = {
   activity: () => import("../activity/ActivityFeature"),
   "backup-restore": () => import("../backup-restore/BackupRestoreFeature"),
   interop: () => import("../interop/InteropFeature"),
+  automation: () => import("../automation/AutomationFeature"),
+  federation: () => import("../federation/FederationFeature"),
+  "eval-dashboard": () => import("../eval-dashboard/EvalDashboardFeature"),
 } satisfies WorkspaceFeatureLoaders;
 
 const workspaceFeatureRetryLoaders = {
@@ -64,6 +73,9 @@ const workspaceFeatureRetryLoaders = {
   activity: () => import("../activity/ActivityFeature?workspace-retry"),
   "backup-restore": () => import("../backup-restore/BackupRestoreFeature?workspace-retry"),
   interop: () => import("../interop/InteropFeature?workspace-retry"),
+  automation: () => import("../automation/AutomationFeature?workspace-retry"),
+  federation: () => import("../federation/FederationFeature?workspace-retry"),
+  "eval-dashboard": () => import("../eval-dashboard/EvalDashboardFeature?workspace-retry"),
 } satisfies WorkspaceFeatureLoaders;
 
 export function createWorkspaceFeatureRegistry(

@@ -12,6 +12,7 @@ members = [
     "crates/deepseek-worker",
     "crates/deepseek-stateless-mcp",
     "crates/deepseek-storage",
+    "crates/deepseek-taint-firewall",
     "crates/deepseek-transfer",
     "crates/deepseek-federation",
     "crates/deepseek-proof",

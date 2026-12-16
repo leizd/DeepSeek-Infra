@@ -1,0 +1,15 @@
+[package]
+name = "deepseek-taint-firewall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Zero-I/O Context Taint Tracking & Prompt Injection Firewall for LLM agent runtimes"
+keywords = ["llm", "security", "prompt-injection", "taint-tracking", "ai-agent"]
+categories = ["security", "text-processing"]
+
+[dependencies]
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true

@@ -90,7 +90,9 @@ mod download_save_route;
 mod edge_action_routes;
 mod edge_status_routes;
 mod embeddings_route;
+pub mod eval_dashboard_routes;
 mod external_mcp_routes;
+pub mod federation_topology_routes;
 pub mod fetch_provider;
 mod fetch_url_route;
 pub mod file_reader_route;
@@ -345,6 +347,8 @@ fn create_routes() -> Router {
         .merge(backup_capacity_routes::router())
         .merge(coding_agent_routes::router())
         .merge(computer_use_routes::router())
+        .merge(federation_topology_routes::router())
+        .merge(eval_dashboard_routes::router())
         .route("/api/*path", any(control_proxy::proxy_api_to_go))
         // Private control handlers must not fall through to either proxy or SPA.
         .route("/internal", any(|| async { StatusCode::NOT_FOUND }))

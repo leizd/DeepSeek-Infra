@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 import { agentRunSummary } from "../../domain/chat/agentTimeline";
 import type { ChatMessage, TimelineStep } from "../../domain/chat/types";
@@ -6,6 +6,7 @@ import { useChat } from "../../contexts/ChatContext";
 import { MarkdownContent } from "../../shared/markdown/MarkdownContent";
 import { SearchBlock } from "../citations/SearchBlock";
 import { Icon } from "../../shared/ui/Icon";
+import { AgentDagGraph, agentPhaseLabel, type AgentDagNode } from "./AgentDagGraph";
 
 function statusLabel(step: TimelineStep): string {
   if (step.status === "running") return "工作中";
@@ -63,8 +64,51 @@ function AgentCard({ step, message }: { step: TimelineStep; message: ChatMessage
 }
 
 export function AgentTimeline({ message }: { message: ChatMessage }) {
+  const chat = useChat();
   const agentSteps = message.timeline.filter((step) => step.type === "agent");
   const searchSteps = message.timeline.filter((step) => step.type === "search" && step.search);
+
+  const dagNodes = useMemo<AgentDagNode[]>(() => {
+    const planDeps = new Map<string, string[]>();
+    for (const item of message.agentPlan ?? []) {
+      if (item && typeof item === "object") {
+        const rec = item as Record<string, unknown>;
+        if (typeof rec.id === "string") {
+          const deps = Array.isArray(rec.depends_on)
+            ? rec.depends_on.filter((d): d is string => typeof d === "string")
+            : [];
+          planDeps.set(rec.id, deps);
+        }
+      }
+    }
+    const seen = new Set<string>();
+    const list: AgentDagNode[] = [];
+    for (const step of agentSteps) {
+      const id = step.phase || step.id || "";
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const status = step.status === "done" || step.status === "error" || step.status === "running"
+        ? step.status
+        : "pending";
+      const fallbackDeps = id === "critic"
+        ? [...seen].filter((prev) => prev !== "critic" && prev !== "leader")
+        : id === "leader"
+          ? [...seen].filter((prev) => prev !== "leader")
+          : [];
+      list.push({
+        id,
+        label: step.name || agentPhaseLabel(id),
+        dependsOn: planDeps.get(id) ?? fallbackDeps,
+        status,
+        durationMs: step.durationMs,
+        canRerun: Boolean(
+          message.agentRunId && step.phase && step.phase !== "leader" && step.status !== "running" && !message.streaming,
+        ),
+      });
+    }
+    return list;
+  }, [agentSteps, message.agentPlan, message.agentRunId, message.streaming]);
+
   if (!agentSteps.length && !searchSteps.length) return null;
   const summary = agentRunSummary(message.timeline).filter((entry) => entry.status !== "pending");
 
@@ -79,6 +123,13 @@ export function AgentTimeline({ message }: { message: ChatMessage }) {
             </span>
           ))}
         </div>
+      )}
+      {dagNodes.length > 1 && (
+        <AgentDagGraph
+          nodes={dagNodes}
+          busy={chat.state.requestStatus === "streaming"}
+          onRerunNode={(phase) => void chat.rerunAgentPhase(message, phase)}
+        />
       )}
       {searchSteps.map((step) => (
         <SearchBlock key={step.id} search={step.search as NonNullable<typeof step.search>} streaming={step.status === "searching"} />

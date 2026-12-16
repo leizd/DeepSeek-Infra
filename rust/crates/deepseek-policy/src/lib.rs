@@ -51,6 +51,7 @@ pub mod media_records;
 pub mod media_schema;
 pub mod media_stream_io;
 pub mod memory;
+pub mod memory_graph;
 pub mod memory_index;
 pub mod memory_schema;
 pub mod mindmaps;

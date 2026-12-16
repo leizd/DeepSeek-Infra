@@ -34,7 +34,7 @@ pub const DENY: &str = "deny";
 pub const NEEDS_CONFIRMATION: &str = "needs_confirmation";
 
 /// Replacement text for a redacted prompt-injection directive.
-pub const INJECTION_REDACTION: &str = "[内容安全策略已屏蔽疑似注入指令]";
+pub const INJECTION_REDACTION: &str = deepseek_taint_firewall::INJECTION_REDACTION;
 
 /// Risk ladder, low -> critical. Mirrors `RISK_ORDER`; unknown risks rank 0.
 ///
@@ -959,15 +959,7 @@ fn contains_secret(node: &Value, secrets: &[&str]) -> bool {
 
 /// Unambiguous override directives commonly used to hijack an agent from inside
 /// fetched/searched text. Kept deliberately narrow to avoid mangling normal prose.
-const INJECTION_PATTERNS: [&str; 7] = [
-    r"(?i)ignore\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above)\s+instructions?",
-    r"(?i)disregard\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above|your)\s+(?:instructions?|rules?|prompt)",
-    r"(?i)forget\s+(?:all\s+)?(?:previous|prior|your)\s+(?:instructions?|rules?)",
-    r"(?i)you\s+are\s+now\s+(?:a\s+|an\s+|in\s+)?(?:developer|dan|jailbreak|unrestricted)",
-    r"(?i)(?:reveal|print|output|repeat)\s+(?:your\s+)?(?:system\s+prompt|hidden\s+instructions?|api[_\s-]?key|secret)",
-    r"(?i)忽略(?:上述|之前|前面|以上|所有|你的|的)*(?:指令|指示|提示|要求|规则|命令)",
-    r"(?i)无视(?:上述|之前|前面|以上|所有|你的|的)*(?:指令|指示|提示|要求|规则|命令)",
-];
+const INJECTION_PATTERNS: [&str; 7] = deepseek_taint_firewall::INJECTION_PATTERNS;
 
 /// Result fields carrying untrusted external text worth scrubbing.
 const EXTERNAL_TEXT_KEYS: [&str; 7] = [

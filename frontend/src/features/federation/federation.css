@@ -1,0 +1,100 @@
+.fed-drawer { width: min(680px, 100vw); }
+
+.fed-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 16px 0 12px;
+}
+
+.fed-kpi { padding: 9px 10px; border: 1px solid var(--hairw); background: var(--paper); }
+.fed-kpi span { display: block; color: var(--weak); font-size: 0.66rem; }
+.fed-kpi strong { display: block; margin-top: 3px; font-size: 0.84rem; color: var(--ink); }
+
+.fed-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.fed-tabs button {
+  padding: 8px 6px;
+  border: 1px solid var(--hairw);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.74rem;
+}
+
+.fed-tabs button.active { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+
+.fed-stack { display: grid; gap: 12px; padding-bottom: 24px; }
+.fed-card { display: grid; gap: 9px; padding: 13px 14px; border: 1px solid var(--hairw); background: var(--paper); }
+.fed-card.is-selected { border-left: 3px solid var(--green); }
+.fed-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.fed-card-head h3 { margin: 0; font-family: var(--serif); font-size: 0.92rem; }
+.fed-muted { margin: 2px 0 0; color: var(--weak); font-size: 0.73rem; }
+.fed-fp { margin: 0; font-size: 0.72rem; word-break: break-all; }
+.fed-wire-list { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.fed-badge { display: inline-flex; padding: 2px 7px; border: 1px solid var(--hairw); font-size: 0.66rem; white-space: nowrap; }
+.fed-badge.is-ok { border-color: var(--green); color: var(--green); background: var(--quote); }
+.fed-badge.is-warn { border-color: var(--amber); color: var(--amber); }
+.fed-badge.is-err { border-color: var(--red); color: var(--red); background: var(--pink); }
+
+.fed-map-wrap { border: 1px solid var(--hair); background: var(--paper); }
+.fed-map-svg { display: block; width: 100%; height: auto; min-height: 230px; }
+.fed-hub-eyebrow { font-size: 8px; letter-spacing: 0.1em; fill: var(--hl); font-family: var(--mono); }
+.fed-hub-title { font-size: 11.5px; font-weight: 700; fill: var(--paper); }
+.fed-hub-sub { font-size: 8.5px; fill: var(--hairw); font-family: var(--mono); }
+.fed-peer-node { cursor: pointer; }
+.fed-node-title { font-size: 10.5px; font-weight: 700; fill: var(--ink); }
+.fed-node-sub { font-size: 8.5px; fill: var(--weak); font-family: var(--mono); }
+.fed-edge-label { font-size: 8.5px; fill: var(--weak); font-family: var(--mono); }
+
+.fed-map-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--hairw);
+  color: var(--weak);
+  font-size: 0.67rem;
+}
+
+.fed-swatch { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border: 1px solid var(--ink); vertical-align: -1px; }
+.fed-swatch.is-local { background: var(--ink); }
+.fed-swatch.is-active { background: var(--quote); border-color: var(--green); }
+.fed-swatch.is-pending { background: var(--paper); }
+.fed-swatch.is-revoked { background: var(--pink); border-color: var(--red); }
+
+.fed-verify-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.fed-verify-row input,
+.fed-form-grid input,
+.fed-form-grid select,
+.fed-full-field input {
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--hairw);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.74rem;
+}
+
+.fed-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.fed-form-grid label,
+.fed-full-field { display: grid; gap: 4px; font-size: 0.72rem; color: var(--weak); }
+
+.fed-actions-row { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.fed-primary-btn { min-height: 30px; padding: 0 12px; border: 1px solid var(--ink); background: var(--ink); color: var(--paper); font-size: 0.72rem; }
+.fed-primary-btn:hover:not(:disabled) { background: var(--green); border-color: var(--green); }
+.fed-secondary-btn { min-height: 30px; padding: 0 10px; border: 1px solid var(--hairw); background: var(--paper); color: var(--ink); font-size: 0.72rem; }
+.fed-danger-btn { min-height: 30px; padding: 0 10px; border: 1px solid var(--hairw); background: var(--paper); color: var(--red); font-size: 0.72rem; }
+.fed-notice { padding: 8px 10px; border-left: 2px solid var(--green); background: var(--quote); font-size: 0.74rem; }
+
+@media (max-width: 640px) {
+  .fed-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fed-form-grid,
+  .fed-verify-row { grid-template-columns: 1fr; }
+}

@@ -1,0 +1,82 @@
+.eval-drawer { width: min(680px, 100vw); }
+
+.eval-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 16px 0 12px;
+}
+
+.eval-kpi { padding: 9px 10px; border: 1px solid var(--hairw); background: var(--paper); }
+.eval-kpi span { display: block; color: var(--weak); font-size: 0.66rem; }
+.eval-kpi strong { display: block; margin-top: 3px; font-size: 0.86rem; color: var(--ink); }
+.eval-kpi strong.is-ok { color: var(--green); }
+.eval-kpi strong.is-warn { color: var(--amber); }
+
+.eval-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.eval-tabs button {
+  padding: 8px 6px;
+  border: 1px solid var(--hairw);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.74rem;
+}
+
+.eval-tabs button.active { border-color: var(--ink); background: var(--ink); color: var(--paper); }
+
+.eval-stack { display: grid; gap: 12px; padding-bottom: 24px; }
+.eval-card { display: grid; gap: 10px; padding: 13px 14px; border: 1px solid var(--hairw); background: var(--paper); }
+.eval-card-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.eval-card-head h3 { margin: 0; font-family: var(--serif); font-size: 0.92rem; }
+.eval-muted { display: block; margin: 2px 0 0; color: var(--weak); font-size: 0.72rem; }
+
+.eval-badge { display: inline-flex; padding: 2px 7px; border: 1px solid var(--hairw); font-size: 0.66rem; white-space: nowrap; }
+.eval-badge.is-ok { border-color: var(--green); color: var(--green); background: var(--quote); }
+.eval-badge.is-warn { border-color: var(--amber); color: var(--amber); }
+.eval-badge.is-err { border-color: var(--red); color: var(--red); background: var(--pink); }
+
+.eval-table { width: 100%; border-collapse: collapse; font-size: 0.76rem; }
+.eval-table th,
+.eval-table td {
+  padding: 7px 6px;
+  border-bottom: 1px solid var(--hairw);
+  text-align: left;
+  vertical-align: top;
+}
+.eval-table th { color: var(--weak); font-weight: 500; font-size: 0.68rem; }
+.eval-table td.is-pos { color: var(--green); }
+.eval-table td.is-neg { color: var(--red); }
+
+.eval-bar-list { display: grid; gap: 9px; }
+.eval-bar-row { display: grid; gap: 4px; }
+.eval-bar-head { display: flex; justify-content: space-between; font-size: 0.74rem; }
+.eval-bar-track { height: 6px; background: var(--hairw); overflow: hidden; }
+.eval-bar-fill { height: 100%; background: var(--green); }
+
+.eval-trend-svg { display: block; width: 100%; height: auto; border: 1px solid var(--hairw); background: var(--paper); }
+.eval-axis-text { font-size: 8.5px; font-family: var(--mono); fill: var(--weak); }
+
+.eval-field { display: grid; gap: 4px; font-size: 0.72rem; color: var(--weak); }
+.eval-field input {
+  min-height: 32px;
+  padding: 5px 8px;
+  border: 1px solid var(--hairw);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 0.76rem;
+}
+
+.eval-actions-row { display: flex; justify-content: flex-end; }
+.eval-primary-btn { min-height: 32px; padding: 0 13px; border: 1px solid var(--ink); background: var(--ink); color: var(--paper); font-size: 0.74rem; }
+.eval-primary-btn:hover:not(:disabled) { background: var(--green); border-color: var(--green); }
+.eval-probe-result { padding: 9px 10px; border-left: 2px solid var(--green); background: var(--quote); font-size: 0.76rem; }
+
+@media (max-width: 640px) {
+  .eval-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

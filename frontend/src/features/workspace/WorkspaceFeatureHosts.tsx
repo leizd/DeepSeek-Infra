@@ -17,7 +17,18 @@ import {
   type WorkspaceFeature,
 } from "./workspaceFeatureRegistry";
 
-const OVERLAY_FEATURES = new Set<WorkspaceFeature>(["settings", "projects", "skills", "memory", "reminders", "backup-restore", "interop"]);
+const OVERLAY_FEATURES = new Set<WorkspaceFeature>([
+  "settings",
+  "projects",
+  "skills",
+  "memory",
+  "reminders",
+  "backup-restore",
+  "interop",
+  "automation",
+  "federation",
+  "eval-dashboard",
+]);
 
 function WorkspaceDrawerLoading({ feature }: { feature: WorkspaceFeature }) {
   return (

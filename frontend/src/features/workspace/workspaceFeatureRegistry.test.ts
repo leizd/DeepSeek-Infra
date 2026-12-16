@@ -19,6 +19,9 @@ const FEATURES: WorkspaceFeature[] = [
   "activity",
   "backup-restore",
   "interop",
+  "automation",
+  "federation",
+  "eval-dashboard",
 ];
 
 function loadersWith(loader: () => Promise<WorkspaceFeatureModule>): WorkspaceFeatureLoaders {
